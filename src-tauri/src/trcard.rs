@@ -452,6 +452,16 @@ fn apply(w: &WebviewWindow, p: &Placement) -> tauri::Result<()> {
     crate::shot::place(w, (p.x * k, p.y * k), (p.w * k, p.h * k))
 }
 
+/// 经 `front` 上屏的浮层（晾衣绳、传送带、搅拌机）设点击穿透。Windows 上不走 tao：`front` 不拿键盘时用
+/// `show_no_activate` 上屏，tao 的可见标记仍是隐藏，它的 `set_ignore_cursor_events` 会把窗口藏掉。主线程调用。
+pub(crate) fn click_through(w: &WebviewWindow, on: bool) -> tauri::Result<()> {
+    #[cfg(windows)]
+    xpaste_platform::click_through(w.hwnd()?.0 as isize, on);
+    #[cfg(not(windows))]
+    w.set_ignore_cursor_events(on)?;
+    Ok(())
+}
+
 /// 上屏，`focus` 时拿键盘；macOS 上不激活应用，前台应用保持不变（同 `shot::show_overlay`）。主线程调用。
 /// 晾衣绳窗口也用它（`w` 须已转成 NSPanel）。
 pub(crate) fn front(app: &AppHandle, w: &WebviewWindow, focus: bool) -> tauri::Result<()> {

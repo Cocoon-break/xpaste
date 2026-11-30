@@ -127,7 +127,7 @@ pub fn show(app: &AppHandle) {
             return;
         }
         let shown = place(app, &w)
-            .and_then(|()| w.set_ignore_cursor_events(true))
+            .and_then(|()| crate::trcard::click_through(&w, true))
             .and_then(|()| crate::trcard::front(app, &w, false));
         if let Err(e) = shown {
             log::warn!("显示搅拌机失败：{e}");
@@ -306,7 +306,7 @@ fn spawn_pointer(app: &AppHandle) {
                     }
                     on_main(&app, move |app| {
                         if let Some(w) = app.get_webview_window(LABEL)
-                            && let Err(e) = w.set_ignore_cursor_events(want)
+                            && let Err(e) = crate::trcard::click_through(&w, want)
                         {
                             log::warn!("搅拌机设置点击穿透失败：{e}");
                         }

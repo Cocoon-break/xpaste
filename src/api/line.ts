@@ -89,7 +89,7 @@ export const lineView = () => invoke<LineView>('line_view');
 /** `at` 为插入位置，不给挂在末尾 */
 export const lineHangRecord = (id: number, at?: number) => invoke<NoteDto>('line_hang_record', { id, at: at ?? null });
 export const lineHangPaths = (paths: string[], at?: number) => invoke<NoteDto[]>('line_hang_paths', { paths, at: at ?? null });
-/** 面板的挂钩按钮与便签快捷键：挂上后放下绳子亮一下，没挂成由晾衣绳页面提示；`id` 为 null 挂最新一条 */
+/** 面板的挂钩按钮与面板开着时的便签快捷键：挂上后放下绳子亮一下，没挂成由晾衣绳页面提示；`id` 为 null 挂最新一条 */
 export const lineHangFromPanel = (id: number | null) => invoke<void>('line_hang_from_panel', { id });
 /** 新写一张空白文字便签 */
 export const lineAdd = (at?: number) => invoke<NoteDto>('line_add', { at: at ?? null });
@@ -169,9 +169,9 @@ export const onLineHangSelected = (cb: () => void): Promise<UnlistenFn> =>
   listen('line-hang-selected', () => cb(), target());
 
 // 下面只发给 `line` 窗口
-/** `id`：要选中的便签（快捷键挂的内容已经挂着、绳子放下着时，键盘落在它上面） */
-export const onLineShow = (cb: (how: How, id: number | null) => void): Promise<UnlistenFn> =>
-  listen<{ how: How; id?: number | null }>('line-show', (e) => cb(e.payload.how, e.payload.id ?? null), target());
+/** `compose`：便签快捷键放下的，放下后新写一张便签 */
+export const onLineShow = (cb: (how: How, compose: boolean) => void): Promise<UnlistenFn> =>
+  listen<{ how: How; compose?: boolean }>('line-show', (e) => cb(e.payload.how, !!e.payload.compose), target());
 export const onLineHide = (cb: () => void): Promise<UnlistenFn> => listen('line-hide', () => cb(), target());
 export const onLineToast = (cb: (t: LineToast) => void): Promise<UnlistenFn> =>
   listen<LineToast>('line-toast', (e) => cb(e.payload), target());

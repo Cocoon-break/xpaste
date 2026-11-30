@@ -740,16 +740,44 @@ pub fn set_window_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
-/// 浮层窗口（晾衣绳）不进 Alt+Tab：扩展样式补上 WS_EX_TOOLWINDOW、去掉 WS_EX_APPWINDOW。tao 每次改窗口状态（显示、点穿）
+/// 浮层窗口（晾衣绳、传送带、搅拌机）不进 Alt+Tab：扩展样式补上 WS_EX_TOOLWINDOW、去掉 WS_EX_APPWINDOW。tao 每次改窗口状态（显示、点穿）
 /// 都按自己的标记整个重写扩展样式，所以另挂一个窗口子类，在 WM_STYLECHANGING 里每次改回来。窗口还没显示时、在它所在的线程（主线程）调用。
 pub fn tool_window(hwnd: isize) {
+    set_tool_style(hwnd, THROUGH_UNSET);
+}
+
+/// 子类的参考数据：点击穿透没经 `click_through` 设过（不动 tao 设的）、穿透、接收
+const THROUGH_UNSET: usize = 0;
+const THROUGH_ON: usize = 1;
+const THROUGH_OFF: usize = 2;
+const SEE_THROUGH: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+
+/// 浮层窗口的扩展样式：带 WS_EX_TOOLWINDOW、不带 WS_EX_APPWINDOW，点击穿透按 `through`（同 tao：分层 + 透明两位一起）
+fn tool_ex_style(ex: u32, through: usize) -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW;
+    let ex = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+    match through {
+        THROUGH_ON => ex | SEE_THROUGH,
+        THROUGH_OFF => ex & !SEE_THROUGH,
+        _ => ex,
+    }
+}
+
+/// 浮层窗口的点击穿透，不经 tao 的 `set_ignore_cursor_events`：浮层经 `show_no_activate` 上屏，tao 的可见标记仍是隐藏，
+/// 它改任何窗口标记都会先 `ShowWindow(SW_HIDE)`，光标一碰到便签、按钮窗口就没了，点击落到下面的应用。
+/// 记在子类里，之后 tao 重写扩展样式（显示、隐藏）时也保持。在窗口所在的线程（主线程）调用，同时带上 `tool_window` 的样式。
+pub fn click_through(hwnd: isize, on: bool) {
+    set_tool_style(hwnd, if on { THROUGH_ON } else { THROUGH_OFF });
+}
+
+fn set_tool_style(hwnd: isize, through: usize) {
     use windows::Win32::UI::Shell::SetWindowSubclass;
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongW, WS_EX_APPWINDOW};
+    use windows::Win32::UI::WindowsAndMessaging::SetWindowLongW;
     let h = HWND(hwnd as *mut _);
-    // SAFETY: hwnd 失效时调用失败而不会崩溃；子类回调是静态函数，随窗口销毁
+    // SAFETY: hwnd 失效时调用失败而不会崩溃；子类回调是静态函数，随窗口销毁；同一子类再挂一次只换参考数据
     unsafe {
-        let _ = SetWindowSubclass(h, Some(keep_tool_window), 1, 0);
-        let ex = (GetWindowLongW(h, GWL_EXSTYLE) as u32 | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        let _ = SetWindowSubclass(h, Some(keep_tool_window), 1, through);
+        let ex = tool_ex_style(GetWindowLongW(h, GWL_EXSTYLE) as u32, through);
         SetWindowLongW(h, GWL_EXSTYLE, ex as i32);
     }
 }
@@ -760,14 +788,14 @@ unsafe extern "system" fn keep_tool_window(
     wparam: WPARAM,
     lparam: LPARAM,
     _id: usize,
-    _data: usize,
+    through: usize,
 ) -> LRESULT {
     use windows::Win32::UI::Shell::DefSubclassProc;
-    use windows::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING, WS_EX_APPWINDOW};
+    use windows::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING};
     if msg == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
         // SAFETY: WM_STYLECHANGING 的 lparam 指向系统给的 STYLESTRUCT，回调返回前有效
         let s = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
-        s.styleNew = (s.styleNew | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        s.styleNew = tool_ex_style(s.styleNew, through);
     }
     // SAFETY: 参数原样交给下一个处理者
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -2029,4 +2057,30 @@ fn link_target(lnk: &Path) -> Option<String> {
         .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
         && path.is_file())
     .then_some(target)
+}
+
+#[cfg(test)]
+mod tool_style_tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_TOPMOST};
+
+    #[test]
+    fn click_through_survives_tao_rewrites() {
+        let tao = WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0;
+        // 没设过：只换成工具窗口，点穿照 tao 的
+        assert_eq!(
+            tool_ex_style(tao | SEE_THROUGH, THROUGH_UNSET),
+            WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | SEE_THROUGH
+        );
+        // tao 显示、隐藏时按自己的标记重写（不带点穿）：仍穿透
+        assert_eq!(
+            tool_ex_style(tao, THROUGH_ON),
+            WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | SEE_THROUGH
+        );
+        // 设成接收：两位都去掉
+        assert_eq!(
+            tool_ex_style(tao | SEE_THROUGH, THROUGH_OFF),
+            WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0
+        );
+    }
 }

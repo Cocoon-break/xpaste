@@ -145,7 +145,8 @@ impl Edge {
         press: Press,
         cfg: &EdgeCfg,
     ) -> Option<EdgeEvent> {
-        let at = at_edge(c, rects, cfg);
+        let peeking = matches!(self.phase, Phase::Peek(_));
+        let at = near_edge(c, rects, cfg, if peeking { PEEK_SLIP } else { 1.0 });
         let hidden_dock = cfg
             .dock
             .as_ref()
@@ -184,6 +185,7 @@ impl Edge {
                 None
             }
             (Phase::Peek(_), false) => {
+                log::info!("晾衣绳只露绳子时光标离开边缘，作废");
                 self.phase = Phase::Away;
                 Some(EdgeEvent::Leave)
             }
@@ -192,6 +194,7 @@ impl Edge {
                 None
             }
             (Phase::Peek(_), true) if held => {
+                log::info!("晾衣绳只露绳子时按了鼠标键，作废");
                 self.phase = Phase::Open;
                 Some(EdgeEvent::Leave)
             }
@@ -245,18 +248,26 @@ pub struct EdgeCfg {
 /// 光标在绳子那一侧最外面一像素，且再往外没有别的屏（两屏相接的边不算）；离这条边两端 40 px 内不算。
 /// 左右两侧另外：同侧程序坞常驻时，只认它上下露出来的那段。
 pub fn at_edge(c: (f64, f64), rects: &[Rect], cfg: &EdgeCfg) -> bool {
+    near_edge(c, rects, cfg, 1.0)
+}
+
+/// 只露绳子以后，光标离边缘这么近仍算停着（手抖、鼠标往回带一点不作废，用户 2026-11-30 Windows 上反馈“有时候很难出现”）
+const PEEK_SLIP: f64 = 4.0;
+
+/// 同 `at_edge`，离那条边 `tol` 以内都算
+fn near_edge(c: (f64, f64), rects: &[Rect], cfg: &EdgeCfg, tol: f64) -> bool {
     let Some(r) = rects.iter().find(|r| contains(r, c)) else {
         return false;
     };
     let beyond = match cfg.side {
         LineSide::Top => {
-            return c.1 - r.y <= 1.0
+            return c.1 - r.y <= tol
                 && c.0 - r.x >= CORNER
                 && r.x + r.w - c.0 >= CORNER
                 && !rects.iter().any(|o| contains(o, (c.0, r.y - 1.0)));
         }
-        LineSide::Left if c.0 - r.x <= 1.0 => (r.x - 1.0, c.1),
-        LineSide::Right if r.x + r.w - c.0 <= 1.0 => (r.x + r.w, c.1),
+        LineSide::Left if c.0 - r.x <= tol => (r.x - 1.0, c.1),
+        LineSide::Right if r.x + r.w - c.0 <= tol => (r.x + r.w, c.1),
         _ => return false,
     };
     if c.1 - r.y < CORNER || r.y + r.h - c.1 < CORNER || rects.iter().any(|o| contains(o, beyond)) {
@@ -713,39 +724,20 @@ fn toast_for(err: Option<&AppError>) -> Toast {
     }
 }
 
-/// 便签快捷键按下（读库、写便签文件等重活都在单独的线程里做，不占主线程）：面板可见 → 让面板挂它选中的记录；否则挂最新一条。
-/// 结果怎么显示见 `hang_and_flash`。
+/// 便签快捷键按下：面板可见 → 让面板挂它选中的记录（见 `hang_and_flash`）；否则放下绳子、拿键盘、新写一张便签（M30 规则 3）。
 pub fn hotkey_pressed(app: &AppHandle) {
     // 截图、录屏遮罩或长截图进行中：遮罩拿着键盘，这时放下绳子、拿键盘会让遮罩里的 Esc 失效
     if crate::shot::active(app) || crate::longshot::active() {
         return;
     }
-    // 面板在屏上而且拿着键盘才交给它（淡出途中、用户已切到别的应用时照面板隐藏处理，挂最新一条）
+    // 面板在屏上而且拿着键盘才交给它（淡出途中、用户已切到别的应用时照面板隐藏处理）
     let visible = crate::panel::visible(app) && crate::panel::holds_key(app);
     if visible {
         // 只发给面板：隐藏的晾衣绳窗口可能也载入了面板前端
         emit_to(app, "panel", LINE_HANG_SELECTED, ());
         return;
     }
-    let app = app.clone();
-    // 读库与写便签文件，不占着快捷键回调所在的主线程
-    if let Err(e) = std::thread::Builder::new()
-        .name("line-hotkey".into())
-        .spawn(move || hang_and_flash(&app, None, true))
-    {
-        log::warn!("便签快捷键线程启动失败：{e}");
-    }
-}
-
-/// 快捷键挂的已经挂着、绳子也放下着（只露一截不算）：改成键盘操作并选中那张，返回它的 id；否则 None，照常亮一下并提示。
-/// 面板里挂的（`select` 为 false）从不选中：拿键盘会让面板失焦隐藏。
-fn select_on_duplicate(shown: Option<How>, err: Option<&AppError>, select: bool) -> Option<u64> {
-    match err {
-        Some(AppError::LineDuplicate(id)) if select && shown.is_some_and(|h| h != How::Peek) => {
-            Some(*id)
-        }
-        _ => None,
-    }
+    show_on(app, How::Kbd, true, false);
 }
 
 /// 快捷键、挂钩按钮挂的插在哪：顶部挂在末尾，左右两侧挂在最上面
@@ -753,10 +745,9 @@ fn hang_at(side: LineSide) -> Option<usize> {
     (side != LineSide::Top).then_some(0)
 }
 
-/// 挂上记录 `id`（None 为最新一条）：挂上了就放下绳子亮一下（已放下时续亮）；
-/// 已经挂着时，`select`（快捷键）且绳子放下着就改成键盘操作并选中那张，否则亮一下、提示“已经挂着了”并让那张轻摆；
-/// 其余没挂成的亮一下并提示。便签快捷键与面板的挂钩按钮共用；要读库、写便签文件，不在主线程调用。
-pub fn hang_and_flash(app: &AppHandle, id: Option<i64>, select: bool) {
+/// 挂上记录 `id`（None 为最新一条）：挂上了就放下绳子亮一下（已放下时续亮）；没挂成的（已经挂着时提示“已经挂着了”并让那张轻摆）
+/// 也亮一下并提示。面板的挂钩按钮与面板可见时的便签快捷键用；要读库、写便签文件，不在主线程调用。
+pub fn hang_and_flash(app: &AppHandle, id: Option<i64>) {
     let state = app.state::<AppState>();
     let id = match id {
         Some(id) => Ok(Some(id)),
@@ -775,10 +766,6 @@ pub fn hang_and_flash(app: &AppHandle, id: Option<i64>, select: bool) {
     };
     let truncated = matches!(res, Ok(true));
     let err = res.err();
-    let how = shown().how;
-    if let Some(sel) = select_on_duplicate(how, err.as_ref().and_then(Option::as_ref), select) {
-        return show_selecting(app, How::Kbd, Some(sel));
-    }
     show(app, How::Flash);
     if let Some(e) = err {
         emit_to(app, LABEL, LINE_TOAST, toast_for(e.as_ref()));
@@ -963,7 +950,7 @@ fn pin_step(app: &AppHandle, pin: &mut Pin, local: (f64, f64), inside: bool, but
         pin.pass = Some(want);
         on_main(app, move |app| {
             if let Some(w) = app.get_webview_window(LABEL)
-                && let Err(e) = w.set_ignore_cursor_events(want)
+                && let Err(e) = crate::trcard::click_through(&w, want)
             {
                 log::warn!("晾衣绳设置点击穿透失败：{e}");
             }
@@ -1363,17 +1350,12 @@ pub fn side_hint(app: &AppHandle, side: LineSide) -> String {
 /// 放到光标所在屏工作区顶端，宽为工作区宽，发 `line-show { how }`。
 /// 已放下时不退回只露绳子；只露绳子之后再放下只换 `how`，窗口不挪。`Kbd` 拿键盘，其余不拿。
 pub fn show(app: &AppHandle, how: How) {
-    show_selecting(app, how, None);
-}
-
-/// 同 `show`，`line-show` 另带要选中的便签 `id`（键盘落在它上面）。
-fn show_selecting(app: &AppHandle, how: How, select: Option<u64>) {
-    show_on(app, how, select, false);
+    show_on(app, how, false, false);
 }
 
 /// 一直显示：放到主屏（有菜单栏的那块）上，已放下着也挪过去；不拿键盘
 pub fn show_pinned(app: &AppHandle) {
-    show_on(app, How::Mouse, None, true);
+    show_on(app, How::Mouse, false, true);
 }
 
 /// 设置里改了“一直显示”或打开了总开关：常驻就放下，否则收起
@@ -1385,8 +1367,8 @@ pub fn repin(app: &AppHandle) {
     }
 }
 
-/// `primary`：放到主屏（放下着也挪过去）；否则第一次放下时放到光标所在屏。
-fn show_on(app: &AppHandle, how: How, select: Option<u64>, primary: bool) {
+/// `compose`：页面放下后新写一张便签（便签快捷键）。`primary`：放到主屏（放下着也挪过去）；否则第一次放下时放到光标所在屏。
+fn show_on(app: &AppHandle, how: How, compose: bool, primary: bool) {
     // 常驻时没有只露绳子这一步
     let how = if how == How::Peek && pinned() {
         How::Mouse
@@ -1420,7 +1402,7 @@ fn show_on(app: &AppHandle, how: How, select: Option<u64>, primary: bool) {
         // 拖着东西碰边放下的整窗接收，松开后同样交给检测线程；已放下着（又来了提醒、快捷键）不动它，免得拖到一半变成点穿
         let hits = pin || kept != How::Drag;
         if (first || !hits)
-            && let Err(e) = w.set_ignore_cursor_events(kept == How::Peek || hits)
+            && let Err(e) = crate::trcard::click_through(&w, kept == How::Peek || hits)
         {
             log::warn!("晾衣绳设置点击穿透失败：{e}");
         }
@@ -1430,7 +1412,7 @@ fn show_on(app: &AppHandle, how: How, select: Option<u64>, primary: bool) {
             app,
             LABEL,
             LINE_SHOW,
-            serde_json::json!({ "how": how, "id": select }),
+            serde_json::json!({ "how": how, "compose": compose }),
         );
         // 常驻的绳子被全屏应用挡着时，快捷键、键盘、提醒、拖进来也要看得见：临时露出来
         if pin && !first && how != How::Mouse {
@@ -1624,7 +1606,7 @@ pub fn hidden(app: &AppHandle) {
         let Some(w) = app.get_webview_window(LABEL) else {
             return;
         };
-        if let Err(e) = w.set_ignore_cursor_events(true) {
+        if let Err(e) = crate::trcard::click_through(&w, true) {
             log::warn!("晾衣绳设置点击穿透失败：{e}");
         }
         take_down(&w);
@@ -1958,24 +1940,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_selects_only_when_line_is_down() {
-        let dup = AppError::LineDuplicate(7);
-        for how in [How::Flash, How::Mouse, How::Kbd, How::Drag] {
-            assert_eq!(select_on_duplicate(Some(how), Some(&dup), true), Some(7));
-            // 面板里挂的从不选中
-            assert_eq!(select_on_duplicate(Some(how), Some(&dup), false), None);
-        }
-        assert_eq!(select_on_duplicate(None, Some(&dup), true), None);
-        assert_eq!(select_on_duplicate(Some(How::Peek), Some(&dup), true), None);
-        // 挂上了、或别的错误：照常亮一下
-        assert_eq!(select_on_duplicate(Some(How::Flash), None, true), None);
-        assert_eq!(
-            select_on_duplicate(Some(How::Mouse), Some(&AppError::LineExpired), true),
-            None
-        );
-    }
-
-    #[test]
     fn drag_payload_is_flat_camel_case() {
         let item: DragItem = serde_json::from_value(serde_json::json!({
             "id": 3, "kind": "image", "title": "截图", "thumbUrl": "asset://t.png"
@@ -2205,6 +2169,38 @@ mod tests {
         assert_eq!(
             e.step((100.0, 0.0), &[MAIN], 16, Press::Up, &cfg(LineSide::Top)),
             Some(EdgeEvent::Peek)
+        );
+    }
+
+    #[test]
+    fn peek_tolerates_small_slip() {
+        let top = cfg(LineSide::Top);
+        let mut e = Edge::default();
+        assert_eq!(
+            e.step((100.0, 0.0), &[MAIN], 0, Press::Up, &top),
+            Some(EdgeEvent::Peek)
+        );
+        // 只露绳子后往下带了 3 px：仍算停着，到时照常放下
+        assert_eq!(e.step((100.0, 3.0), &[MAIN], 100, Press::Up, &top), None);
+        assert_eq!(
+            e.step((100.0, 3.0), &[MAIN], 200, Press::Up, &top),
+            Some(EdgeEvent::Open(How::Mouse))
+        );
+        // 没露绳子之前离边 3 px 不算碰到
+        let mut e = Edge::default();
+        assert_eq!(e.step((100.0, 3.0), &[MAIN], 0, Press::Up, &top), None);
+        // 左侧同理
+        let left = cfg(LineSide::Left);
+        let r = [rect(0., 0., 1440., 900.)];
+        let mut e = Edge::default();
+        assert_eq!(
+            e.step((0., 450.), &r, 0, Press::Up, &left),
+            Some(EdgeEvent::Peek)
+        );
+        assert_eq!(e.step((3., 450.), &r, 100, Press::Up, &left), None);
+        assert_eq!(
+            e.step((6., 450.), &r, 116, Press::Up, &left),
+            Some(EdgeEvent::Leave)
         );
     }
 
