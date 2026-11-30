@@ -481,12 +481,15 @@ pub(crate) fn front(app: &AppHandle, w: &WebviewWindow, focus: bool) -> tauri::R
     #[cfg(windows)]
     {
         let _ = app;
+        let h = w.hwnd()?.0 as isize;
         if focus {
             w.show()?;
             w.set_focus()?;
         } else {
-            // show() 是会激活窗口的 SW_SHOW，提示要不抢前台
-            xpaste_platform::show_no_activate(w.hwnd()?.0 as isize);
+            // show() 是会激活窗口的 SW_SHOW，提示要不抢前台。SW_SHOWNOACTIVATE 不改上下顺序：再提到置顶窗口最上面，
+            // 免得藏着期间别的置顶窗口（别的应用、贴图、另一个浮层）盖住它
+            xpaste_platform::show_no_activate(h);
+            xpaste_platform::raise_no_activate(h);
         }
     }
     Ok(())

@@ -395,6 +395,19 @@ pub fn run() {
                     line::hide(window.app_handle());
                 }
             }
+            // 传送带、搅拌机同理：Alt+F4 当作点关闭，不销毁窗口（销毁后再也打不开，直到重启）
+            if window.label() == belt::LABEL
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                belt::close_now(window.app_handle());
+            }
+            if window.label() == mixer::LABEL
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                mixer::close_now(window.app_handle());
+            }
             // 排查“面板挂完便签后点外面、按 Esc 都不收起”：记下面板与晾衣绳的焦点变化（只有窗口名）
             if (window.label() == "panel"
                 || window.label() == line::LABEL

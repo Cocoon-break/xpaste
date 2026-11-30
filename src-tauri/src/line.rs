@@ -644,10 +644,13 @@ pub fn is_ready() -> bool {
 /// 绳子已放下（只露绳子不算）时窗口的矩形、页面报的便签范围的矩形（都换到检测线程的坐标空间，除以 `k` 之后）、
 /// 从窗口逻辑像素换过去的倍数和放下的方式；没放下为 None。
 /// macOS 两边都是点；Windows 窗口按所在屏缩放记的逻辑像素，检测线程按主屏缩放，差一个 sf / k。
+/// Windows 上窗口矩形按系统报的客户区算，不按摆的时候算的：两者对不上时（用户 2026-11-30 真机：竖挂时便签右半边的按钮、木珠点不到）
+/// 点穿判断跟着真实位置走，并记一次日志。
 fn open_rect(k: f64) -> Option<(Rect, Rect, f64, How)> {
     let s = shown();
     let how = s.how.filter(|&h| h != How::Peek)?;
-    let f = if cfg!(target_os = "macos") {
+    #[allow(unused_mut)]
+    let mut f = if cfg!(target_os = "macos") {
         1.0
     } else {
         s.sf / k
@@ -658,10 +661,61 @@ fn open_rect(k: f64) -> Option<(Rect, Rect, f64, How)> {
         w: r.w * f,
         h: r.h * f,
     };
-    let win = scale(side_rect(s.work, s.side, frame_extent(s.side, s.extent)));
-    let area = scale(side_rect(s.work, s.side, s.extent));
+    #[allow(unused_mut)]
+    let mut win = scale(side_rect(s.work, s.side, frame_extent(s.side, s.extent)));
+    #[cfg(windows)]
+    if let Some((x, y, w, h)) =
+        xpaste_platform::client_screen_rect(LINE_HWND.load(Ordering::Relaxed))
+    {
+        let real = Rect {
+            x: x as f64 / k,
+            y: y as f64 / k,
+            w: w as f64 / k,
+            h: h as f64 / k,
+        };
+        // 页面按窗口此刻的 DPI 排版，报的矩形也按它换算（放下时记的缩放可能已经不对）
+        let sf = xpaste_platform::window_scale(LINE_HWND.load(Ordering::Relaxed)).unwrap_or(s.sf);
+        let off = [
+            real.x - win.x,
+            real.y - win.y,
+            real.w - win.w,
+            real.h - win.h,
+        ];
+        // 刚放下、刚改尺寸时主线程还没摆好，差一会儿是正常的：连续差 10 次（约 160 ms）才记，每次放下、收起最多一次
+        let differs = off.iter().any(|d| d.abs() > 2.0) || (sf - s.sf).abs() > 0.01;
+        let streak = if differs {
+            OFF_STREAK.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            OFF_STREAK.store(0, Ordering::Relaxed);
+            0
+        };
+        let generation = GEN.load(Ordering::Relaxed);
+        if streak >= 10 && OFF_LOGGED.swap(generation, Ordering::Relaxed) != generation {
+            log::warn!(
+                "晾衣绳窗口实际位置和算的不一样：算的 {:.0},{:.0} {:.0}×{:.0}，实际 {x},{y} {w}×{h}（物理像素），缩放 算的 {} 实际 {sf} 主屏 {k}",
+                win.x * k,
+                win.y * k,
+                win.w * k,
+                win.h * k,
+                s.sf
+            );
+        }
+        win = real;
+        f = sf / k;
+    }
+    let area = side_rect(win, s.side, s.extent * f);
     Some((win, area, f, how))
 }
+
+/// Windows：晾衣绳窗口的句柄（建好时记下），检测线程按它读窗口真实的位置
+#[cfg(windows)]
+static LINE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Windows：窗口真实位置、缩放和算的连续对不上的采样次数
+#[cfg(windows)]
+static OFF_STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Windows：上次记“位置对不上”日志时的 GEN，每次放下、收起最多记一次
+#[cfg(windows)]
+static OFF_LOGGED: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// 绳子自己放下来的（快捷键亮一下、提醒到点），用户没去碰：同常驻，只有能点的地方接收点击，其余点穿
 fn passive(how: How) -> bool {
@@ -848,7 +902,10 @@ fn prewarm(app: &AppHandle) {
         // 不进 Alt+Tab：选中它会抢到前台
         #[cfg(windows)]
         Ok(w) => on_main(app, move |_| match w.hwnd() {
-            Ok(h) => xpaste_platform::tool_window(h.0 as isize),
+            Ok(h) => {
+                LINE_HWND.store(h.0 as isize, Ordering::Relaxed);
+                xpaste_platform::tool_window(h.0 as isize)
+            }
             Err(e) => log::warn!("晾衣绳取不到窗口句柄：{e}"),
         }),
         Err(e) => log::warn!("创建晾衣绳窗口失败：{e}"),

@@ -702,6 +702,29 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
+/// 窗口客户区在屏幕上的矩形 (x, y, w, h)，物理像素（同 `pointer_position`）。只读查询，不发消息，任何线程都能调；hwnd 失效时为 None。
+pub fn client_screen_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let h = HWND(hwnd as *mut _);
+    let mut r = RECT::default();
+    let mut p = POINT::default();
+    // SAFETY: r、p 是本地变量；hwnd 失效时调用失败
+    unsafe {
+        GetClientRect(h, &mut r).ok()?;
+        ClientToScreen(h, &mut p).ok().ok()?;
+    }
+    Some((p.x, p.y, r.right - r.left, r.bottom - r.top))
+}
+
+/// 窗口此刻的缩放（DPI / 96），页面的 devicePixelRatio 跟着它。只读查询，任何线程都能调；hwnd 失效时为 None。
+pub fn window_scale(hwnd: isize) -> Option<f64> {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    // SAFETY: 只读查询；hwnd 失效时返回 0
+    let dpi = unsafe { GetDpiForWindow(HWND(hwnd as *mut _)) };
+    (dpi > 0).then(|| f64::from(dpi) / 96.0)
+}
+
 /// 把已经显示着的窗口提到同一层（置顶窗口在置顶的那些里）最上面，不激活、不动位置尺寸。
 /// `ShowWindow(SW_SHOWNOACTIVATE)` 不改已显示窗口的上下顺序。hwnd 失效时什么也不做。
 pub fn raise_no_activate(hwnd: isize) {
@@ -740,7 +763,9 @@ pub fn set_window_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
-/// 浮层窗口（晾衣绳、传送带、搅拌机）不进 Alt+Tab：扩展样式补上 WS_EX_TOOLWINDOW、去掉 WS_EX_APPWINDOW。tao 每次改窗口状态（显示、点穿）
+/// 浮层窗口（晾衣绳、传送带、搅拌机）不进 Alt+Tab：扩展样式补上 WS_EX_TOOLWINDOW、去掉 WS_EX_APPWINDOW；
+/// 点它不激活（WS_EX_NOACTIVATE，同 macOS 不激活的面板）：点便签、卡片不抢走用户应用的前台和键盘，要键盘时由
+/// `SetForegroundWindow` 明确去拿（M31 技术注意、M32）。tao 每次改窗口状态（显示、点穿）
 /// 都按自己的标记整个重写扩展样式，所以另挂一个窗口子类，在 WM_STYLECHANGING 里每次改回来。窗口还没显示时、在它所在的线程（主线程）调用。
 pub fn tool_window(hwnd: isize) {
     set_tool_style(hwnd, THROUGH_UNSET);
@@ -752,10 +777,10 @@ const THROUGH_ON: usize = 1;
 const THROUGH_OFF: usize = 2;
 const SEE_THROUGH: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
 
-/// 浮层窗口的扩展样式：带 WS_EX_TOOLWINDOW、不带 WS_EX_APPWINDOW，点击穿透按 `through`（同 tao：分层 + 透明两位一起）
+/// 浮层窗口的扩展样式：带 WS_EX_TOOLWINDOW、WS_EX_NOACTIVATE，不带 WS_EX_APPWINDOW，点击穿透按 `through`（同 tao：分层 + 透明两位一起）
 fn tool_ex_style(ex: u32, through: usize) -> u32 {
-    use windows::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW;
-    let ex = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_NOACTIVATE};
+    let ex = (ex | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) & !WS_EX_APPWINDOW.0;
     match through {
         THROUGH_ON => ex | SEE_THROUGH,
         THROUGH_OFF => ex & !SEE_THROUGH,
@@ -2062,25 +2087,22 @@ fn link_target(lnk: &Path) -> Option<String> {
 #[cfg(test)]
 mod tool_style_tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_TOPMOST};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    };
 
     #[test]
     fn click_through_survives_tao_rewrites() {
         let tao = WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0;
+        let base = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0;
         // 没设过：只换成工具窗口，点穿照 tao 的
         assert_eq!(
             tool_ex_style(tao | SEE_THROUGH, THROUGH_UNSET),
-            WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | SEE_THROUGH
+            base | SEE_THROUGH
         );
         // tao 显示、隐藏时按自己的标记重写（不带点穿）：仍穿透
-        assert_eq!(
-            tool_ex_style(tao, THROUGH_ON),
-            WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0 | SEE_THROUGH
-        );
+        assert_eq!(tool_ex_style(tao, THROUGH_ON), base | SEE_THROUGH);
         // 设成接收：两位都去掉
-        assert_eq!(
-            tool_ex_style(tao | SEE_THROUGH, THROUGH_OFF),
-            WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0
-        );
+        assert_eq!(tool_ex_style(tao | SEE_THROUGH, THROUGH_OFF), base);
     }
 }

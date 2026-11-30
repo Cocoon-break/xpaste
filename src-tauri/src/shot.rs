@@ -702,6 +702,19 @@ pub(crate) fn place(w: &WebviewWindow, origin: (f64, f64), size: (f64, f64)) -> 
             origin.1 as i32,
         ))?;
         w.set_size(tauri::PhysicalSize::new(size.0 as u32, size.1 as u32))?;
+        // 跨屏挪过去时系统按新 DPI 的建议矩形重摆，左上角可能离开要的位置，改尺寸那一步不动位置：
+        // 已在新屏上，再一次摆准（不再触发 DPI 变化）。窗口真实位置和算的对不上，点穿会错位
+        // 只用于无边框窗口（外框即客户区）；取不到句柄时上面两步已经摆过，不当作失败
+        #[cfg(windows)]
+        if let Ok(h) = w.hwnd() {
+            xpaste_platform::set_window_rect(
+                h.0 as isize,
+                origin.0 as i32,
+                origin.1 as i32,
+                size.0 as i32,
+                size.1 as i32,
+            );
+        }
     }
     Ok(())
 }
