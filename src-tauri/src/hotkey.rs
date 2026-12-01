@@ -240,10 +240,7 @@ pub fn translate_pressed(app: &AppHandle) {
 /// 按面板此刻的状态取 `shot_route`。
 fn route_now(app: &AppHandle) -> ShotRoute {
     let (visible, focused) = app.get_webview_window("panel").map_or((false, false), |w| {
-        (
-            w.is_visible().unwrap_or(false),
-            w.is_focused().unwrap_or(false),
-        )
+        (w.is_visible().unwrap_or(false), crate::panel::has_key(&w))
     });
     let dialog_open = app.state::<AppState>().dialog_open.load(Ordering::SeqCst);
     shot_route(dialog_open, visible, focused)

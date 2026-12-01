@@ -197,14 +197,27 @@ fn listen() -> windows::core::Result<()> {
     Ok(())
 }
 
+thread_local! {
+    /// 监听线程上最后处理过的剪切板序号
+    static HANDLED: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_CLIPBOARDUPDATE {
+        // Office、远程桌面等一次复制分几轮写，连发几次通知：等一下再读序号，排着的几条读到的是同一个，只处理一次
+        // （不然使用次数虚高、传送带收两件、昂贵的读取跑几遍）
+        thread::sleep(Duration::from_millis(40));
         let seq = change_count();
+        if HANDLED.with(|h| h.replace(seq)) == seq {
+            return LRESULT(0);
+        }
         ON_CHANGE.with(|c| {
             if let Some(f) = c.get() {
                 f(seq);
             }
         });
+        // 读的时候来源应用才渲染出延迟的格式，序号又加了一：这一下不是新的复制，跟着来的通知不再处理
+        HANDLED.with(|h| h.set(change_count()));
         return LRESULT(0);
     }
     // SAFETY: 原样转发给系统默认窗口过程
@@ -216,13 +229,15 @@ struct ClipboardGuard;
 
 impl ClipboardGuard {
     fn open() -> Result<Self, PlatformError> {
-        for attempt in 0..5 {
+        // 复制的那一刻系统的剪切板历史（Win+V）、远程桌面、别的剪切板工具都在开剪切板：逐次加长间隔，
+        // 最多约 0.7 s（原来 5 × 20 ms 常常错过，这次复制就丢了）
+        for attempt in 0..8u64 {
             // SAFETY: 不关联窗口打开剪切板，成功后由 Drop 关闭
             if unsafe { OpenClipboard(None) }.is_ok() {
                 return Ok(Self);
             }
-            if attempt < 4 {
-                thread::sleep(Duration::from_millis(20));
+            if attempt < 7 {
+                thread::sleep(Duration::from_millis(20 * (attempt + 1)));
             }
         }
         Err(PlatformError::Clipboard("剪切板被其他程序占用".into()))
@@ -258,6 +273,11 @@ fn with_global<R>(_guard: &ClipboardGuard, format: u32, f: impl FnOnce(&[u8]) ->
     }
 }
 
+/// 文件还在、且不在系统临时目录里（别的应用随手放、很快会删的）
+fn usable_file(p: &std::path::Path) -> bool {
+    !p.starts_with(std::env::temp_dir()) && p.exists()
+}
+
 /// `skip_sensitive` 为真时，敏感内容只返回标记、不读取内容；为假时照常读取，仍标记 `sensitive`。
 ///
 /// 读取全部格式（`winfmt::formats_to_read` 筛过的）会触发来源应用的延迟渲染；
@@ -273,6 +293,8 @@ pub fn read_snapshot(skip_sensitive: bool) -> Result<Option<Snapshot>, PlatformE
             RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
         )
     };
+    // SAFETY: 参数为静态宽字符串。KeePass 一类老的密码工具只放这个标记
+    let viewer_ignore = unsafe { RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")) };
     let mut formats = Vec::new();
     let mut format = 0;
     loop {
@@ -287,6 +309,7 @@ pub fn read_snapshot(skip_sensitive: bool) -> Result<Option<Snapshot>, PlatformE
         return Ok(None);
     }
     let sensitive = formats.contains(&exclude)
+        || formats.contains(&viewer_ignore)
         || (formats.contains(&history)
             && with_global(&guard, history, crate::decode::dword_is_zero) == Some(true));
     if sensitive && skip_sensitive {
@@ -333,6 +356,18 @@ pub fn read_snapshot(skip_sensitive: bool) -> Result<Option<Snapshot>, PlatformE
         if !file_paths.contains(&p) {
             file_paths.push(p);
         }
+    }
+    // Firefox“复制图片”、聊天软件复制图片时同时给位图和一个临时文件路径：临时文件很快被删，按文件记就预览、粘贴不了。
+    // 有位图且路径都不可用（不存在，或在系统临时目录里）时丢掉路径按位图记（同 macOS，M02 规则 4 补充）。
+    // 没有位图就不碰文件：网络盘上的路径查一次可能很慢
+    if !file_paths.is_empty()
+        && flavors
+            .iter()
+            .any(|f| matches!(f.format.as_str(), "PNG" | "CF_DIB" | "CF_DIBV5"))
+        && !file_paths.iter().any(|p| usable_file(p))
+    {
+        file_paths.clear();
+        flavors.retain(|f| !matches!(f.format.as_str(), "CF_HDROP" | "FileNameW" | "FileName"));
     }
     let bitmap = file_paths
         .is_empty()
@@ -474,12 +509,28 @@ pub fn write(flavors: &[Flavor]) -> Result<u64, PlatformError> {
     if flavors.iter().all(|f| f.format.is_empty()) {
         return Err(PlatformError::Clipboard("没有可写入的格式".into()));
     }
+    // 有 PNG 的记录不存位图（`formats_to_read`）：写回时补一份，只认位图的老应用照样能贴
+    let dib = (!flavors
+        .iter()
+        .any(|f| matches!(f.format.as_str(), "CF_DIB" | "CF_DIBV5")))
+    .then(|| flavors.iter().find(|f| f.format == "PNG"))
+    .flatten()
+    .and_then(|f| crate::winfmt::png_to_dib(&f.data))
+    .map(|data| Flavor {
+        item: 0,
+        format: "CF_DIB".into(),
+        data,
+    });
+    let flavors: Vec<&Flavor> = flavors.iter().chain(dib.as_ref()).collect();
     let guard = ClipboardGuard::open()?;
     // SAFETY: 剪切板已打开
     unsafe { EmptyClipboard() }
         .map_err(|e| PlatformError::Clipboard(format!("清空剪切板失败：{e}")))?;
     let mut written = 0;
-    for f in flavors.iter().filter(|f| !f.format.is_empty()) {
+    for f in flavors
+        .iter()
+        .filter(|f| !f.format.is_empty() && f.format != crate::winfmt::DROP_EFFECT)
+    {
         let id = standard_format_id(&f.format).unwrap_or_else(|| {
             let wide: Vec<u16> = f.format.encode_utf16().chain([0]).collect();
             // SAFETY: wide 以 NUL 结尾，调用期间有效
@@ -717,6 +768,23 @@ pub fn client_screen_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     Some((p.x, p.y, r.right - r.left, r.bottom - r.top))
 }
 
+/// 把窗口的客户区摆到屏幕上 (x, y, w, h)（物理像素）。无边框但带系统阴影的窗口（tao 默认）外框比客户区大一圈隐藏边框，
+/// 按此刻外框和客户区的差补上；没有隐藏边框时等同 `set_window_rect`。在窗口所在的线程（主线程）调用；hwnd 失效时什么也不做。
+pub fn set_client_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let Some((cx, cy, cw, ch)) = client_screen_rect(hwnd) else {
+        return;
+    };
+    let mut r = RECT::default();
+    // SAFETY: r 是本地变量；hwnd 失效时调用失败
+    if unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut r) }.is_err() {
+        return;
+    }
+    let (l, t) = (cx - r.left, cy - r.top);
+    let (rr, b) = (r.right - (cx + cw), r.bottom - (cy + ch));
+    set_window_rect(hwnd, x - l, y - t, w + l + rr, h + t + b);
+}
+
 /// 窗口此刻的缩放（DPI / 96），页面的 devicePixelRatio 跟着它。只读查询，任何线程都能调；hwnd 失效时为 None。
 pub fn window_scale(hwnd: isize) -> Option<f64> {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -807,6 +875,40 @@ fn set_tool_style(hwnd: isize, through: usize) {
     }
 }
 
+/// 窗口不进 Alt+Tab（面板、划词卡片、截图遮罩、贴图、长截图边框）：同 `tool_window`，但不加 WS_EX_NOACTIVATE，
+/// 这些窗口要拿前台和键盘。tao 给没有父窗口的窗口都加 WS_EX_APPWINDOW，`skip_taskbar` 只删任务栏按钮，Alt+Tab 里照样有。
+/// 窗口所在的线程（主线程）调用。
+pub fn hide_from_alt_tab(hwnd: isize) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongW, WS_EX_APPWINDOW};
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: hwnd 失效时调用失败而不会崩溃；子类回调是静态函数，随窗口销毁
+    unsafe {
+        let _ = SetWindowSubclass(h, Some(keep_off_alt_tab), 2, 0);
+        let ex = (GetWindowLongW(h, GWL_EXSTYLE) as u32 | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        SetWindowLongW(h, GWL_EXSTYLE, ex as i32);
+    }
+}
+
+unsafe extern "system" fn keep_off_alt_tab(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING, WS_EX_APPWINDOW};
+    if msg == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
+        // SAFETY: WM_STYLECHANGING 的 lparam 指向系统给的 STYLESTRUCT，回调返回前有效
+        let s = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
+        s.styleNew = (s.styleNew | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+    }
+    // SAFETY: 参数原样交给下一个处理者
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
 unsafe extern "system" fn keep_tool_window(
     hwnd: HWND,
     msg: u32,
@@ -856,6 +958,18 @@ pub fn paste(target: Option<isize>) -> Result<(), PlatformError> {
             }
         }
     }
+    // SendInput 和此刻按着的键叠在一起：Shift+Enter（粘贴为纯文本）时 Shift 还没松，目标收到的是 Ctrl+Shift+V，
+    // 有的应用里不是粘贴。等 Shift、Alt、Win 松开（按着的 Ctrl 不碍事），最多 300 ms，等不到照常发
+    crate::wait_until(
+        || {
+            // SAFETY: 纯查询；最高位为 1 表示按着
+            [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+                .iter()
+                .all(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } >= 0)
+        },
+        10,
+        300,
+    );
     let v = VIRTUAL_KEY(u16::from(b'V'));
     send_ctrl(key(v, false), key(v, true))
 }
@@ -950,6 +1064,18 @@ fn classify_foreground(hwnd: HWND) -> Foreground {
 
 /// 粘贴目标窗口：前台窗口无效或是任务栏 / 托盘溢出窗口时返回 `None`，应用层随之只复制不粘贴
 /// （从托盘打开面板就是这种情况）；本进程窗口（如刚点过的贴图）在前台时取最后一个外部前台窗口（`foreground_target`）。
+/// 系统设置的双击间隔（毫秒）。
+pub fn double_click_ms() -> u64 {
+    // SAFETY: 只读查询
+    u64::from(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() })
+}
+
+/// `hwnd` 此刻就是前台窗口（拿着键盘）。只读查询。
+pub fn is_foreground(hwnd: isize) -> bool {
+    // SAFETY: 只读查询
+    unsafe { GetForegroundWindow() }.0 as isize == hwnd
+}
+
 pub fn foreground_window() -> Option<isize> {
     // SAFETY: 只读查询
     let fg = classify_foreground(unsafe { GetForegroundWindow() });
@@ -1080,16 +1206,18 @@ pub fn video_poster(path: &Path, max_px: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// 依次试用户语言、简体中文、美式英语；系统没有对应 OCR 语言包时 None。
+/// 依次试简体、繁体中文、用户语言、美式英语；系统没有对应 OCR 语言包时 None。
+/// 中文先于用户语言：英文界面的系统上用英文引擎识别中文截图只出乱码，还进了搜索；中文引擎也认得英文
 fn ocr_engine() -> Option<OcrEngine> {
-    OcrEngine::TryCreateFromUserProfileLanguages()
-        .ok()
-        .or_else(|| {
-            ["zh-Hans-CN", "en-US"].into_iter().find_map(|tag| {
-                let lang = Language::CreateLanguage(&HSTRING::from(tag)).ok()?;
-                OcrEngine::TryCreateFromLanguage(&lang).ok()
-            })
-        })
+    let by_tag = |tag: &str| {
+        let lang = Language::CreateLanguage(&HSTRING::from(tag)).ok()?;
+        OcrEngine::TryCreateFromLanguage(&lang).ok()
+    };
+    ["zh-Hans-CN", "zh-Hant-TW"]
+        .into_iter()
+        .find_map(by_tag)
+        .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
+        .or_else(|| by_tag("en-US"))
 }
 
 pub fn ocr_available() -> bool {

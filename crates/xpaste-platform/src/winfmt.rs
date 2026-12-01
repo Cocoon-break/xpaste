@@ -46,20 +46,32 @@ pub fn standard_format_id(name: &str) -> Option<u32> {
     STANDARD_FORMATS.iter().find(|f| f.1 == name).map(|f| f.0)
 }
 
-/// 要读取内容的格式（保持顺序）：去掉 GDI 句柄格式、系统由 `CF_UNICODETEXT` 合成的
-/// `CF_TEXT` / `CF_OEMTEXT`、OLE 内部格式；`CF_DIB` / `CF_DIBV5` 只留先出现的（后者是系统合成的）。
+/// 资源管理器“剪切”文件时带的放下方式（MOVE）。存进历史、再从历史粘贴会把原文件移走（下次再贴就找不到了）。
+/// 读的时候不在白名单里，写回时也不写（旧记录里已经存了的），粘贴一律按复制
+pub const DROP_EFFECT: &str = "Preferred DropEffect";
+
+/// 要读取内容的格式（保持顺序），白名单：文本（含 `CF_LOCALE`）、HTML、RTF、PNG、位图、文件列表。
+/// 读一个格式就会让来源应用把它渲染出来（延迟渲染），期间占着剪切板：Excel、Word 复制大范围时有十几种私有格式，
+/// 全读会让来源应用卡几秒、别的程序打不开剪切板（设计 §15 说的“改为白名单”）。代价是 Office 的私有格式不进历史，
+/// 从历史贴回 Excel 带数值和格式、不带公式（M01 规则 2 Windows 说明，写进已知限制）。
+/// 有 PNG 就不存位图（4K 截图的位图三十多 MB），写回时由 PNG 生成；`CF_DIB` / `CF_DIBV5` 只留先出现的（后者是系统合成的）。
 pub fn formats_to_read(all: &[(u32, String)]) -> Vec<(u32, String)> {
-    const SKIP_IDS: [u32; 10] = [1, 2, 3, 7, 9, 14, 0x80, 0x82, 0x83, 0x8E];
-    let mut dib_seen = false;
+    const KEEP_IDS: [u32; 3] = [13, 15, 16]; // CF_UNICODETEXT、CF_HDROP、CF_LOCALE
+    const KEEP_NAMES: [&str; 5] = [
+        "HTML Format",
+        "Rich Text Format",
+        "PNG",
+        "FileNameW",
+        "FileName",
+    ];
+    let png = all.iter().any(|(_, n)| n == "PNG");
+    let mut dib_seen = png;
     all.iter()
         .filter(|(id, name)| {
-            if SKIP_IDS.contains(id) || matches!(name.as_str(), "DataObject" | "Ole Private Data") {
-                return false;
-            }
             if matches!(id, 8 | 17) {
                 return !std::mem::replace(&mut dib_seen, true);
             }
-            true
+            KEEP_IDS.contains(id) || KEEP_NAMES.contains(&name.as_str())
         })
         .cloned()
         .collect()
@@ -173,8 +185,19 @@ pub fn png_to_dib(png: &[u8]) -> Option<Vec<u8>> {
     v.extend(0u32.to_le_bytes()); // BI_RGB
     v.extend(u32::try_from(size).ok()?.to_le_bytes());
     v.extend([0; 16]); // 分辨率、调色板计数
+    // 只认位图的应用（画图、微信等）不管 alpha：透明处会是黑的。合成到白底、alpha 记 255；认 PNG 的应用照样拿到透明
+    let over_white = |c: u8, a: u8| {
+        ((u16::from(c) * u16::from(a) + 255 * (255 - u16::from(a)) + 127) / 255) as u8
+    };
     for row in img.rows().rev() {
-        v.extend(row.flat_map(|p| [p[2], p[1], p[0], p[3]]));
+        v.extend(row.flat_map(|p| {
+            [
+                over_white(p[2], p[3]),
+                over_white(p[1], p[3]),
+                over_white(p[0], p[3]),
+                255,
+            ]
+        }));
     }
     Some(v)
 }
@@ -602,7 +625,42 @@ mod tests {
         .map(|(i, n)| (i, n.to_string()))
         .into();
         let ids: Vec<u32> = formats_to_read(&all).into_iter().map(|f| f.0).collect();
-        assert_eq!(ids, [13, 16, 17, 0xC0A1, 0xC0B2]); // DIBV5 先出现，DIB 是合成的
+        // 有 PNG 就不要位图
+        assert_eq!(ids, [13, 16, 0xC0A1, 0xC0B2]);
+    }
+
+    #[test]
+    fn formats_to_read_is_a_whitelist() {
+        let all: Vec<(u32, String)> = [
+            (13, "CF_UNICODETEXT"),
+            (8, "CF_DIB"),
+            (17, "CF_DIBV5"),
+            (0xC100, "Biff12"),
+            (0xC101, "XML Spreadsheet"),
+            (0xC102, "Embed Source"),
+            (0xC103, "Rich Text Format"),
+            (0xC104, "HTML Format"),
+            (15, "CF_HDROP"),
+            (0xC105, "Preferred DropEffect"),
+            (0xC106, "FileNameW"),
+        ]
+        .map(|(i, n)| (i, n.to_string()))
+        .into();
+        let ids: Vec<u32> = formats_to_read(&all).into_iter().map(|f| f.0).collect();
+        // Office 私有格式、放下方式不读；没有 PNG 时留先出现的位图
+        assert_eq!(ids, [13, 8, 0xC103, 0xC104, 15, 0xC106]);
+    }
+
+    #[test]
+    fn png_to_dib_puts_transparency_on_white() {
+        let mut img = image::RgbaImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgba([0, 0, 0, 0])); // 全透明
+        img.put_pixel(1, 0, image::Rgba([255, 0, 0, 255])); // 不透明红
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let dib = png_to_dib(&png).unwrap();
+        assert_eq!(&dib[40..48], &[255, 255, 255, 255, 0, 0, 255, 255]); // BGRA：白、红
     }
     #[test]
     fn cf_html_fragment_uses_byte_offsets() {

@@ -15,15 +15,14 @@ pub const PAGE: &str = "pro/web/meme.html";
 pub const WIN_W: f64 = 960.0;
 pub const WIN_H: f64 = 620.0;
 
-/// 工作区中央；工作区比窗口小时贴左上
+/// 工作区中央；工作区比窗口小时缩到工作区里（同改字窗口：1366×768 加 125% 缩放的屏上底栏“贴到… / 复制”落在任务栏下面）
 pub fn centered(work: Rect) -> Rect {
-    let x = (work.x + (work.w - WIN_W) / 2.0).max(work.x);
-    let y = (work.y + (work.h - WIN_H) / 2.0).max(work.y);
+    let (w, h) = (WIN_W.min(work.w), WIN_H.min(work.h));
     Rect {
-        x,
-        y,
-        w: WIN_W,
-        h: WIN_H,
+        x: work.x + (work.w - w) / 2.0,
+        y: work.y + (work.h - h) / 2.0,
+        w,
+        h,
     }
 }
 
@@ -142,13 +141,13 @@ mod tests {
             h: 875.0,
         });
         assert_eq!((r.x, r.y, r.w, r.h), (1680.0, 152.5, 960.0, 620.0));
-        // 小屏贴左上
+        // 小屏缩到工作区里
         let r = centered(Rect {
             x: 0.0,
             y: 0.0,
             w: 800.0,
             h: 600.0,
         });
-        assert_eq!((r.x, r.y), (0.0, 0.0));
+        assert_eq!((r.x, r.y, r.w, r.h), (0.0, 0.0, 800.0, 600.0));
     }
 }

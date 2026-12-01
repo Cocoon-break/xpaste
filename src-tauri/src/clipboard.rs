@@ -115,8 +115,11 @@ fn pdf_texts(paths: &[std::path::PathBuf]) -> Vec<String> {
 
 /// `seq`：这次变化的剪切板序号，传送带据此认出 xPaste 自己按普通写入写的内容。
 fn ingest(app: &AppHandle, snap: Snapshot, seq: u64) {
+    // 读剪切板会让延迟渲染的来源应用（Office、Photoshop）这时才把数据生成出来，Windows 的序号跟着加一：
+    // 记读完之后的序号，表情包窗口按 Ctrl+V、改字“用刚复制的图”拿此刻的序号来比才对得上
+    let after = xpaste_platform::change_count();
     if let Some((id, kind)) = record(app, snap) {
-        seen(seq, Some(id));
+        seen(after, Some(id));
         crate::belt::on_recorded(app, id, kind, seq);
         crate::mixer::on_recorded(app, id, kind, seq);
     }

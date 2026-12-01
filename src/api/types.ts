@@ -338,6 +338,8 @@ export type CardShow = {
   engine: string | null;
   /** 没有辅助功能权限，翻译的是剪切板里的文字 */
   noAccess: boolean;
+  /** Windows：前台窗口以管理员身份运行，取不到选中的文字，翻译的是剪切板里的文字 */
+  elevated: boolean;
 };
 /** 划词卡片 `trcard-done`，对应 `trcard::Done`。已被取代或关闭的请求不发。 */
 export type CardDone = { seq: number; ok: boolean; text: string | null; lang: string | null; engine: string; error: AppError | null };

@@ -341,7 +341,15 @@ pub(crate) async fn write_then_paste(
             xpaste_platform::can_paste(target),
             target,
             &label,
-            || crate::panel::hide(&a),
+            || {
+                // Windows：面板还在前台时先把目标窗口切到前台（本进程是前台进程，系统允许），再隐藏面板。
+                // 先隐藏的话系统按上下顺序激活别的窗口、本进程不再是前台，切回目标可能被拒，粘贴超时、面板弹回来
+                #[cfg(windows)]
+                if let Some(h) = target {
+                    xpaste_platform::activate_window(h);
+                }
+                crate::panel::hide(&a)
+            },
             || paste_blocking(&a, target),
             || crate::panel::reshow(&a),
         )

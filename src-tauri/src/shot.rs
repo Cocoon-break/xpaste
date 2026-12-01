@@ -433,7 +433,7 @@ pub fn begin(app: &AppHandle, mode: Mode) {
         panel_shown
             && app
                 .get_webview_window("panel")
-                .is_some_and(|w| w.is_focused().unwrap_or(false)),
+                .is_some_and(|w| crate::panel::has_key(&w)),
         Ordering::SeqCst,
     );
     // 已全部上屏的遮罩被关掉或隐藏了（Windows 上 Alt+F4 已拦下，这里兜底）：会话不会再结束，重新开始
@@ -703,11 +703,12 @@ pub(crate) fn place(w: &WebviewWindow, origin: (f64, f64), size: (f64, f64)) -> 
         ))?;
         w.set_size(tauri::PhysicalSize::new(size.0 as u32, size.1 as u32))?;
         // 跨屏挪过去时系统按新 DPI 的建议矩形重摆，左上角可能离开要的位置，改尺寸那一步不动位置：
-        // 已在新屏上，再一次摆准（不再触发 DPI 变化）。窗口真实位置和算的对不上，点穿会错位
-        // 只用于无边框窗口（外框即客户区）；取不到句柄时上面两步已经摆过，不当作失败
+        // 已在新屏上，再一次摆准（不再触发 DPI 变化）。窗口真实位置和算的对不上，点穿会错位。
+        // 摆的是客户区：贴图、表情包、改字带系统阴影，外框比客户区大一圈隐藏边框，按外框摆会小一圈。
+        // 取不到句柄时上面两步已经摆过，不当作失败
         #[cfg(windows)]
         if let Ok(h) = w.hwnd() {
-            xpaste_platform::set_window_rect(
+            xpaste_platform::set_client_rect(
                 h.0 as isize,
                 origin.0 as i32,
                 origin.1 as i32,
@@ -818,6 +819,9 @@ fn build_overlay(app: &AppHandle, i: usize, loaded: mpsc::Sender<()>) -> tauri::
         .decorations(false)
         .shadow(false)
         .resizable(false)
+        // Windows：Win+↑ 最大化会把客户区缩到工作区、坐标对不上冻结的画面；Win+↓ 最小化后截图还在进行
+        .maximizable(false)
+        .minimizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
         // 非键盘焦点屏上的第一下点击也要生效
@@ -835,7 +839,7 @@ fn build_overlay(app: &AppHandle, i: usize, loaded: mpsc::Sender<()>) -> tauri::
         }
     });
     #[cfg(not(target_os = "macos"))]
-    let _ = w;
+    crate::trcard::off_alt_tab(app, &w);
     Ok(())
 }
 
@@ -1247,7 +1251,12 @@ pub fn pin_bounds(
     points: bool,
 ) -> ((f64, f64), (f64, f64)) {
     let k = native_per_logical(scale, points);
-    ((origin.0 + r.x * k, origin.1 + r.y * k), (r.w * k, r.h * k))
+    let ((x, y), (w, h)) = ((origin.0 + r.x * k, origin.1 + r.y * k), (r.w * k, r.h * k));
+    if points {
+        return ((x, y), (w, h));
+    }
+    // 物理像素：四舍五入，和前端导出 PNG 的 Math.round 一致（`place` 里转整数是截断，125%、150% 时窗口会比图小 1 px、图被缩放）
+    ((x.round(), y.round()), (w.round(), h.round()))
 }
 
 /// `shot_finish`：在后台线程执行。成功后遮罩进入提示条模式，前端显示提示条后调 `shot_cancel`；
@@ -1594,7 +1603,7 @@ fn enter_toast(app: &AppHandle, generation: u64) {
             // 键盘还给截图前的前台应用：不激活 xPaste 的 NSPanel 撤下（orderOut）时，系统把键盘交回
             // 仍处于激活状态的前台应用；随后不抢键盘地重新摆上来（orderFrontRegardless），提示条还在。
             #[cfg(target_os = "macos")]
-            if w.is_focused().unwrap_or(false) {
+            if crate::panel::has_key(&w) {
                 use tauri_nspanel::ManagerExt;
                 if let Ok(p) = app.get_webview_panel(&l) {
                     p.order_out(None);
@@ -1694,11 +1703,15 @@ fn new_pin(app: &AppHandle, rect: Rect, k: f64, png: &[u8]) -> Result<u64, AppEr
         .transparent(true)
         .decorations(false)
         .resizable(false)
+        // Windows：拖到屏幕顶会被系统最大化成拉伸的整屏图，Win+↓ 最小化后没有任务栏按钮找回
+        .maximizable(false)
+        .minimizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
         .accept_first_mouse(true)
         .build()
         .inspect_err(|_| drop(std::fs::remove_file(&path)))?;
+    crate::trcard::off_alt_tab(app, &w);
     if let Err(e) = place(&w, (rect.x, rect.y), (rect.w, rect.h)) {
         let _ = w.destroy();
         let _ = std::fs::remove_file(&path);
@@ -2420,6 +2433,16 @@ mod tests {
         assert_eq!(
             pin_bounds((-2880.0, 0.0), 1.5, r, false),
             ((-2865.0, 30.0), (450.0, 300.0))
+        ); // 125% 时选区换成物理像素带小数：四舍五入（和前端导出的 PNG 一样大），不截断
+        let f = LRect {
+            x: 10.5,
+            y: 20.5,
+            w: 300.5,
+            h: 200.5,
+        };
+        assert_eq!(
+            pin_bounds((0.0, 0.0), 1.25, f, false),
+            ((13.0, 26.0), (376.0, 251.0))
         );
     }
 

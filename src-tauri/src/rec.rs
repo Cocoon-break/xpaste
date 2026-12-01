@@ -490,7 +490,10 @@ pub(crate) fn show_frame(app: &AppHandle, (origin, size): ((f64, f64), (f64, f64
                 let _ = app;
                 // show() 用 SW_SHOW 会激活它、抢走原应用的键盘
                 w.set_content_protected(true)?;
-                xpaste_platform::show_no_activate(w.hwnd()?.0 as isize);
+                let h = w.hwnd()?.0 as isize;
+                xpaste_platform::show_no_activate(h);
+                // SW_SHOWNOACTIVATE 不改上下顺序：点过任务栏后它就盖在边框上，“长截图已复制”的提示看不到
+                xpaste_platform::raise_no_activate(h);
                 Ok(None)
             }
         })();
@@ -536,6 +539,8 @@ fn build_frame(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             }
         });
     }
+    // Windows：长截图时在 Alt+Tab 里选中它会把键盘交给这个点穿的边框，滚动键就到不了被截的应用
+    crate::trcard::off_alt_tab(app, &w);
     // 页面加载完再推送位置；推送仍可能早于页面注册好监听，页面注册后会再拉一次（`rec_frame`）
     let _ = rx.recv_timeout(Duration::from_secs(5));
     Ok(w)

@@ -217,7 +217,7 @@ pub fn keyboard(app: &AppHandle, on: bool) {
                 if let Err(e) = crate::trcard::front(app, &w, true) {
                     log::warn!("搅拌机取得焦点失败：{e}");
                 }
-                log::info!("搅拌机 拿键盘 focused={}", w.is_focused().unwrap_or(false));
+                log::info!("搅拌机 拿键盘 focused={}", crate::panel::has_key(&w));
             }
         });
         return;
@@ -235,7 +235,7 @@ pub fn keyboard(app: &AppHandle, on: bool) {
         #[cfg(target_os = "macos")]
         if let Some(w) = app.get_webview_window(LABEL)
             && shown()
-            && w.is_focused().unwrap_or(false)
+            && crate::panel::has_key(&w)
             && let Err(e) = w.hide().and_then(|()| crate::trcard::front(app, &w, false))
         {
             log::warn!("搅拌机交还键盘失败：{e}");

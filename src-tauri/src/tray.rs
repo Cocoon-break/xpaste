@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
+#[cfg(windows)]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Wry, include_image};
 
 use crate::events::{CONFIRM_CLEAR, OPEN_SETTINGS, emit};
@@ -300,15 +302,31 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if cfg!(not(target_os = "macos"))
-                && let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = event
+            #[cfg(windows)]
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
             {
-                panel::toggle(tray.app_handle(), None, panel::Trigger::Tray);
+                // 双击时两次松开都报成单击：第一次打开、第二次又关上。双击间隔内的第二次不算
+                static LAST: std::sync::Mutex<Option<std::time::Instant>> =
+                    std::sync::Mutex::new(None);
+                let mut last = LAST
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let now = std::time::Instant::now();
+                let double = last.is_some_and(|t| {
+                    now.duration_since(t).as_millis()
+                        < u128::from(xpaste_platform::double_click_ms())
+                });
+                *last = Some(now);
+                if !double {
+                    panel::toggle(tray.app_handle(), None, panel::Trigger::Tray);
+                }
             }
+            #[cfg(not(windows))]
+            let _ = (tray, event);
         })
         .build(app)?;
     let _ = TRAY.set(Handles {

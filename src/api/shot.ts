@@ -183,11 +183,11 @@ export const onPinReplaced = async (cb: () => void) => {
 };
 export const pinStartDrag = () => (stub ? Promise.resolve() : getCurrentWindow().startDragging());
 
-/** 窗口当前左上角：原生拖动会移动它，每次现取。 */
+/** 窗口当前左上角（客户区，和 `pinSetBounds` 摆的同一个点；Windows 上外框比客户区大一圈阴影边框）：原生拖动会移动它，每次现取。 */
 export async function pinPosition(): Promise<{ x: number; y: number }> {
   if (stub) return { x: devPin.b.x, y: devPin.b.y };
   const w = getCurrentWindow();
-  const [p, k] = await Promise.all([w.outerPosition(), w.scaleFactor()]);
+  const [p, k] = await Promise.all([w.innerPosition(), w.scaleFactor()]);
   return p.toLogical(k);
 }
 

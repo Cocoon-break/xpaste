@@ -1934,7 +1934,7 @@ pub fn keyboard(app: &AppHandle, on: bool) {
         if nowhere && pinned() {
             on_main(app, |app| {
                 if let Some(w) = app.get_webview_window(LABEL)
-                    && w.is_focused().unwrap_or(false)
+                    && crate::panel::has_key(&w)
                 {
                     take_down(&w);
                     if let Err(e) = front(app, &w, false) {

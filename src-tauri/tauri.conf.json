@@ -26,6 +26,8 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "resizable": true,
+        "maximizable": false,
+        "minimizable": false,
         "shadow": true,
         "backgroundThrottling": "disabled"
       }

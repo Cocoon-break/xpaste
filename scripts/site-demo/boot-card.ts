@@ -11,7 +11,7 @@ let seq = 0;
 
 async function play(source: string, text: string) {
   const mine = ++seq;
-  void emit('trcard-show', { kind: 'text', seq: mine, source, engine: 'system', noAccess: false });
+  void emit('trcard-show', { kind: 'text', seq: mine, source, engine: 'system', noAccess: false, elevated: false });
   await sleep(500);
   for (let i = 0; i < text.length; i += 3) {
     if (mine !== seq) return;

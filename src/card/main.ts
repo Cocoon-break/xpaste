@@ -153,7 +153,7 @@ void onCardShow((p) => {
     src()?.focus();
     src()?.setSelectionRange(draft.length, draft.length);
   } else {
-    st = { kind: 'busy', source: p.source ?? '', engine: p.engine ?? '', text: '', noAccess: p.noAccess, other: null };
+    st = { kind: 'busy', source: p.source ?? '', engine: p.engine ?? '', text: '', noAccess: p.noAccess, elevated: p.elevated, other: null };
     sent = { text: st.source, pick };
     render(true);
   }

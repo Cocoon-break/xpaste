@@ -3554,6 +3554,13 @@ const hide = () => {
 };
 
 // —— 键盘 ——
+// Windows 的 WebView2 另有浏览器快捷键：拦下刷新（F5、Ctrl+R）、查找栏（Ctrl+F、F3、Ctrl+G）、打印（Ctrl+P）和光标浏览（F7）。
+// 只拦浏览器的默认动作，面板自己的 Ctrl+P（贴图）、Ctrl+G（改字）照常收到
+if (navigator.userAgent.includes('Windows')) {
+  addEventListener('keydown', (e) => {
+    if (['F3', 'F5', 'F7'].includes(e.key) || (e.ctrlKey && !e.altKey && ['KeyR', 'KeyF', 'KeyP', 'KeyG'].includes(e.code))) e.preventDefault();
+  }, true);
+}
 document.addEventListener('keydown', (e) => {
   // 搜索框里用输入法选字时按 Esc / 回车只收起候选、上屏，不清空搜索、不收起面板、不粘贴
   if (composing(e)) return;
@@ -3563,7 +3570,8 @@ document.addEventListener('keydown', (e) => {
   const selR = S.sel === null ? undefined : S.records.get(S.sel);
   const a = keyAction(
     // Mod 按平台：macOS 只认 ⌘，⌃ 单独传入只作排除；Windows 只认 Ctrl，Win 键不参与
-    { key: e.key, code: e.code, mod: S.platform.os === 'macos' ? e.metaKey : e.ctrlKey, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat },
+    // Windows 上 AltGr（德语等键盘打 { [ ] } 用）报成 Ctrl+Alt，不能当 Ctrl：Ctrl+数字会贴第 N 条
+    { key: e.key, code: e.code, mod: S.platform.os === 'macos' ? e.metaKey : e.ctrlKey && !e.getModifierState('AltGraph'), ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat },
     {
       inSearch,
       onControl: !inSearch && !!t.closest?.('button, a, video, summary'),

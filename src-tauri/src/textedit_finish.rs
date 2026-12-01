@@ -21,6 +21,7 @@ const CLOSED: &str = "这张图已经关了";
 const UNFIT: &str = "这张图做不了这个";
 const DIR: &str = "这个文件夹存不进去";
 const SAME: &str = "不能盖掉原文件，换个名字";
+const BUSY: &str = "这个文件正被别的程序打开，关掉再存或换个名字";
 const COPIED: &str = "已复制，已加入历史";
 const PIN_GONE: &str = "贴图已经关了，已复制，已加入历史";
 const PIN_FAIL: &str = "没贴上，请重试";
@@ -114,6 +115,7 @@ impl From<SaveFail> for AppError {
         match e {
             SaveFail::Dir => no(DIR),
             SaveFail::Same => no(SAME),
+            SaveFail::Busy => no(BUSY),
             SaveFail::Io(e) => not_saved(e),
         }
     }

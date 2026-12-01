@@ -101,6 +101,11 @@ pub fn setup_windows(app: &tauri::App) {
     let Some(w) = window(app.handle()) else {
         return;
     };
+    // 不进 Alt+Tab（tao 给它加了 WS_EX_APPWINDOW；setup 在主线程上）
+    match w.hwnd() {
+        Ok(h) => xpaste_platform::hide_from_alt_tab(h.0 as isize),
+        Err(e) => log::warn!("面板取不到窗口句柄：{e}"),
+    }
     let m = windows_material(apply_mica(&w, None), || apply_acrylic(&w, None));
     if m == "opaque" {
         log::info!("系统材质不可用，使用不透明背景");
@@ -505,6 +510,17 @@ pub fn hide(app: &AppHandle) {
     });
 }
 
+/// 窗口拿着键盘。Windows 上看它是不是前台窗口：键盘焦点在 WebView2 的子窗口里，顶层窗口跟着收到 WM_KILLFOCUS，
+/// tao 的 `is_focused` 在用户正对着窗口打字时也是 false（面板存完片段、选完文件夹就自己收起，快捷键录制框收不到按键）
+pub fn has_key(w: &WebviewWindow) -> bool {
+    #[cfg(windows)]
+    return w
+        .hwnd()
+        .is_ok_and(|h| xpaste_platform::is_foreground(h.0 as isize));
+    #[cfg(not(windows))]
+    w.is_focused().unwrap_or(false)
+}
+
 /// 面板此刻是否拿着键盘（macOS 看 isKeyWindow，其他平台看窗口焦点）。主线程调用。
 #[cfg(target_os = "macos")]
 #[allow(deprecated, unexpected_cfgs)] // 同 animate_alpha
@@ -520,7 +536,7 @@ pub fn holds_key(app: &AppHandle) -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn holds_key(app: &AppHandle) -> bool {
-    window(app).is_some_and(|w| w.is_focused().unwrap_or(false))
+    window(app).is_some_and(|w| crate::panel::has_key(&w))
 }
 
 /// 等 `ms` 毫秒后回主线程执行。从别的线程投递，主线程处理完手上的窗口事件才轮到它
@@ -553,7 +569,7 @@ fn others_yield(app: &AppHandle) {
         for (label, w) in app.webview_windows() {
             if label != LABEL
                 && crate::shot::overlay_index(&label).is_none()
-                && w.is_focused().unwrap_or(false)
+                && crate::panel::has_key(&w)
                 && let Ok(p) = app.get_webview_panel(&label)
             {
                 p.resign_key_window();
@@ -687,7 +703,7 @@ pub fn visible(app: &AppHandle) -> bool {
 /// 划词卡片失焦关闭）。
 pub fn hide_if_unfocused(app: &AppHandle) {
     let Some(w) = window(app) else { return };
-    if blur_hides(app) && w.is_visible().unwrap_or(false) && !w.is_focused().unwrap_or(true) {
+    if blur_hides(app) && w.is_visible().unwrap_or(false) && !crate::panel::has_key(&w) {
         hide(app);
     }
 }
@@ -795,7 +811,7 @@ pub fn toggle(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
         ToggleAction::HotkeyPressed => {
             // 对话框开着、面板却已失焦（用户点去了别的应用）：这次按键只把面板拉回焦点，不发 hotkey-pressed，
             // 免得录制框把它当成按下了当前快捷键。引导中照发：首次运行面板可见但未取得焦点时试按也算成功
-            let focused = w.is_focused().unwrap_or(true);
+            let focused = crate::panel::has_key(&w);
             if !focused {
                 refocus(app);
             }

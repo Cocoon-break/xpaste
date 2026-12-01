@@ -362,6 +362,22 @@ pub fn run() {
                 api.prevent_close();
                 shot::end(window.app_handle());
             }
+            // 贴图按 Alt+F4（Windows）：当作点关闭，连图片文件一起删；放行的话窗口没了、pins/ 里的图留到下次启动
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && let Some(w) = window.app_handle().get_webview_window(window.label())
+                && shot::pin_n(&w).is_ok()
+            {
+                api.prevent_close();
+                if let Err(e) = shot::pin_close(window.app_handle(), &w) {
+                    log::warn!("关闭贴图失败：{e}");
+                }
+            }
+            // 长截图边框不能被关掉：关掉后再截长图就没有边框窗口了
+            if window.label() == rec::FRAME
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+            }
             // 卡片同理不能被关掉（Windows 上 Alt+F4），否则之后按翻译快捷键没有窗口可用：当作 Esc
             if window.label() == trcard::LABEL
                 && let WindowEvent::CloseRequested { api, .. } = event
@@ -407,6 +423,13 @@ pub fn run() {
             {
                 api.prevent_close();
                 mixer::close_now(window.app_handle());
+            }
+            // 面板同理：Alt+F4 当作 Esc，只隐藏。放行就销毁了预建的面板，之后快捷键、托盘都打不开，直到重启
+            if window.label() == "panel"
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                panel::hide(window.app_handle());
             }
             // 排查“面板挂完便签后点外面、按 Esc 都不收起”：记下面板与晾衣绳的焦点变化（只有窗口名）
             if (window.label() == "panel"

@@ -420,6 +420,8 @@ pub enum SaveFail {
     Dir,
     /// 另存为选的就是原文件
     Same,
+    /// 要换掉的文件正被别的程序打开（Windows 上占着的文件换不掉）
+    Busy,
     Io(io::Error),
 }
 
@@ -427,6 +429,7 @@ impl From<io::Error> for SaveFail {
     fn from(e: io::Error) -> Self {
         use ErrorKind::*;
         match e.kind() {
+            ResourceBusy => SaveFail::Busy,
             k @ (PermissionDenied | NotFound | NotADirectory | ReadOnlyFilesystem
             | InvalidFilename) => {
                 log::warn!("改字 文件夹存不进去：{k:?}");
@@ -529,7 +532,19 @@ fn put(to: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
         return shot::write_new(|| to.into(), |f| f.write_all(bytes)).map(drop);
     }
     write_sync(tmp, bytes)
-        .and_then(|()| fs::rename(tmp, to))
+        .and_then(|()| {
+            fs::rename(tmp, to).map_err(|e| {
+                // Windows：目标文件开在别的程序里时换不掉（拒绝访问、共享冲突 32），不是文件夹写不进去
+                let in_use = cfg!(windows)
+                    && to.exists()
+                    && (e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(32));
+                if in_use {
+                    io::Error::new(ErrorKind::ResourceBusy, e)
+                } else {
+                    e
+                }
+            })
+        })
         .inspect_err(|_| drop(fs::remove_file(tmp)))
 }
 

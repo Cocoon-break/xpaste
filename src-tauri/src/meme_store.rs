@@ -164,6 +164,16 @@ pub fn flavors(path: &Path) -> Vec<Flavor> {
             data,
         });
     }
+    // Windows 只给文件路径时，不收文件的应用（画图、Excel、部分聊天输入框）贴不出来：静态图另附 PNG 和位图。
+    // 动图不附：附了位图，微信等会只收第一帧
+    #[cfg(windows)]
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        && let Ok(png) = std::fs::read(path)
+    {
+        flavors.extend(xpaste_platform::png_flavors(png));
+    }
     flavors
 }
 

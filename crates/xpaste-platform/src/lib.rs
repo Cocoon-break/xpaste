@@ -231,8 +231,11 @@ pub(crate) fn wait_until(mut done: impl FnMut() -> bool, step_ms: u64, max_ms: u
 /// macOS 没有辅助功能权限时返回 `NoAccessibility`，调用方改为翻译剪切板。
 /// 阻塞最多约 900 ms，只在后台线程调用，不要在主线程上调。
 pub fn copy_selection() -> Result<bool, PlatformError> {
-    if can_paste(None) == PasteBlock::NeedAccessibility {
-        return Err(PlatformError::NoAccessibility);
+    // Windows：前台是管理员窗口时模拟复制会被悄悄丢掉，卡片翻的是剪切板里的旧内容，要告诉用户
+    match can_paste(foreground_window()) {
+        PasteBlock::NeedAccessibility => return Err(PlatformError::NoAccessibility),
+        PasteBlock::Elevated => return Err(PlatformError::Elevated),
+        PasteBlock::None => {}
     }
     // 等不到松开就不发：Windows 会变成 Ctrl+Alt+Shift+Insert（Shift+Insert 在有的应用里是粘贴），
     // 注入的 Ctrl 松开还会把用户按着的 Ctrl 在逻辑上松掉。返回“没变”，调用方翻译剪切板
