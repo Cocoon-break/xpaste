@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoCuts, clampCut, defaultCount, isClean, maxCount, isLong, pieces, snapCut } from './split.ts';
+import { autoCuts, clampCut, defaultCount, isClean, maxCount, MIN_GAP, isLong, pieces, snapCut } from './split.ts';
 
 test('默认张数', () => assert.equal(defaultCount(1170, 9050), 5));
 test('张数上限随图高收紧', () => {
@@ -15,6 +15,14 @@ test('没有空白带时等分', () => assert.deepEqual(autoCuts(900, [], 3), [3
 test('两道切口吸到同一条空白带时后一道改等分', () => {
   assert.deepEqual(autoCuts(900, [[440, 460]], 3), [450, 600]);
 });
+test('任何张数下切口都递增且至少隔 MIN_GAP，离上下边也是', () => {
+  const bands: [number, number][] = [[255, 300], [330, 340], [420, 440], [560, 600], [700, 720]];
+  for (const n of [6, 7, 8]) {
+    const ys = [0, ...autoCuts(1000, bands, n), 1000];
+    ys.slice(1).forEach((y, i) => assert.ok(y - ys[i] >= MIN_GAP, `n=${n} 第 ${i} 段 ${y - ys[i]}`));
+  }
+});
+test('贴着图片边缘的空白带不当切口', () => assert.notEqual(autoCuts(1000, [[50, 70]], 2)[0], 60));
 test('拖动吸附与夹住', () => {
   assert.equal(snapCut(318, [[300, 340]], 0.1), 320);
   assert.equal(snapCut(400, [[300, 340]], 0.1), 400);

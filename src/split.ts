@@ -13,13 +13,14 @@ const mid = ([a, b]: [number, number]) => Math.floor((a + b) / 2);
 const nearest = (y: number, bands: Bands): number | null =>
   bands.reduce<number | null>((best, b) => (best === null || Math.abs(mid(b) - y) < Math.abs(best - y) ? mid(b) : best), null);
 
-/** 第 i 道切口取等分点最近的空白带中点；与上一道太近时改用等分点 */
+/** 第 i 道切口取等分点最近的空白带中点；中点越出 [上一道 + MIN_GAP, 底边 - MIN_GAP × 剩余张数] 时改用夹进这个范围的等分点。
+ *  张数不超过 maxCount 时，切口严格递增，相邻与离上下边都至少 MIN_GAP */
 export function autoCuts(h: number, bands: Bands, n: number): number[] {
   const cuts: number[] = [];
   for (let i = 1; i < n; i++) {
-    const ideal = Math.round((h * i) / n);
-    const c = nearest(ideal, bands) ?? ideal;
-    cuts.push(i > 1 && c - cuts[i - 2] < MIN_GAP ? ideal : c);
+    const lo = (i > 1 ? cuts[i - 2] : 0) + MIN_GAP, hi = h - MIN_GAP * (n - i);
+    const ideal = Math.round((h * i) / n), m = nearest(ideal, bands);
+    cuts.push(m !== null && m >= lo && m <= hi ? m : Math.max(lo, Math.min(hi, ideal)));
   }
   return cuts;
 }
