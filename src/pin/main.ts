@@ -5,7 +5,7 @@ import {
   onPinMoved, onPinsFade, pinButtonDown, pinClose, pinCopy, pinImageSrc, pinMenu, pinPosition, pinSave, pinSetBounds, pinSetOpacity, pinStartDrag, pinsToggle, pinWorkArea,
   type MenuEntry,
 } from '../api/shot';
-import { clampPos, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom';
+import { clampPos, initialZoom, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom';
 
 const $ = (id: string) => document.getElementById(id)!;
 const pin = $('pin'), img = $('img') as HTMLImageElement, chip = $('zoom');
@@ -14,8 +14,10 @@ const q = new URLSearchParams(location.search);
 const W0 = Number(q.get('w')) || innerWidth, H0 = Number(q.get('h')) || innerHeight;
 const isMac = /Mac/.test(navigator.userAgent);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-/** 初始缩放（URL 的 k）：缩小适配的历史贴图小于 1；夹在 20% 与缩放上限之间 */
-let k = Math.min(Math.max(Number(q.get('k')) || 1, 0.2), maxZoom(W0, H0, devicePixelRatio || 1));
+/** 初始缩放（URL 的 k）：缩小适配的历史贴图小于 1，可低于 20%；minK 是缩小下限 */
+const init = initialZoom(Number(q.get('k')), maxZoom(W0, H0, devicePixelRatio || 1));
+let k = init.k;
+const minK = init.min;
 /** 透明度 0.2–1（URL 的 alpha 供恢复贴图用）；页面用 CSS 变量 --a 做，不动系统窗口的 alpha */
 let alpha = nextAlpha(Number(q.get('alpha')) || 1, 0);
 pin.style.setProperty('--a', String(alpha));
@@ -114,7 +116,7 @@ async function zoom() {
   // 上限按窗口每边的物理像素算，在这里夹住，锚点才对得上；后端返回实际的缩小系数（正常为 1），k 以它为准
   const max = maxZoom(W0, H0, devicePixelRatio || 1);
   let z = { k, x: p.x, y: p.y, w: 0, h: 0 };
-  for (let i = 0; i < Math.abs(n); i++) z = zoomAt(z.k, n, a, { x: z.x, y: z.y, w0: W0, h0: H0 }, max);
+  for (let i = 0; i < Math.abs(n); i++) z = zoomAt(z.k, n, a, { x: z.x, y: z.y, w0: W0, h0: H0 }, max, minK);
   if (z.k !== k) k = z.k * (await pinSetBounds(z));
   flash(`${Math.round(k * 100)}%`);
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { clampPos, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom.ts';
+import { initialZoom, clampPos, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom.ts';
 
 const WIN = { x: 100, y: 100, w0: 200, h0: 100 };
 
@@ -108,4 +108,14 @@ test('透明度每格 10%，夹在 20%–100%', () => {
   assert.equal(nextAlpha(1, -1), 0.9);
   assert.equal(nextAlpha(0.25, -1), 0.2);
   assert.equal(nextAlpha(0.95, 2), 1);
+});
+
+test('初始缩放低于 20%（长图适配）原样保留，缩小不跳回 20%', () => {
+  const { k, min } = initialZoom(0.116, 4);
+  assert.equal(k, 0.116);
+  assert.equal(min, 0.116);
+  assert.equal(zoomAt(k, 100, { x: 150, y: 150 }, WIN, 4, min).k, 0.116);
+  assert.ok(zoomAt(k, -100, { x: 150, y: 150 }, WIN, 4, min).k > 0.116);
+  assert.deepEqual(initialZoom(NaN, 4), { k: 1, min: 0.2 });
+  assert.equal(initialZoom(9, 3.2).k, 3.2);
 });
