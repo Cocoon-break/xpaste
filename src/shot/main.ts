@@ -388,6 +388,8 @@ ov.addEventListener('pointerdown', (e) => {
     else return;
   } else return;
   ov.setPointerCapture(e.pointerId);
+  // 拖动、调整中的选区不断变化：旧结果作废，停下后重新找（M23 规则 14）
+  if (S.drag.k !== 'draw') qrInvalidate();
   update();
 });
 
@@ -463,7 +465,7 @@ function selectAll() {
   S.sel = { x: 0, y: 0, w: W, h: H };
   renderInk();
   if (S.phase === 'idle') enterSelected(false);
-  else update();
+  else { qrArm(); update(); }
 }
 
 /* —— 标注 —— */
@@ -472,7 +474,7 @@ function startDraw(x: number, y: number, shift: boolean) {
   if (t === 'text') return openText(x, y);
   if (t === 'step') {
     S.objs.push({ t, color, size, x, y, n: nextStep(S.objs) });
-    S.redo = []; renderInk(); syncBar();
+    S.redo = []; renderInk(); syncBar(); qrArm();
     return;
   }
   S.cur = t === 'pen' || t === 'mosaic'
@@ -497,7 +499,7 @@ function finishDraw() {
   if (!o) return;
   const keep = o.t === 'pen' || o.t === 'mosaic'
     || ((o.t === 'rect' || o.t === 'ellipse' || o.t === 'arrow') && (Math.abs(o.x1 - o.x0) > 2 || Math.abs(o.y1 - o.y0) > 2));
-  if (keep) { S.objs.push(o); S.redo = []; }
+  if (keep) { S.objs.push(o); S.redo = []; qrArm(); }
   renderInk(); syncBar();
 }
 /** 马赛克底图：冻结帧缩小 10 × 缩放系数倍再不平滑地放大，块为 10 逻辑像素。 */
@@ -521,8 +523,8 @@ function renderInk() {
   if (S.cur) drawObj(ic, S.cur, pix ?? frozen);
   ic.restore();
 }
-function undo() { commitText(); const o = S.objs.pop(); if (!o) return; S.redo.push(o); renderInk(); syncBar(); }
-function redo() { const o = S.redo.pop(); if (!o) return; S.objs.push(o); renderInk(); syncBar(); }
+function undo() { commitText(); const o = S.objs.pop(); if (!o) return; S.redo.push(o); renderInk(); syncBar(); qrArm(); }
+function redo() { const o = S.redo.pop(); if (!o) return; S.objs.push(o); renderInk(); syncBar(); qrArm(); }
 
 /* 文字标注：单击放置输入框，点别处或 Esc 完成；输入期间全局键位不生效 */
 function openText(x: number, y: number) {
@@ -553,7 +555,7 @@ function commitText() {
   void shotTyping(false).catch((e) => logError(`遮罩恢复层级失败：${String(e)}`));
   const text = ed.el.innerText.replace(/\n$/, '');
   ed.el.remove();
-  if (text.trim()) { S.objs.push({ t: 'text', x: ed.x, y: ed.y, text, color: ed.color, size: ed.size }); S.redo = []; }
+  if (text.trim()) { S.objs.push({ t: 'text', x: ed.x, y: ed.y, text, color: ed.color, size: ed.size }); S.redo = []; qrArm(); }
   renderInk(); syncBar();
 }
 
@@ -575,11 +577,15 @@ let qrCode: QrCode | null = null, qrT = 0, qrSeq = 0;
 const QR_WAIT_MS = 300;
 
 /** 选区停下 300 ms 后在本机找码；期间选区又变了、截图换了一代或已退出，结果丢弃。 */
-function qrArm() {
+function qrInvalidate() {
   clearTimeout(qrT);
-  const seq = ++qrSeq;
+  qrSeq++;
   qrCode = null;
   qrChip.hidden = true;
+}
+function qrArm() {
+  qrInvalidate();
+  const seq = qrSeq;
   if (S.mode !== 'shot') return;
   qrT = window.setTimeout(async () => {
     const gen = S.gen, sel = S.sel;
@@ -596,7 +602,7 @@ function qrArm() {
       qrChip.hidden = false;
       restart(qrChip, 'pop-in');
       update();
-    } catch { /* 找不到码就什么都不显示 */ }
+    } catch (e) { console.debug('shot 选区找码失败', (e as AppError)?.kind); /* 什么都不显示 */ }
   }, QR_WAIT_MS);
 }
 qrChip.addEventListener('click', async (e) => {
@@ -911,7 +917,7 @@ addEventListener('keydown', (e) => {
     e.preventDefault();
     const s = S.sel;
     S.sel = e.shiftKey ? resize(s, 'se', dir[0], dir[1], W, H) : { ...s, x: clamp(s.x + dir[0], 0, W - s.w), y: clamp(s.y + dir[1], 0, H - s.h) };
-    renderInk(); update();
+    renderInk(); qrArm(); update();
   }
 });
 
