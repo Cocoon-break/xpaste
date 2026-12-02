@@ -260,6 +260,8 @@ pub fn run() {
             commands::records::count_unpinned,
             commands::records::copy,
             commands::records::copy_merged,
+            commands::records::collage_plan,
+            commands::records::collage_paste,
             commands::snippets::export_snippets,
             commands::snippets::import_snippets,
             commands::records::copy_text_plain,

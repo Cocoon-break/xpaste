@@ -224,6 +224,11 @@ export type CopyResult =
   | { result: 'copiedOnly'; reason: 'needAccessibility' | 'elevated' | 'pasteFailed' }
   | { result: 'pasted' };
 
+/** 拼接参数，对应 `collage::CollageOpts`；gap 只能是 0 / 8 / 24 */
+export type CollageOpts = { layout: 'v' | 'h' | 'g'; gap: 0 | 8 | 24; fit: boolean; bg: 'white' | 'black' | 'none' };
+/** 拼接排版，对应 `collage::Plan` */
+export type CollagePlan = { w: number; h: number; boxes: { x: number; y: number; w: number; h: number }[] };
+
 /** 显示器内的逻辑像素矩形（左上为原点）。对应 `shot::LRect`。 */
 export type LRect = { x: number; y: number; w: number; h: number };
 /** `shot-begin` 的载荷，对应 `shot::BeginPayload`。 */

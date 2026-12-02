@@ -4,7 +4,9 @@ use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
+use xpaste_core::collage::{self, CollageOpts, MAX_PIXELS, MAX_SIDE, Plan};
 use xpaste_core::{
     Flavor, ImageInfo, Kind, RecordDetail, SearchHit, ocr_state, snippet_name, text_flavor,
 };
@@ -290,22 +292,148 @@ fn merged_text(state: &AppState, ids: &[i64]) -> Result<String, AppError> {
     if ids.len() < 2 {
         return Err(AppError::Invalid("至少选两条才能合并粘贴".into()));
     }
-    let store = state.store();
     let mut parts = Vec::with_capacity(ids.len());
-    let gone = || AppError::Invalid("选中的记录有的已被删除，请重新选择".into());
     for &id in ids {
-        let kind = store.live_summary(id)?.ok_or_else(gone)?.kind;
+        let kind = live_kind(state, id)?;
         if !matches!(kind, Kind::Text | Kind::Code | Kind::Link) {
             return Err(AppError::Invalid(
                 "选中的里有图片或文件，不能合并粘贴".into(),
             ));
         }
-        parts.push(store.text(id)?.ok_or_else(gone)?);
+        parts.push(state.store().text(id)?.ok_or_else(gone)?);
     }
     Ok(parts.join("\n"))
 }
 
-/// 写入剪切板、给 `ids` 各记一次使用，再按 `paste` 决定只复制还是隐藏面板去粘贴。
+fn gone() -> AppError {
+    AppError::Invalid("选中的记录有的已被删除，请重新选择".into())
+}
+
+fn live_kind(state: &AppState, id: i64) -> Result<Kind, AppError> {
+    Ok(state.store().live_summary(id)?.ok_or_else(gone)?.kind)
+}
+
+/// 单条图片记录的图片文件（M09 规则 8）：位图取 `images/<id>.png`，文件引用取第一个存在的图片文件。
+/// 不是图片记录报“不能拼接图片”，没有可用文件报 `FileMissing`。
+fn live_image(state: &AppState, id: i64) -> Result<PathBuf, AppError> {
+    if live_kind(state, id)? != Kind::Image {
+        return Err(AppError::Invalid(
+            "选中的里有文本或文件，不能拼接图片".into(),
+        ));
+    }
+    let bitmap = state.data_dir.join("images").join(format!("{id}.png"));
+    if bitmap.exists() {
+        return Ok(bitmap);
+    }
+    let detail = state.store().detail(id)?.ok_or_else(gone)?;
+    detail
+        .files
+        .into_iter()
+        .filter(|f| f.exists)
+        .map(|f| PathBuf::from(f.path))
+        .find(|p| xpaste_core::detect::is_image_file(p))
+        .ok_or(AppError::FileMissing)
+}
+
+/// 拼接要用的图片路径：至少 2 条，每条都是仍可用的图片记录。
+fn live_images(state: &AppState, ids: &[i64]) -> Result<Vec<PathBuf>, AppError> {
+    if ids.len() < 2 {
+        return Err(AppError::Invalid("至少选两张图片才能拼接".into()));
+    }
+    ids.iter().map(|&id| live_image(state, id)).collect()
+}
+
+/// 读各图尺寸（只读文件头，不解码）并排版；有边长为 0 的图报损坏，超出上限报太大。
+fn collage_layout(
+    state: &AppState,
+    ids: &[i64],
+    opts: &CollageOpts,
+) -> Result<(Vec<PathBuf>, Plan), AppError> {
+    if !opts.valid() {
+        return Err(AppError::Invalid("拼接参数不对".into()));
+    }
+    let paths = live_images(state, ids)?;
+    let sizes = paths
+        .iter()
+        .map(|p| {
+            image::ImageReader::open(p)
+                .and_then(|r| r.with_guessed_format())
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .ok_or_else(|| AppError::Invalid("有图片已损坏，读不出尺寸".into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let plan = collage::layout(&sizes, opts);
+    if too_large(&plan) {
+        return Err(too_large_error());
+    }
+    Ok((paths, plan))
+}
+
+fn too_large(p: &Plan) -> bool {
+    p.w > MAX_SIDE || p.h > MAX_SIDE || p.w as u64 * p.h as u64 > MAX_PIXELS
+}
+
+fn too_large_error() -> AppError {
+    AppError::Invalid("拼出来太大（超过 4800 万像素），少选几张或改成原大小".into())
+}
+
+/// 拼接预览：只返回排版（总尺寸与各图位置），不解码图片。
+#[tauri::command(async)]
+pub fn collage_plan(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    opts: CollageOpts,
+) -> Result<Plan, AppError> {
+    collage_layout(&state, &ids, &opts).map(|(_, plan)| plan)
+}
+
+/// 拼接粘贴（M09 规则 8）：合成一张 PNG 写回剪切板，不标记为自身写入，监听器把它当新图片入库；
+/// 各源记录使用次数 +1，之后与其他粘贴相同。
+#[tauri::command(async)]
+pub async fn collage_paste(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    opts: CollageOpts,
+    paste: bool,
+) -> Result<CopyResult, AppError> {
+    let (paths, _) = collage_layout(&state, &ids, &opts)?;
+    let png = tauri::async_runtime::spawn_blocking(move || compose_png(&paths, &opts))
+        .await
+        .map_err(|e| AppError::Invalid(format!("拼接任务失败：{e}")))??;
+    log::info!("拼接 n={} bytes={}", ids.len(), png.len());
+    write_with(
+        &app,
+        &state,
+        &xpaste_platform::png_flavors(png),
+        &ids,
+        paste,
+        false,
+    )
+    .await
+}
+
+fn compose_png(paths: &[PathBuf], opts: &CollageOpts) -> Result<Vec<u8>, AppError> {
+    let open = |p: &Path| {
+        image::open(p)
+            .map(|i| i.to_rgba8())
+            .map_err(|_| AppError::Invalid("有图片已损坏，读不出内容".into()))
+    };
+    let imgs = paths
+        .iter()
+        .map(|p| open(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let out = collage::compose(&imgs, opts).map_err(|_| too_large_error())?;
+    log::info!("拼接 n={} {}x{}", imgs.len(), out.width(), out.height());
+    let mut png = Vec::new();
+    out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| AppError::Invalid(format!("编码 PNG 失败：{e}")))?;
+    Ok(png)
+}
+
+/// 写入剪切板（标记为自身写入）、给 `ids` 各记一次使用，再按 `paste` 决定只复制还是隐藏面板去粘贴。
 async fn write_then_paste(
     app: &AppHandle,
     state: &AppState,
@@ -313,13 +441,33 @@ async fn write_then_paste(
     ids: &[i64],
     paste: bool,
 ) -> Result<CopyResult, AppError> {
+    write_with(app, state, flavors, ids, paste, true).await
+}
+
+/// `marked` 为 false 时不标记自身写入，监听器会把内容当新记录入库（拼接、分割用）。
+async fn write_with(
+    app: &AppHandle,
+    state: &AppState,
+    flavors: &[Flavor],
+    ids: &[i64],
+    paste: bool,
+    marked: bool,
+) -> Result<CopyResult, AppError> {
     let bytes: usize = flavors.iter().map(|f| f.data.len()).sum();
     let label = if ids.len() == 1 {
         format!("id={}", ids[0])
     } else {
         format!("n={}", ids.len())
     };
-    write_marked(state, || xpaste_platform::write(flavors)).inspect_err(|_| {
+    let written = if marked {
+        write_marked(state, || xpaste_platform::write(flavors))
+    } else {
+        xpaste_platform::write(flavors).map(drop).map_err(|e| {
+            log::warn!("写剪切板出错：{e}");
+            AppError::ClipboardWrite
+        })
+    };
+    written.inspect_err(|_| {
         log::warn!("写入剪切板失败 {label} bytes={bytes}");
     })?;
     let move_to_top = state.settings().move_to_top;
@@ -532,6 +680,74 @@ mod tests {
             merged_text(&state, &[a]),
             Err(AppError::Invalid(_))
         ));
+    }
+
+    fn bitmap_record(state: &AppState, tag: &str) -> i64 {
+        let id = insert(
+            state,
+            Snapshot {
+                bitmap: Some(tag.as_bytes().to_vec()),
+                ..Default::default()
+            },
+        );
+        let dir = state.data_dir.join("images");
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::new(4, 3)
+            .save(dir.join(format!("{id}.png")))
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn live_images_rejects_text_deleted_and_missing() {
+        let state = AppState::for_test();
+        let t = insert(
+            &state,
+            Snapshot {
+                text: Some("x".into()),
+                ..Default::default()
+            },
+        );
+        let (a, b) = (bitmap_record(&state, "a"), bitmap_record(&state, "b"));
+        let msg = |r: Result<Vec<PathBuf>, AppError>| match r {
+            Err(AppError::Invalid(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert!(msg(live_images(&state, &[a])).contains("至少选两张"));
+        assert!(msg(live_images(&state, &[a, t])).contains("不能拼接图片"));
+        assert_eq!(live_images(&state, &[a, b]).unwrap().len(), 2);
+        // 来自文件的图片：文件在则取文件，不在报 FileMissing
+        let f = std::env::temp_dir().join(format!("xpaste-collage-{}.png", std::process::id()));
+        image::RgbaImage::new(2, 2).save(&f).unwrap();
+        let fid = insert_file_record(&state, f.to_str().unwrap());
+        assert_eq!(live_images(&state, &[a, fid]).unwrap()[1], f);
+        std::fs::remove_file(&f).unwrap();
+        assert!(matches!(
+            live_images(&state, &[a, fid]),
+            Err(AppError::FileMissing)
+        ));
+        state.store().soft_delete(&[b], 1).unwrap();
+        assert!(msg(live_images(&state, &[a, b])).contains("已被删除"));
+        assert!(msg(live_images(&state, &[a, 999])).contains("已被删除"));
+    }
+
+    #[test]
+    fn collage_layout_rejects_bad_opts_and_oversize() {
+        use xpaste_core::collage::{Bg, Layout};
+        let state = AppState::for_test();
+        let (a, b) = (bitmap_record(&state, "c"), bitmap_record(&state, "d"));
+        let mut o = CollageOpts {
+            layout: Layout::Vertical,
+            gap: 8,
+            fit: false,
+            bg: Bg::White,
+        };
+        assert_eq!(
+            collage_layout(&state, &[a, b], &o).unwrap().1.boxes.len(),
+            2
+        );
+        o.gap = 5;
+        assert!(collage_layout(&state, &[a, b], &o).is_err());
     }
 
     #[test]
