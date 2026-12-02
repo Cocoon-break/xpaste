@@ -1385,6 +1385,15 @@ pub fn file_flavors(_path: &Path) -> Vec<Flavor> {
     Vec::new()
 }
 
+/// 多个文件一次写入：一个 `CF_HDROP`（HGLOBAL 格式，`write` 按名映射到 15）。
+pub fn files_flavors(paths: &[PathBuf]) -> Vec<Flavor> {
+    vec![Flavor {
+        item: 0,
+        format: "CF_HDROP".into(),
+        data: crate::winfmt::encode_hdrop(paths),
+    }]
+}
+
 /// 鼠标主键此刻是否按着。贴图据此判断拖动是否结束。
 pub fn mouse_button_down() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};

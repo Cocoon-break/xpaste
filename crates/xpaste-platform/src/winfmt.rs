@@ -113,6 +113,23 @@ pub fn parse_hdrop(bytes: &[u8]) -> Vec<PathBuf> {
     names.into_iter().map(PathBuf::from).collect()
 }
 
+/// `parse_hdrop` 的逆：20 字节 DROPFILES 头（`pFiles = 20`、`fWide = 1`）+ UTF-16LE 路径列表，以空串结尾。
+pub fn encode_hdrop(paths: &[PathBuf]) -> Vec<u8> {
+    let mut v = Vec::from(20u32.to_le_bytes());
+    v.extend([0; 12]); // pt、fNC
+    v.extend(1u32.to_le_bytes());
+    for p in paths {
+        v.extend(
+            p.to_string_lossy()
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes),
+        );
+    }
+    v.extend([0, 0]);
+    v
+}
+
 /// 头部声称解码后超过这个字节数（读取上限的 4 倍，200 MiB）就不解码：
 /// `from_decoder` 按头部一次性分配缓冲区，伪造的 65535×65535 头会要十几 GB。
 /// 不超过 50 MB 读取上限的未压缩 DIB 解码后最多约 67 MiB，只有 RLE 压缩的头会被这条拦下。
@@ -540,6 +557,14 @@ mod tests {
             cf_html_fragment(b"StartFragment:0000000010\r\nEndFragment:0000009999\r\n"),
             None
         );
+    }
+    #[test]
+    fn encode_hdrop_round_trips_with_parse() {
+        let p = vec![
+            PathBuf::from(r"C:\临时\长截图-1.png"),
+            PathBuf::from(r"C:\临时\长截图-2.png"),
+        ];
+        assert_eq!(parse_hdrop(&encode_hdrop(&p)), p);
     }
     #[test]
     fn parse_hdrop_wide_and_ansi() {

@@ -40,7 +40,8 @@ mod macos_record;
 #[path = "macos_stream.rs"]
 mod macos_stream;
 pub use macos_record::{
-    Recorder, file_flavors, microphone_access, request_microphone, start_recording, window_number,
+    Recorder, file_flavors, files_flavors, microphone_access, request_microphone, start_recording,
+    window_number,
 };
 pub(crate) use macos_stream::start_native_stream;
 
