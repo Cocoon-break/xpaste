@@ -681,6 +681,10 @@ dialog > form { display: contents; }
 /* 翻译提示让位给选中项说明（M19 规则 1）：900px 以下、或撤销提示出现时不显示 */
 @media (max-width: 900px) { #trHint { display: none; } }
 .statusbar:has(#undoHint:not([hidden])) #trHint { display: none; }
+/* 钉在屏幕上的提示（M23 规则 9）约 144px，最先让位：1120px 以下（含默认 960px 面板）、或撤销提示出现时不显示，
+   选中项说明至少保持加这条提示之前的宽度；快捷键在预览头部按钮的悬停提示和右键菜单里仍看得到 */
+@media (max-width: 1120px) { #pinScreenHint { display: none; } }
+.statusbar:has(#undoHint:not([hidden])) #pinScreenHint { display: none; }
 
 /* —— 窄窗口（720–760px）：列表与预览上下叠放 —— */
 @media (max-width: 760px) {
