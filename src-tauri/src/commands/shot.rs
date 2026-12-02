@@ -247,6 +247,12 @@ pub fn pin_set_bounds(
     shot::pin_set_bounds(&window, x, y, w, h)
 }
 
+/// 贴图透明度（0.2–1），记下来供保存贴图用；窗口的视觉透明由页面做。
+#[tauri::command]
+pub fn pin_set_opacity(window: WebviewWindow, alpha: f64) -> Result<(), AppError> {
+    shot::pin_set_opacity(&window, alpha)
+}
+
 /// 鼠标主键是否按着：贴图被系统拖动时，松开后才把拖出屏的拉回来。
 #[tauri::command]
 pub fn pin_button_down() -> bool {

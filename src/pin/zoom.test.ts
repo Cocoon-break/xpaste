@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { clampPos, maxZoom, wheelSteps, zoomAt, type Wheel } from './zoom.ts';
+import { clampPos, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom.ts';
 
 const WIN = { x: 100, y: 100, w0: 200, h0: 100 };
 
@@ -102,4 +102,10 @@ test('放大到上限后停住，窗口不再移动（锚点不漂）', () => {
   assert.equal(z.w, 8192);
   const again = zoomAt(z.k, -100, a, { ...win, x: z.x, y: z.y }, 3.2);
   assert.deepEqual(again, z);
+});
+
+test('透明度每格 10%，夹在 20%–100%', () => {
+  assert.equal(nextAlpha(1, -1), 0.9);
+  assert.equal(nextAlpha(0.25, -1), 0.2);
+  assert.equal(nextAlpha(0.95, 2), 1);
 });

@@ -1114,6 +1114,7 @@ pub struct ShotOutcome {
 
 /// 贴图图片目录；启动时清空（贴图只在本次运行内有效）。
 pub fn clear_pins(dir: &Path) -> std::io::Result<()> {
+    pin_state().clear();
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -1124,6 +1125,39 @@ pub fn clear_pins(dir: &Path) -> std::io::Result<()> {
 const PIN_PREFIX: &str = "pin-";
 /// 贴图序号只增不复用：tauri-nspanel 按标签存指针，同名重建有重复释放的风险
 static PIN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 贴图的原始逻辑尺寸与透明度（M23 规则 9）；`open_pin` 写入，`pin_close` 删除，供保存贴图读取。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinMeta {
+    pub w0: f64,
+    pub h0: f64,
+    pub alpha: f64,
+}
+
+pub static PIN_STATE: std::sync::Mutex<std::collections::BTreeMap<u64, PinMeta>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn pin_state() -> MutexGuard<'static, std::collections::BTreeMap<u64, PinMeta>> {
+    PIN_STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 透明度只接受 20%–100%。
+fn valid_alpha(a: f64) -> Result<f64, AppError> {
+    if (0.2..=1.0).contains(&a) {
+        Ok(a)
+    } else {
+        Err(AppError::Invalid("透明度要在 20% 到 100% 之间".into()))
+    }
+}
+
+pub fn pin_set_opacity(w: &WebviewWindow, alpha: f64) -> Result<(), AppError> {
+    let n = pin_n(w)?;
+    let alpha = valid_alpha(alpha)?;
+    if let Some(m) = pin_state().get_mut(&n) {
+        m.alpha = alpha;
+    }
+    Ok(())
+}
 
 pub fn pin_index(label: &str) -> Option<u64> {
     label.strip_prefix(PIN_PREFIX)?.parse().ok()
@@ -1504,6 +1538,14 @@ fn open_pin(
         let _ = std::fs::remove_file(&path);
         return Err(e.into());
     }
+    pin_state().insert(
+        n,
+        PinMeta {
+            w0: r.w,
+            h0: r.h,
+            alpha: 1.0,
+        },
+    );
     on_main(app, move |_| show_pin(&w));
     log::info!("shot 贴图 {n}");
     Ok(n)
@@ -1565,6 +1607,7 @@ pub fn pin_close(app: &AppHandle, w: &WebviewWindow) -> Result<(), AppError> {
         }
         _ => {}
     }
+    pin_state().remove(&n);
     log::info!("shot 关闭贴图 {n}");
     // macOS：先在主线程把类换回去再销毁，同一轮里做完，中间不会有别的代码看到换回的窗口（见 PIN_CLASS）
     #[cfg(target_os = "macos")]
@@ -1657,6 +1700,16 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use xpaste_platform::{Frame, WinRect};
+
+    #[test]
+    fn opacity_out_of_range_is_rejected() {
+        assert!(valid_alpha(0.19).is_err() && valid_alpha(1.0).is_ok());
+        assert!(
+            valid_alpha(0.2).is_ok()
+                && valid_alpha(1.01).is_err()
+                && valid_alpha(f64::NAN).is_err()
+        );
+    }
 
     #[test]
     fn screen_capture_pane_renamed_since_macos_15() {

@@ -2,10 +2,10 @@
 // 的 makePin：拖动移动、滚轮以光标为锚缩放、右上角关闭按钮、双击或 Esc 关闭、右键菜单。坐标为屏幕逻辑坐标。
 import './pin.css';
 import {
-  onPinMoved, pinButtonDown, pinClose, pinCopy, pinImageSrc, pinMenu, pinPosition, pinSave, pinSetBounds, pinStartDrag, pinWorkArea,
+  onPinMoved, pinButtonDown, pinClose, pinCopy, pinImageSrc, pinMenu, pinPosition, pinSave, pinSetBounds, pinSetOpacity, pinStartDrag, pinWorkArea,
   type MenuEntry,
 } from '../api/shot';
-import { clampPos, maxZoom, wheelSteps, zoomAt, type Wheel } from './zoom';
+import { clampPos, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom';
 
 const $ = (id: string) => document.getElementById(id)!;
 const pin = $('pin'), img = $('img') as HTMLImageElement, chip = $('zoom');
@@ -15,6 +15,9 @@ const W0 = Number(q.get('w')) || innerWidth, H0 = Number(q.get('h')) || innerHei
 const isMac = /Mac/.test(navigator.userAgent);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let k = 1;
+/** 透明度 0.2–1（URL 的 alpha 供恢复贴图用）；页面用 CSS 变量 --a 做，不动系统窗口的 alpha */
+let alpha = nextAlpha(Number(q.get('alpha')) || 1, 0);
+pin.style.setProperty('--a', String(alpha));
 
 img.addEventListener('load', () => {
   pin.classList.add('lift');
@@ -75,6 +78,7 @@ async function settle() {
 let wheel: Wheel = { acc: 0, t: -Infinity }, pend = 0, queued = false, at = { x: 0, y: 0 };
 pin.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (e.altKey) { fade(e); return; }
   const r = wheelSteps(wheel, e.deltaY, e.deltaMode, e.timeStamp, innerHeight);
   wheel = r.next;
   if (!r.steps) return;
@@ -83,6 +87,22 @@ pin.addEventListener('wheel', (e) => {
   at = { x: e.clientX - b.left, y: e.clientY - b.top };
   if (!queued) { queued = true; run(zoom); }
 }, { passive: false });
+/** Alt（macOS ⌥）+ 滚轮：透明度每格 10%。macOS 按 ⌥ 时系统可能把纵向滚动换到 deltaX。 */
+let fadeWheel: Wheel = { acc: 0, t: -Infinity };
+function fade(e: WheelEvent) {
+  const r = wheelSteps(fadeWheel, e.deltaY || e.deltaX, e.deltaMode, e.timeStamp, innerHeight);
+  fadeWheel = r.next;
+  // 向上滚（deltaY < 0）变不透明，同缩放的“向上放大”
+  if (r.steps) setAlpha(nextAlpha(alpha, -r.steps));
+}
+function setAlpha(a: number) {
+  if (a !== alpha) {
+    alpha = a;
+    pin.style.setProperty('--a', String(a));
+    pinSetOpacity(a).catch(() => {});
+  }
+  flash(`透明度 ${Math.round(a * 100)}%`);
+}
 /** 位置每次现取（系统拖动会改它）；攒下的几格算完只改一次窗口。 */
 async function zoom() {
   queued = false;
@@ -139,6 +159,10 @@ addEventListener('contextmenu', (e) => {
     { text: '复制', accel: 'CmdOrCtrl+C', run: () => void copy() },
     { text: '保存', accel: 'CmdOrCtrl+S', run: () => void save() },
     ...(k !== 1 ? [{ text: '恢复原始大小', accel: 'CmdOrCtrl+0', run: reset }] : []),
+    {
+      text: '透明度',
+      items: [1, 0.8, 0.6, 0.4].map((a) => ({ text: `${a * 100}%`, checked: alpha === a, run: () => setAlpha(a) })),
+    },
     'sep',
     { text: '关闭', accel: 'Escape', run: () => close(true) },
   ];

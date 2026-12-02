@@ -4,7 +4,7 @@
 // 替身的查询参数：`?rec` 录屏模式，`&mic=none` 本机不支持麦克风，`&recfail` 开始录屏失败。
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import { Menu } from '@tauri-apps/api/menu';
+import { CheckMenuItem, Menu, Submenu, type MenuOptions } from '@tauri-apps/api/menu';
 import { currentMonitor, getCurrentWindow, primaryMonitor } from '@tauri-apps/api/window';
 
 import { translateEngines } from './commands';
@@ -163,7 +163,7 @@ export async function onLongShot(cb: (p: LongProgress) => void): Promise<void> {
 
 /* —— 贴图：每张一个窗口 pin-<n>，命令都作用于调用方窗口；坐标为屏幕逻辑坐标 —— */
 export type Box = { x: number; y: number; w: number; h: number };
-export type MenuEntry = { text: string; accel: string; run: () => void } | 'sep';
+export type MenuEntry = { text: string; accel?: string; run?: () => void; checked?: boolean; items?: MenuEntry[] } | 'sep';
 
 /** 图片地址：后端拼好的 asset URL（`src` 参数，数据目录隔离时也对）；替身下是一张测试图。 */
 export const pinImageSrc = (q: URLSearchParams) => (stub ? devPin.image(q) : q.get('src') ?? '');
@@ -172,6 +172,8 @@ export const pinCopy = () => (stub ? devPin.outcome('copy') : invoke<ShotOutcome
 export const pinSave = () => (stub ? devPin.outcome('save') : invoke<ShotOutcome>('pin_save'));
 /** 一次改位置和尺寸（后端在主线程里连着改，缩放时锚点不跳）。返回尺寸实际乘上的系数（超过窗口尺寸上限时小于 1）。 */
 export const pinSetBounds = (b: Box) => (stub ? devPin.setBounds(b) : invoke<number>('pin_set_bounds', b));
+/** 贴图透明度 0.2–1，记在后端供保存贴图用（M23 规则 9）；窗口本身的透明由页面的 CSS 做。 */
+export const pinSetOpacity = (alpha: number) => (stub ? Promise.resolve() : invoke<void>('pin_set_opacity', { alpha }));
 export const pinStartDrag = () => (stub ? Promise.resolve() : getCurrentWindow().startDragging());
 
 /** 窗口当前左上角：原生拖动会移动它，每次现取。 */
@@ -199,14 +201,19 @@ export const onPinMoved = async (cb: () => void) => {
   if (!stub) await getCurrentWindow().onMoved(cb);
 };
 
+async function menuItem(it: MenuEntry): Promise<NonNullable<MenuOptions['items']>[number]> {
+  if (it === 'sep') return { item: 'Separator' as const };
+  if (it.items) return Submenu.new({ text: it.text, items: await Promise.all(it.items.map(menuItem)) });
+  if (it.checked !== undefined) return CheckMenuItem.new({ text: it.text, accelerator: it.accel, checked: it.checked, action: it.run });
+  return { text: it.text, accelerator: it.accel, action: it.run };
+}
+
 let lastMenu: Menu | null = null;
 /** 原生右键菜单，弹在光标处。上一个菜单在这里才释放：popup 返回时点击事件可能还没送到。 */
 export async function pinMenu(items: MenuEntry[]): Promise<void> {
   if (stub) return devPin.menu(items);
   void lastMenu?.close();
-  lastMenu = await Menu.new({
-    items: items.map((it) => (it === 'sep' ? { item: 'Separator' as const } : { text: it.text, accelerator: it.accel, action: it.run })),
-  });
+  lastMenu = await Menu.new({ items: await Promise.all(items.map(menuItem)) });
   await lastMenu.popup();
 }
 
@@ -304,6 +311,6 @@ const devPin = {
     return { action, chars: null, file: action === 'save' ? '截图 2026-10-28 10.24.png' : null, copied: true, text: null, engine: null };
   },
   async menu(items: MenuEntry[]) {
-    console.log('贴图菜单', items.map((it) => (it === 'sep' ? '—' : `${it.text} ${it.accel}`)).join(' | '));
+    console.log('贴图菜单', items.map((it) => (it === 'sep' ? '—' : `${it.text} ${it.accel ?? ''}${it.checked ? ' ✓' : ''}${it.items ? ' ▸' : ''}`)).join(' | '));
   },
 };

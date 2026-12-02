@@ -49,3 +49,6 @@ export function wheelSteps(s: Wheel, deltaY: number, deltaMode: number, t: numbe
   const rest = acc - steps * STEP_PX;
   return { steps, next: { acc: Math.abs(rest) < STEP_PX ? rest : 0, t } };
 }
+
+/** 透明度每格 10%，夹在 20%–100%，保留一位小数（M23 规则 9）。 */
+export const nextAlpha = (a: number, steps: number) => Math.round(clamp(a + steps * 0.1, 0.2, 1) * 10) / 10;
