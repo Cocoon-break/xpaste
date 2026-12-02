@@ -878,6 +878,7 @@ pbody.addEventListener('pointerdown', (e) => {
   c.addEventListener('pointerup', up);
   c.addEventListener('pointercancel', up);
 });
+pinScreenBtn.addEventListener('click', () => S.sel !== null && pinScreen(S.sel));
 splitBtn.addEventListener('click', () => S.sel !== null && enterSplit(S.sel));
 splitBack.addEventListener('click', exitSplit);
 function renderPreview(fade = false) {

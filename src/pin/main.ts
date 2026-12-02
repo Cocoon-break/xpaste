@@ -10,11 +10,12 @@ import { clampPos, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './
 const $ = (id: string) => document.getElementById(id)!;
 const pin = $('pin'), img = $('img') as HTMLImageElement, chip = $('zoom');
 const q = new URLSearchParams(location.search);
-/** 原始尺寸（选区的逻辑尺寸）；当前尺寸 = 原始 × k */
+/** 原始尺寸（100% 的逻辑尺寸）；当前尺寸 = 原始 × k */
 const W0 = Number(q.get('w')) || innerWidth, H0 = Number(q.get('h')) || innerHeight;
 const isMac = /Mac/.test(navigator.userAgent);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-let k = 1;
+/** 初始缩放（URL 的 k）：缩小适配的历史贴图小于 1；夹在 20% 与缩放上限之间 */
+let k = Math.min(Math.max(Number(q.get('k')) || 1, 0.2), maxZoom(W0, H0, devicePixelRatio || 1));
 /** 透明度 0.2–1（URL 的 alpha 供恢复贴图用）；页面用 CSS 变量 --a 做，不动系统窗口的 alpha */
 let alpha = nextAlpha(Number(q.get('alpha')) || 1, 0);
 pin.style.setProperty('--a', String(alpha));

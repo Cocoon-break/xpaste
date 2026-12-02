@@ -285,9 +285,8 @@ pub fn pin_record(
     id: i64,
 ) -> Result<(), AppError> {
     let src = crate::commands::records::live_image(&state, id)?;
-    // 先按面板所在屏摆好再收起：收起后取不到当前显示器
-    shot::pin_record_image(&app, &src)?;
-    crate::panel::hide(&app);
+    // 先按面板所在屏算好位置，再收起面板、上屏
+    shot::pin_record_image(&app, &src, || crate::panel::hide(&app))?;
     let move_to_top = state.settings().move_to_top;
     state
         .store()

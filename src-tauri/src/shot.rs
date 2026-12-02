@@ -1575,7 +1575,15 @@ fn open_pin(
     let path = pin_path(app, n);
     write_pin_file(&path, png)?;
     let (o, size) = pin_bounds(origin, scale, r, POINTS);
-    open_pin_window(app, n, &path, (r.w, r.h), o, size, 1.0)?;
+    open_pin_window(
+        app,
+        n,
+        &path,
+        (r.w, r.h),
+        (o, size),
+        native_per_logical(scale, POINTS),
+        1.0,
+    )?;
     Ok(n)
 }
 
@@ -1607,9 +1615,18 @@ pub fn fit_center(img_logical: (f64, f64), work: crate::panel::Rect) -> (f64, f6
     )
 }
 
+/// 窗口宽 `size_w`（原生单位）相对 100% 宽 `w0`（逻辑）的缩放。
+fn pin_zoom(size_w: f64, w0: f64, per_logical: f64) -> f64 {
+    size_w / (w0 * per_logical)
+}
+
 /// 历史里的图片记录钉到屏幕上（M23 规则 9、M13）：图片落成 `pins/<n>.png`，
 /// 按面板所在屏 100% 显示（逻辑尺寸 = 像素 / 该屏缩放），超过工作区 60% 时等比缩小，居中。
-pub fn pin_record_image(app: &AppHandle, src: &Path) -> Result<u64, AppError> {
+pub fn pin_record_image(
+    app: &AppHandle,
+    src: &Path,
+    before_open: impl FnOnce(),
+) -> Result<u64, AppError> {
     let (iw, ih) = image::ImageReader::open(src)
         .and_then(|r| r.with_guessed_format())
         .ok()
@@ -1639,25 +1656,38 @@ pub fn pin_record_image(app: &AppHandle, src: &Path) -> Result<u64, AppError> {
         w: wa.size.width as f64 / sf,
         h: wa.size.height as f64 / sf,
     };
-    let (x, y, w, h) = fit_center((iw as f64 / sf, ih as f64 / sf), work);
+    let full = (iw as f64 / sf, ih as f64 / sf);
+    let (x, y, w, h) = fit_center(full, work);
     let k = native_per_logical(sf, POINTS);
     let n = PIN_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = pin_path(app, n);
     write_pin_file(&path, &png)?;
-    open_pin_window(app, n, &path, (w, h), (x * k, y * k), (w * k, h * k), 1.0)?;
+    // 面板先收起再上屏（M23 规则 9）；100% 尺寸是 full，窗口按适配后的尺寸打开，页面据此得初始缩放
+    before_open();
+    open_pin_window(
+        app,
+        n,
+        &path,
+        full,
+        ((x * k, y * k), (w * k, h * k)),
+        k,
+        1.0,
+    )?;
     log::info!("shot 历史贴图 {n} {iw}x{ih}");
     Ok(n)
 }
 
 /// 截图贴图与历史钉图（以及重启恢复）共用：建窗口 `pin-<n>`、摆位置、记 `PIN_STATE`、显示并刷新托盘。
-/// `size` 是窗口原生尺寸，`w0`/`h0`（逻辑）是 100% 尺寸，`alpha` 为初始透明度；失败时删掉 `path`。
+/// `w0`/`h0`（逻辑）是 100% 尺寸，`(o, size)`（原生单位的窗口左上角与尺寸，同 `pin_bounds`）是窗口此刻的尺寸，`per_logical` 是该屏原生单位与逻辑像素的倍数
+/// （`native_per_logical`）；页面的初始缩放 = `pin_zoom`（截图贴图为 1，缩小适配的历史贴图小于 1，重启恢复的缩放贴图同理）。
+/// `alpha` 为初始透明度；失败时删掉 `path`。
 pub(crate) fn open_pin_window(
     app: &AppHandle,
     n: u64,
     path: &Path,
     (w0, h0): (f64, f64),
-    o: (f64, f64),
-    size: (f64, f64),
+    (o, size): ((f64, f64), (f64, f64)),
+    per_logical: f64,
     alpha: f64,
 ) -> Result<(), AppError> {
     let r = LRect {
@@ -1667,14 +1697,14 @@ pub(crate) fn open_pin_window(
         h: h0,
     };
     // 建窗口时的近似位置只需要原生单位与逻辑单位的倍数；正式位置由下面的 place 校正
-    let k = size.0 / w0;
+    let k = per_logical;
     // src：图片的 asset URL，前端（URLSearchParams）解码后直接给 <img>
     let url = format!(
         "pin.html?n={n}&w={}&h={}&src={}",
         r.w,
         r.h,
         crate::assets::encode_component(&crate::assets::asset_url(path))
-    ) + &format!("&alpha={alpha}");
+    ) + &format!("&alpha={alpha}&k={}", pin_zoom(size.0, w0, per_logical));
     let w = WebviewWindowBuilder::new(app, format!("{PIN_PREFIX}{n}"), WebviewUrl::App(url.into()))
         // 平台层 window_rects 只保留本进程里标题以此开头的窗口：再次截图时贴图可被吸附
         .title("xpaste-pin")
@@ -2318,6 +2348,12 @@ mod tests {
         s.previous_window = Some(9);
         assert_eq!(s.end(), Some(9));
         assert_eq!(s.end(), None);
+    }
+
+    #[test]
+    fn pin_zoom_is_window_over_full_size() {
+        assert_eq!(pin_zoom(300.0, 300.0, 1.0), 1.0);
+        assert_eq!(pin_zoom(450.0, 1500.0, 1.5), 0.2); // Windows 150%：窗口 450 物理像素 = 300 逻辑
     }
 
     #[test]
