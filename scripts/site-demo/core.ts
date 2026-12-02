@@ -174,6 +174,13 @@ const handlers: Record<string, (a: any) => unknown> = {
     tell({ type: 'pasted', title: `拼接的 ${(ids as number[]).length} 张图片` });
     return { result: 'pasted' };
   },
+  // 分割长图（M08）：演示里没有长图，入口不会出现；留着以防被调用
+  split_plan: () => fail('internal', '这张图不够长，不用分割'),
+  split_paste: ({ cuts }) => {
+    tell({ type: 'pasted', title: `分割的 ${(cuts as number[]).length + 1} 张图片` });
+    return { result: 'pasted' };
+  },
+  split_save: ({ cuts }) => Array.from({ length: (cuts as number[]).length + 1 }, (_, i) => `演示-${i + 1}.png`),
   export_snippets: () => fail('internal', '演示页面不导出片段'),
   import_snippets: () => fail('internal', '演示页面不导入片段'),
   set_pinned: ({ id, on }) => {

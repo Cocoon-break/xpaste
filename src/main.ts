@@ -2,7 +2,7 @@ import './styles.css';
 import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import {
-  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, collagePaste, collagePlan, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, collagePaste, collagePlan, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
   setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
@@ -24,9 +24,10 @@ import {
 } from './api/events';
 import type { AppError, Appearance, CollageOpts, Engines, FileEntry, PanelStyle, PlatformInfo, CopyResult, RecordDetail, RecordSummary, Settings } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
+import { autoCuts, clampCut, defaultCount, isClean, isLong, OVERLAP, pieces, snapCut } from './split';
 import { bulkVerb, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
 import { COMPACT, compactGroups, compactHeadH, rowParts } from './compact';
-import { copyToast, needsAccessibility } from './copy-status';
+import { copyStatus, copyToast, needsAccessibility } from './copy-status';
 import {
   canInlinePlay, esc, FILTERS, FL, fmtBytes, fmtDateTime, fmtDur, fmtInt, hl, hlCode, host, isFav, isHttpUrl, isSnip, LABEL, rel, truncate, videoChips,
   type Filter,
@@ -85,6 +86,8 @@ const I = {
   snip: '<path d="M6 3.5h8v13l-4-3-4 3z"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8z"/><path d="M11.5 5.5l3 3"/>',
   // 翻译：“文”与“A”（M26 规则 2）
+  // 分割长图：一张图中间一道虚线（M08 分割）
+  split: '<rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M4.5 10h11" stroke-dasharray="2 1.8"/>',
   translate: '<path d="M3 5h7M6.5 3.5V5M8.7 5c-.7 3-2.5 5.2-5.2 6.5M5.2 7.6c.9 1.7 2.3 2.9 4 3.6"/><path d="m10.5 16.5 3-7.5 3 7.5M11.6 14h3.8"/>',
 };
 const svg = (n: keyof typeof I, cls = '') =>
@@ -117,7 +120,7 @@ const win = $('#win'), list = $('#list'), rowsEl = $('#rows'), ind = $('#ind'), 
 const tabs = $('#tabs'), tabsBase = $('#tabsBase'), tabsOver = $('#tabsOver');
 const ptype = $('#ptype'), pbody = $('#pbody'), pmeta = $('#pmeta'), countEl = $('#count');
 const pinBtn = $<HTMLButtonElement>('#pinBtn'), copyBtn = $<HTMLButtonElement>('#copyBtn');
-const trBtn = $<HTMLButtonElement>('#trBtn');
+const trBtn = $<HTMLButtonElement>('#trBtn'), splitBtn = $<HTMLButtonElement>('#splitBtn'), splitBack = $<HTMLButtonElement>('#splitBack');
 const delBtn = $<HTMLButtonElement>('#delBtn'), saveSnipBtn = $<HTMLButtonElement>('#saveSnipBtn'), editSnipBtn = $<HTMLButtonElement>('#editSnipBtn');
 const snipBar = $('#snipBar');
 const moreMenu = $('#moreMenu'), moreBtn = $('#moreBtn'), qChip = $('#qChip'), pausedPill = $('#pausedPill');
@@ -724,6 +727,7 @@ function showBody(d: RecordDetail | null, fade: boolean) {
   pbody.innerHTML = d ? (cur && isSnip(cur) ? snipNameHTML(cur) : '') + bodyHTML(d) + `<div class="tr-slot">${trSlotHTML(d)}</div>` : '';
   pbody.scrollTop = 0;
   if (cur) pmeta.innerHTML = metaHTML(cur, d);
+  paintSplitBtn();
   if (fade) fx(pbody, [{ opacity: 0.35, transform: 'translateY(4px)', filter: 'blur(2px)' }, { opacity: 1, transform: 'none', filter: 'blur(0)' }], { duration: 180, easing: EASE_ENTER });
 }
 // 多选图片拼接（M09 规则 8）：选项记在本机，预览每次向后端要排版；序号作废过期结果
@@ -761,8 +765,128 @@ function setCollageOpt(co: string, v: string) {
   try { localStorage.setItem(COLLAGE_KEY, JSON.stringify(o)); } catch { /* 记不住就算了 */ }
   renderPreview();
 }
+// 长图分割（M08 分割）：进入后预览区换成切口编辑；切到别的记录、搜索重排选中变了即退出
+type SplitState = { id: number; w: number; h: number; src: string; bands: [number, number][]; n: number; cuts: number[]; overlap: 0 | 40; busy: boolean };
+let split: SplitState | null = null;
+let splitSeq = 0;
+const SPLIT_W = 110;
+/** 头部“分割”按钮：只对已取到详情、够长的单张图片出现 */
+function paintSplitBtn() {
+  const d = S.detail, r = S.sel === null ? undefined : S.records.get(S.sel);
+  splitBtn.hidden = !(r && S.multi.size < 2 && d && d.id === r.id && d.image && isLong(d.image.w, d.image.h));
+}
+const setSplitUi = (on: boolean) => {
+  $('.preview').toggleAttribute('data-split', on);
+  splitBack.hidden = !on;
+};
+function enterSplit(id: number) {
+  const seq = ++splitSeq;
+  Promise.resolve(details.get(id) ?? getRecord(id)).then((d) => (d?.image ? splitPlan(id).then((p) => ({ d, p })) : null)).then(
+    (x) => {
+      if (!x || seq !== splitSeq || S.sel !== id || S.multi.size >= 2) return;
+      const n = defaultCount(x.p.w, x.p.h);
+      split = { id, w: x.p.w, h: x.p.h, src: x.d.image!.src, bands: x.p.bands, n, cuts: autoCuts(x.p.h, x.p.bands, n), overlap: 0, busy: false };
+      setSplitUi(true);
+      paintSplit();
+    },
+    (err: AppError) => toast(err.message, { icon: 'copy' }),
+  );
+}
+function exitSplit() {
+  ++splitSeq;
+  split = null;
+  setSplitUi(false);
+  bodyFor = null;
+  renderPreview();
+}
+function paintSplit() {
+  const sp = split;
+  if (!sp) return;
+  const k = SPLIT_W / sp.w, ps = pieces(sp.h, sp.cuts, sp.overlap, sp.bands), bad = ps.some((p) => p.bad), top = pbody.scrollTop;
+  const verb = copyVerb(S.canPaste);
+  splitBtn.hidden = true;
+  ptype.innerHTML = `<span class="tchip" data-type="image">${svg('image')}分割长图</span><span class="chip">${sp.w} × ${sp.h}</span>`;
+  pmeta.innerHTML = '';
+  pbody.style.opacity = pbody.style.filter = '';
+  pbody.innerHTML = `<div class="split"><div class="longimg" id="spImg" style="height:${sp.h * k}px"><img src="${esc(sp.src)}" alt="" draggable="false">
+      ${sp.overlap ? sp.cuts.map((y) => `<div class="ov" style="top:${(y - sp.overlap) * k}px;height:${sp.overlap * k}px"></div>`).join('') : ''}
+      ${sp.cuts.map((y, i) => `<div class="cut${isClean(y, sp.bands) ? '' : ' bad'}" data-i="${i}" style="top:${y * k}px" title="拖动调整切口"></div>`).join('')}</div>
+    <div class="sp-side"><div class="sp-tools"><span>张数</span><span class="stepper"><button type="button" data-sp="dec" aria-label="少一张"${sp.n <= 2 ? ' disabled' : ''}>−</button><span>${sp.n}</span><button type="button" data-sp="inc" aria-label="多一张"${sp.n >= 12 ? ' disabled' : ''}>+</button></span>
+      <span></span><label class="chk"><button type="button" class="sw" role="switch" aria-checked="${!!sp.overlap}" data-sp="ov"></button>相邻两张重叠 ${OVERLAP} px</label></div>
+      <div class="pieces">${ps.map((p, i) => `<div class="piece${p.bad ? ' bad' : ''}"><b>${i + 1}</b><div class="pv"><img src="${esc(sp.src)}" alt="" style="top:${(-p.y0 * 40) / sp.w}px"></div><span>${sp.w} × ${Math.round(p.y1 - p.y0)}${p.bad ? '　<span class="warn">会切开文字</span>' : ''}</span></div>`).join('')}</div></div></div>
+    <div class="sp-foot"><span class="sp-state${bad ? ' warn' : ''}">${bad ? '有切口会切开文字' : '切口都在空白处'}</span><button class="btn" type="button" data-sp="save"${sp.busy ? ' disabled' : ''}>存到截图文件夹</button><button class="btn primary" type="button" data-sp="paste"${sp.busy ? ' disabled' : ''}>${verb} ${sp.n} 张<kbd>Enter</kbd></button></div>`;
+  pbody.scrollTop = top;
+}
+function splitRun(paste: boolean) {
+  const sp = split;
+  if (!sp || sp.busy) return;
+  sp.busy = true;
+  paintSplit();
+  const cuts = sp.cuts.map(Math.round), n = sp.n, fin = () => split === sp && ((sp.busy = false), paintSplit());
+  if (paste) {
+    splitPaste(sp.id, cuts, sp.overlap, true).then(
+      (res) => {
+        fin();
+        const msg = res.result === 'pasted' ? `已粘贴 ${n} 张图片` : res.result === 'copied' ? `已复制 ${n} 张图片` : copyStatus(res, S.platform.os);
+        toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
+      },
+      (err: AppError) => (fin(), toast(err.message, { icon: 'copy' })),
+    );
+  } else {
+    splitSave(sp.id, cuts, sp.overlap).then(
+      (names) => (fin(), toast(`已存到截图文件夹：${names[0]} 等 ${names.length} 张`)),
+      (err: AppError) => (fin(), toast(err.message, { icon: 'copy' })),
+    );
+  }
+}
+pbody.addEventListener('click', (e) => {
+  const sp = split, a = (e.target as Element).closest<HTMLElement>('[data-sp]')?.dataset.sp;
+  if (!sp || !a) return;
+  if (a === 'inc' || a === 'dec') {
+    sp.n = Math.max(2, Math.min(12, sp.n + (a === 'inc' ? 1 : -1)));
+    sp.cuts = autoCuts(sp.h, sp.bands, sp.n);
+    paintSplit();
+  } else if (a === 'ov') {
+    sp.overlap = sp.overlap ? 0 : OVERLAP;
+    paintSplit();
+  } else splitRun(a === 'paste');
+});
+// 拖动切口：过程中实时吸附与夹住，只改这一条线；松手后整体重画（每张的范围、红色提示）
+pbody.addEventListener('pointerdown', (e) => {
+  const sp = split, c = (e.target as Element).closest<HTMLElement>('.cut'), img = $('#spImg');
+  if (!sp || !c || !img) return;
+  e.preventDefault();
+  c.setPointerCapture(e.pointerId);
+  c.classList.add('drag');
+  const i = Number(c.dataset.i), k = SPLIT_W / sp.w, y0 = img.getBoundingClientRect().top;
+  const mv = (ev: PointerEvent) => {
+    const y = snapCut(clampCut(i, (ev.clientY - y0) / k, sp.cuts, sp.h), sp.bands, k);
+    sp.cuts[i] = clampCut(i, y, sp.cuts, sp.h);
+    c.style.top = sp.cuts[i] * k + 'px';
+    c.classList.toggle('bad', !isClean(sp.cuts[i], sp.bands));
+  };
+  const up = () => {
+    c.removeEventListener('pointermove', mv);
+    c.removeEventListener('pointerup', up);
+    c.removeEventListener('pointercancel', up);
+    if (split === sp) paintSplit();
+  };
+  c.addEventListener('pointermove', mv);
+  c.addEventListener('pointerup', up);
+  c.addEventListener('pointercancel', up);
+});
+splitBtn.addEventListener('click', () => S.sel !== null && enterSplit(S.sel));
+splitBack.addEventListener('click', exitSplit);
 function renderPreview(fade = false) {
   const r = S.sel === null ? undefined : S.records.get(S.sel);
+  // 分割中选中的记录没变就不动；变了（切记录、多选、被删）即退出
+  if (split) {
+    if (S.sel === split.id && S.multi.size < 2) return;
+    ++splitSeq;
+    split = null;
+    setSplitUi(false);
+    bodyFor = null;
+  }
   // 头部按钮（M25 规则 4）：历史是置顶、存为片段、删除、复制；片段是编辑、删除、复制。多选时只剩删除（规则 6）
   const bulk = S.multi.size >= 2, snip = !!r && isSnip(r);
   const rs = bulk ? multiRecords() : [], canMerge = bulk && bulkVerb(rs) !== null;
@@ -771,6 +895,7 @@ function renderPreview(fade = false) {
   // 翻译入口只对可翻译的单条记录出现（M26 规则 1）
   trBtn.hidden = $('#trHint').hidden = !r || bulk || !translatable(r);
   editSnipBtn.hidden = !snip;
+  paintSplitBtn();
   if (bulk && collageable(rs)) {
     ++detailSeq;
     bodyFor = null;
@@ -1618,6 +1743,8 @@ function openMenu(id: number, x: number, y: number, viaKb: boolean, detail = det
   $('[data-m="editSnippet"]').hidden = bulk || !snip;
   $('[data-m="saveSnippet"]').hidden = bulk || snip;
   $('[data-m="translate"]').hidden = bulk || !translatable(r);
+  // 分割长图…放在“钉在屏幕上”之后的位置；D3 加钉图时插到它前面（M13）
+  $('[data-m="split"]').hidden = bulk || compact() || !(detail?.image && isLong(detail.image.w, detail.image.h));
   $('#menu .sep').hidden = bulk;
   $('#mDel').textContent = bulk ? `删除 ${S.multi.size} ${multiUnit(multiRecords())}` : '删除';
   // stagger 序号按可见项重排，隐藏的项不留空拍
@@ -2897,6 +3024,13 @@ document.addEventListener('keydown', (e) => {
   // 搜索框里用输入法选字时按 Esc / 回车只收起候选、上屏，不清空搜索、不收起面板、不粘贴
   if (composing(e)) return;
   const t = e.target as Element, inSearch = t === q;
+  // 分割中：Esc 回到普通预览，Enter 粘贴切好的几张（焦点在按钮上时回车归按钮）
+  if (split && !menuOpen() && !document.querySelector('dialog[open]') && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Escape' || (e.key === 'Enter' && !t.closest?.('button')))) {
+    e.preventDefault();
+    if (e.key === 'Escape') exitSplit();
+    else if (!e.repeat) splitRun(true);
+    return;
+  }
   // 其他输入控件（设置里的快捷键、保留时长）自己处理按键
   if (!inSearch && t.closest?.('input, textarea, select')) return;
   const selR = S.sel === null ? undefined : S.records.get(S.sel);
@@ -3237,6 +3371,7 @@ menu.addEventListener('click', (e) => {
   if (m === 'saveSnippet') void openSnippet('save', id);
   if (m === 'editSnippet') void openSnippet('edit', id);
   if (m === 'translate') doTranslate(id);
+  if (m === 'split') enterSplit(id);
   if (m === 'del') remove(S.multi.size >= 2 && S.multi.has(id) ? [...S.multi] : [id]);
 });
 document.addEventListener('pointerdown', (e) => {

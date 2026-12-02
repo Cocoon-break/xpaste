@@ -1,0 +1,32 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { autoCuts, clampCut, defaultCount, isClean, isLong, pieces, snapCut } from './split.ts';
+
+test('默认张数', () => assert.equal(defaultCount(1170, 9050), 5));
+test('切口吸到最近的空白带中点', () => {
+  assert.deepEqual(autoCuts(1000, [[300, 340], [680, 700]], 3), [320, 690]);
+});
+test('没有空白带时等分', () => assert.deepEqual(autoCuts(900, [], 3), [300, 600]));
+test('两道切口吸到同一条空白带时后一道改等分', () => {
+  assert.deepEqual(autoCuts(900, [[440, 460]], 3), [450, 600]);
+});
+test('拖动吸附与夹住', () => {
+  assert.equal(snapCut(318, [[300, 340]], 0.1), 320);
+  assert.equal(snapCut(400, [[300, 340]], 0.1), 400);
+  assert.equal(isClean(500, [[300, 340]]), false);
+  assert.equal(isClean(300, [[300, 340]]), true);
+  assert.equal(isClean(340, [[300, 340]]), false);
+  assert.equal(clampCut(0, 50, [400, 700], 1000), 120);
+  assert.equal(clampCut(1, 990, [400, 700], 1000), 880);
+  assert.equal(clampCut(1, 450, [400, 700], 1000), 520);
+});
+test('长图门槛与后端一致：高至少是宽的 2.5 倍', () => {
+  assert.equal(isLong(400, 1000), true);
+  assert.equal(isLong(400, 999), false);
+});
+test('每张的范围、重叠与是否切开文字', () => {
+  const p = pieces(1000, [320, 500], 40, [[300, 340]]);
+  assert.deepEqual(p.map((x) => [x.y0, x.y1]), [[0, 320], [280, 500], [460, 1000]]);
+  assert.deepEqual(p.map((x) => x.bad), [false, true, true]);
+  assert.deepEqual(pieces(1000, [320], 0, [[300, 340]]).map((x) => [x.y0, x.bad]), [[0, false], [320, false]]);
+});

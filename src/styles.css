@@ -814,3 +814,37 @@ dialog > form { display: contents; }
 .co-wrap { position: relative; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; box-shadow: 0 0 0 1px var(--line-2); }
 .co-foot { position: sticky; bottom: calc(-1 * var(--pby, 14px)); margin: 0 calc(-1 * var(--pbx, 16px)) calc(-1 * var(--pby, 14px)); padding: 10px var(--pbx, 16px); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--pop-solid); z-index: 1; }
 .co-size { margin-right: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+/* 长图分割（M08 分割）：左边缩略图带切口，右边张数、重叠与每张的清单，底部固定一行操作 */
+.preview[data-split] .pact > :not(#splitBack) { display: none; }
+.split { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.longimg { position: relative; width: 110px; border-radius: 6px; box-shadow: 0 0 0 1px var(--line-2); user-select: none; touch-action: none; }
+.longimg img { display: block; width: 100%; border-radius: 6px; }
+.cut { position: absolute; left: -2px; right: -2px; height: 0; border-top: 1.5px solid var(--c-image); cursor: ns-resize; }
+.cut::before { content: ""; position: absolute; left: 0; right: 0; top: -7px; height: 14px; }
+.cut::after { content: ""; position: absolute; right: 4px; top: -6px; width: 18px; height: 10px; border-radius: 5px; background: var(--c-image); box-shadow: 0 0 0 2px var(--sheet); }
+.cut.bad { border-top-style: dashed; border-color: var(--danger); }
+.cut.bad::after { background: var(--danger); }
+.cut.drag { border-top-width: 2px; }
+.ov { position: absolute; left: 0; right: 0; background: color-mix(in srgb, var(--c-image) 22%, transparent); pointer-events: none; }
+.sp-side { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.sp-tools { display: grid; grid-template-columns: auto auto; gap: 8px 12px; align-items: center; justify-content: start; font-size: 12.5px; color: var(--muted); }
+.sp-tools .chk { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.pieces { display: grid; gap: 6px; }
+.piece { display: grid; grid-template-columns: 22px 40px minmax(0, 1fr); gap: 10px; align-items: center; padding: 6px 10px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.piece b { color: var(--fg); font-weight: 600; text-align: center; }
+.piece .pv { width: 40px; height: 40px; border-radius: 5px; overflow: hidden; background: var(--well); position: relative; }
+.piece .pv img { position: absolute; left: 0; width: 100%; }
+.piece.bad { border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+.warn { color: var(--danger); }
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: 7px; background: var(--glass-2); }
+.stepper button { width: 26px; height: 24px; border: 0; background: none; color: var(--fg); font: 15px/1 var(--font-ui); cursor: pointer; }
+.stepper button:disabled { color: var(--faint); opacity: .5; cursor: default; }
+.stepper > span { min-width: 22px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sw { position: relative; width: 30px; height: 18px; border-radius: 9px; background: var(--track-off); border: 0; padding: 0; cursor: pointer; flex: none; transition: background-color 160ms ease; }
+.sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 2px rgb(0 0 0 / .3); transition: transform 200ms var(--ease-enter); }
+.sw[aria-checked="true"] { background: var(--beam); }
+.sw[aria-checked="true"]::after { transform: translateX(12px); }
+.sp-foot { position: sticky; bottom: -14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px -16px -14px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--sheet); backdrop-filter: blur(8px); }
+.sp-state { margin-right: auto; font-size: 12px; color: var(--faint); }
+.sp-state.warn { color: var(--danger); }
