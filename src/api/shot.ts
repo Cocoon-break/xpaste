@@ -174,6 +174,12 @@ export const pinSave = () => (stub ? devPin.outcome('save') : invoke<ShotOutcome
 export const pinSetBounds = (b: Box) => (stub ? devPin.setBounds(b) : invoke<number>('pin_set_bounds', b));
 /** 贴图透明度 0.2–1，记在后端供保存贴图用（M23 规则 9）；窗口本身的透明由页面的 CSS 做。 */
 export const pinSetOpacity = (alpha: number) => (stub ? Promise.resolve() : invoke<void>('pin_set_opacity', { alpha }));
+/** 隐藏全部贴图（右键菜单、面板里按了贴图快捷键）；已隐藏时再调即显示。 */
+export const pinsToggle = () => (stub ? Promise.resolve() : invoke<void>('pins_toggle'));
+/** 隐藏 / 显示全部贴图时的淡出（`true`）、淡入（`false`），只收发给本窗口的。 */
+export const onPinsFade = async (cb: (hidden: boolean) => void) => {
+  if (!stub) await listen<boolean>('pins-fade', (e) => cb(e.payload), { target: getCurrentWindow().label });
+};
 export const pinStartDrag = () => (stub ? Promise.resolve() : getCurrentWindow().startDragging());
 
 /** 窗口当前左上角：原生拖动会移动它，每次现取。 */

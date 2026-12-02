@@ -2,7 +2,7 @@
 // 的 makePin：拖动移动、滚轮以光标为锚缩放、右上角关闭按钮、双击或 Esc 关闭、右键菜单。坐标为屏幕逻辑坐标。
 import './pin.css';
 import {
-  onPinMoved, pinButtonDown, pinClose, pinCopy, pinImageSrc, pinMenu, pinPosition, pinSave, pinSetBounds, pinSetOpacity, pinStartDrag, pinWorkArea,
+  onPinMoved, onPinsFade, pinButtonDown, pinClose, pinCopy, pinImageSrc, pinMenu, pinPosition, pinSave, pinSetBounds, pinSetOpacity, pinStartDrag, pinsToggle, pinWorkArea,
   type MenuEntry,
 } from '../api/shot';
 import { clampPos, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom';
@@ -144,6 +144,14 @@ function close(animate: boolean) {
   window.setTimeout(() => pinClose().catch(() => { closing = false; pin.classList.remove('out'); }), ms);
 }
 
+/* 隐藏 / 显示全部贴图：复用关闭的 .out 淡出（120 ms）；淡入 200 ms 后摘掉 .out，--a 还是这张自己的透明度 */
+onPinsFade((hidden) => {
+  if (hidden) { pin.classList.remove('in'); pin.classList.add('out'); return; }
+  if (!reduced.matches) pin.classList.add('in');
+  pin.classList.remove('out');
+  window.setTimeout(() => pin.classList.remove('in'), 200);
+}).catch(() => {});
+
 pin.addEventListener('dblclick', () => close(true));
 
 /* 右上角的关闭按钮（M23 规则 9）：按下不交给拖动；贴图缩到很小时不放 */
@@ -163,6 +171,8 @@ addEventListener('contextmenu', (e) => {
       text: '透明度',
       items: [1, 0.8, 0.6, 0.4].map((a) => ({ text: `${a * 100}%`, checked: alpha === a, run: () => setAlpha(a) })),
     },
+    'sep',
+    { text: '隐藏全部贴图', run: () => void pinsToggle() },
     'sep',
     { text: '关闭', accel: 'Escape', run: () => close(true) },
   ];

@@ -53,6 +53,8 @@ export interface Settings {
   translateLang: string;
   /** 划词翻译全局快捷键；'' 表示不启用（M15、M26 规则 18） */
   translateHotkey: string;
+  /** 隐藏 / 显示全部贴图的全局快捷键；'' 表示不启用，默认不设（M23 规则 9） */
+  pinsHotkey: string;
 }
 
 export interface PlatformInfo {
@@ -174,6 +176,7 @@ export interface AppError {
     | 'shotHotkeyTaken'
     | 'recHotkeyTaken'
     | 'translateHotkeyTaken'
+    | 'pinsHotkeyTaken'
     | 'invalidSettings'
     | 'invalid'
     | 'internal'

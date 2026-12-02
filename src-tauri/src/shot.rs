@@ -5,7 +5,7 @@
 //! → 遮罩合成 PNG 交给 `shot_finish` 做复制 / 保存 / 识别文字 / 贴图（M23 规则 7）→ 提示条 → `shot_cancel`。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -1141,6 +1141,75 @@ fn pin_state() -> MutexGuard<'static, std::collections::BTreeMap<u64, PinMeta>> 
     PIN_STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 贴图此刻是否被“隐藏全部”藏起来（M23 规则 9）。
+static PINS_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// 屏幕上的贴图张数。
+pub fn pin_count() -> usize {
+    pin_state().len()
+}
+
+fn pin_windows(app: &AppHandle) -> Vec<WebviewWindow> {
+    let keys: Vec<u64> = pin_state().keys().copied().collect();
+    keys.into_iter()
+        .filter_map(|n| app.get_webview_window(&format!("{PIN_PREFIX}{n}")))
+        .collect()
+}
+
+/// 贴图张数或隐藏状态变了：刷新托盘菜单文字（`n == 0` 时回到未隐藏）。
+fn refresh_pins_tray() {
+    let n = pin_count();
+    if n == 0 {
+        PINS_HIDDEN.store(false, Ordering::SeqCst);
+    }
+    crate::tray::set_pins(n, PINS_HIDDEN.load(Ordering::SeqCst));
+}
+
+/// 隐藏或显示全部贴图（M23 规则 9）：隐藏时先让每张页面淡出 120 ms，130 ms 后窗口 `hide()`；
+/// 显示时先把窗口放回原位（位置、大小、透明度、层次都没动过），再让页面淡入 200 ms（页面用自己的 `--a`，透明度不丢）。
+pub fn set_pins_hidden(app: &AppHandle, hidden: bool) {
+    PINS_HIDDEN.store(hidden, Ordering::SeqCst);
+    let wins = pin_windows(app);
+    let count = wins.len();
+    if hidden {
+        for w in &wins {
+            events::emit_to(app, w.label(), events::PINS_FADE, true);
+        }
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(130));
+            on_main(&app.clone(), move |app| {
+                // 130 ms 内又显示了：不藏
+                if PINS_HIDDEN.load(Ordering::SeqCst) {
+                    pin_windows(app).iter().for_each(|w| drop(w.hide()));
+                }
+            });
+        });
+    } else {
+        let app = app.clone();
+        on_main(&app.clone(), move |app| {
+            for w in &wins {
+                reveal_pin(w);
+                events::emit_to(app, w.label(), events::PINS_FADE, false);
+            }
+        });
+    }
+    refresh_pins_tray();
+    log::info!(
+        "shot {}全部贴图 {} 张",
+        if hidden { "隐藏" } else { "显示" },
+        count
+    );
+}
+
+/// 托盘、贴图右键菜单与全局快捷键共用。
+pub fn toggle_pins(app: &AppHandle) {
+    if pin_count() == 0 {
+        return;
+    }
+    set_pins_hidden(app, !PINS_HIDDEN.load(Ordering::SeqCst));
+}
+
 /// 透明度只接受 20%–100%。
 fn valid_alpha(a: f64) -> Result<f64, AppError> {
     if (0.2..=1.0).contains(&a) {
@@ -1538,6 +1607,10 @@ fn open_pin(
         let _ = std::fs::remove_file(&path);
         return Err(e.into());
     }
+    // 隐藏期间新钉的贴图照常显示，并把其他贴图一起显示出来（M23 规则 9）
+    if PINS_HIDDEN.load(Ordering::SeqCst) {
+        set_pins_hidden(app, false);
+    }
     pin_state().insert(
         n,
         PinMeta {
@@ -1546,6 +1619,7 @@ fn open_pin(
             alpha: 1.0,
         },
     );
+    refresh_pins_tray();
     on_main(app, move |_| show_pin(&w));
     log::info!("shot 贴图 {n}");
     Ok(n)
@@ -1590,6 +1664,23 @@ fn show_pin(w: &WebviewWindow) {
     panel.order_front_regardless();
 }
 
+/// 把隐藏的贴图放回屏幕，不激活。主线程调用。macOS 已是 NSPanel，只 orderFront，不能再走 `show_pin`（会重复登记类、重复换类）。
+#[cfg(target_os = "macos")]
+#[allow(deprecated, unexpected_cfgs)] // 同 panel::animate_alpha
+fn reveal_pin(w: &WebviewWindow) {
+    use tauri_nspanel::objc::{msg_send, sel, sel_impl};
+    let Ok(ns) = w.ns_window() else { return };
+    unsafe {
+        let _: () = msg_send![ns as tauri_nspanel::cocoa::base::id, orderFrontRegardless];
+    }
+}
+
+/// ponytail: Windows 的 show() 会激活窗口、抢走原应用的键盘焦点；要不激活得直接 ShowWindow(SW_SHOWNOACTIVATE)，真机验收时再看
+#[cfg(not(target_os = "macos"))]
+fn reveal_pin(w: &WebviewWindow) {
+    let _ = w.show();
+}
+
 /// Windows 的贴图建窗口时已不激活地上屏，这里不再 show（会激活它）。
 #[cfg(not(target_os = "macos"))]
 fn show_pin(_w: &WebviewWindow) {}
@@ -1608,6 +1699,7 @@ pub fn pin_close(app: &AppHandle, w: &WebviewWindow) -> Result<(), AppError> {
         _ => {}
     }
     pin_state().remove(&n);
+    refresh_pins_tray();
     log::info!("shot 关闭贴图 {n}");
     // macOS：先在主线程把类换回去再销毁，同一轮里做完，中间不会有别的代码看到换回的窗口（见 PIN_CLASS）
     #[cfg(target_os = "macos")]

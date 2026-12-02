@@ -216,6 +216,12 @@ pub async fn shot_long_start(
     .map_err(|_| AppError::Invalid("长截图开始中断".into()))?
 }
 
+/// 贴图右键菜单的“隐藏全部贴图”。
+#[tauri::command]
+pub fn pins_toggle(app: AppHandle) {
+    shot::toggle_pins(&app);
+}
+
 /// 关闭调用方贴图（双击、Esc、右键“关闭”）。
 #[tauri::command(async)]
 pub fn pin_close(app: AppHandle, window: WebviewWindow) -> Result<(), AppError> {

@@ -44,7 +44,7 @@ export const settings: Settings = {
   translateApiKey: '',
   translateModel: '',
   translateLang: 'en',
-  translateHotkey: 'Alt+Shift+T',
+  translateHotkey: 'Alt+Shift+T', pinsHotkey: '',
 };
 
 const byId = (id: number) => RECORDS.find((r) => r.id === id);
@@ -243,7 +243,7 @@ const handlers: Record<string, (a: any) => unknown> = {
   screen_capture_granted: () => true,
   ocr_progress: () => ({ done: 3, total: 3, supported: true }),
   installed_apps: () => [],
-  hotkey_status: () => ({ panel: false, shot: false, rec: false, translate: false }),
+  hotkey_status: () => ({ panel: false, shot: false, rec: false, translate: false, pins: false }),
   translate_engines: () => ({ system: true, openai: false, model: '', current: 'system' }),
   translate_status: () => ({ supported: true, pack: 'installed' }),
   translate_record: ({ id }) => translate(id),

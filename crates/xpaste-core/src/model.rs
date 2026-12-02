@@ -163,6 +163,8 @@ pub struct Settings {
     pub translate_lang: String,
     /// 划词翻译全局快捷键；空字符串表示不启用（M15、M26 规则 18）
     pub translate_hotkey: String,
+    /// 隐藏 / 显示全部贴图的全局快捷键；空字符串表示不启用，默认不设（M23 规则 9、M15）
+    pub pins_hotkey: String,
 }
 
 impl Default for Settings {
@@ -210,6 +212,7 @@ impl Default for Settings {
             translate_model: String::new(),
             translate_lang: "zh-Hans".into(),
             translate_hotkey: "Alt+Shift+T".into(),
+            pins_hotkey: String::new(),
         }
     }
 }
@@ -316,6 +319,33 @@ impl Settings {
         if self.translate_hotkey_clash().is_some() {
             self.translate_hotkey.clear();
         }
+        if self.pins_hotkey_clash().is_some() {
+            self.pins_hotkey.clear();
+        }
+    }
+
+    /// 贴图快捷键与哪个快捷键是同一组合（按唤起、截图、录屏、翻译的顺序）；录屏只在 macOS 上比。
+    fn pins_hotkey_clash(&self) -> Option<&'static str> {
+        if self.pins_hotkey.is_empty() {
+            return None;
+        }
+        let k = hotkey_key(&self.pins_hotkey);
+        [
+            ("唤起", self.hotkey.as_str()),
+            ("截图", self.shot_hotkey.as_str()),
+            (
+                "录屏",
+                if cfg!(target_os = "macos") {
+                    self.rec_hotkey.as_str()
+                } else {
+                    ""
+                },
+            ),
+            ("翻译", self.translate_hotkey.as_str()),
+        ]
+        .into_iter()
+        .find(|(_, o)| !o.is_empty() && hotkey_key(o) == k)
+        .map(|(name, _)| name)
     }
 
     /// 翻译快捷键与哪个快捷键是同一组合（按唤起、截图、录屏的顺序）；录屏只在 macOS 上比（M24：别处不注册录屏快捷键）。
@@ -386,6 +416,12 @@ impl Settings {
         }
         if let Some(name) = self.translate_hotkey_clash() {
             return fail(&format!("翻译快捷键不能与{name}快捷键相同"));
+        }
+        if !self.pins_hotkey.is_empty() && !has_modifier(&self.pins_hotkey) {
+            return fail("贴图快捷键至少需要包含 Mod 或 Alt");
+        }
+        if let Some(name) = self.pins_hotkey_clash() {
+            return fail(&format!("贴图快捷键不能与{name}快捷键相同"));
         }
         if !matches!(self.translate_engine.as_str(), "" | "system" | "openai") {
             return fail("翻译引擎只能是系统翻译或 OpenAI 兼容接口");
@@ -1244,6 +1280,29 @@ mod tests {
         .unwrap();
         assert_eq!(s.translate_hotkey, "Alt+Shift+U");
         assert!(dropped.is_empty(), "{dropped:?}");
+    }
+
+    /// M23 规则 9：贴图快捷键默认不设；旧设置文件没有这个字段时读出为空，其余设置保留；撞上别的快捷键时校验不过。
+    #[test]
+    fn pins_hotkey_default_upgrade_and_validate() {
+        assert_eq!(Settings::default().pins_hotkey, "");
+        let (s, dropped) = Settings::from_json_lenient(r#"{"maxRecords":1000}"#).unwrap();
+        assert_eq!((s.pins_hotkey.as_str(), s.max_records), ("", 1000));
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let with = |k: &str| Settings {
+            pins_hotkey: k.into(),
+            ..Default::default()
+        };
+        assert!(with("Alt+Shift+H").validate().is_ok());
+        assert_eq!(invalid(&with("H")), "贴图快捷键至少需要包含 Mod 或 Alt");
+        assert_eq!(
+            invalid(&with("alt+shift+t")),
+            "贴图快捷键不能与翻译快捷键相同"
+        );
+        assert_eq!(
+            invalid(&with("Alt+Shift+A")),
+            "贴图快捷键不能与截图快捷键相同"
+        );
     }
 
     #[test]

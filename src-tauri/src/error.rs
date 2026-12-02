@@ -16,6 +16,8 @@ pub enum AppError {
     RecHotkeyTaken,
     #[error("翻译快捷键已被其他应用占用，请换一个")]
     TranslateHotkeyTaken,
+    #[error("贴图快捷键已被其他应用占用，请换一个")]
+    PinsHotkeyTaken,
     /// 参数不合法（非 http 链接、记录不存在等）
     #[error("{0}")]
     Invalid(String),
@@ -55,6 +57,7 @@ impl AppError {
             Self::ShotHotkeyTaken => "shotHotkeyTaken",
             Self::RecHotkeyTaken => "recHotkeyTaken",
             Self::TranslateHotkeyTaken => "translateHotkeyTaken",
+            Self::PinsHotkeyTaken => "pinsHotkeyTaken",
             Self::Invalid(_) => "invalid",
             Self::TranslateConfig => "translateConfig",
             Self::TranslatePack { .. } => "translatePack",
