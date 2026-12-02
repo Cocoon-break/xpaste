@@ -1,4 +1,5 @@
 import './styles.css';
+import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import {
   accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
@@ -130,7 +131,7 @@ const S = {
   q: '',
   matchIds: null as Set<number> | null,
   /** 命中来自识别文字时的片段：显示在列表元信息行最前 */
-  snippets: new Map<number, string>(),
+  snippets: new Map<number, { text: string; qr: boolean }>(),
   // 拼音命中的原汉字：高亮用它代替查询词
   marks: new Map<number, string>(),
   /** 来源胶囊：只看来自这个应用的记录（M29）；隐藏面板时清空 */
@@ -191,7 +192,7 @@ const rowH = () => (compact() ? COMPACT.row : ROW_H);
 const titleHTML = (r: RecordSummary) => {
   const mono = r.kind === 'code' && !isSnip(r) ? ' mono' : '';
   if (!compact()) return `<div class="title${mono}">${hl(r.title, S.marks.get(r.id) ?? S.q)}</div>`;
-  const p = rowParts(r, { q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id) });
+  const p = rowParts(r, { q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id)?.text });
   return `<div class="title${p.rev ? ' rev' : ''}">${p.ocr ? '<span class="ocr-tag">图中文字</span>' : ''}<span class="t${mono}">${p.title}</span>${p.extra ? `<span class="cx">${p.extra}</span>` : ''}</div>`;
 };
 const idxLabel = (i: number) => (!compact() ? String(i + 1) : S.platform.os === 'macos' ? `⌘${i + 1}` : `Ctrl+${i + 1}`);
@@ -212,13 +213,14 @@ const metaLine = (r: RecordSummary) => {
   if (isFav(r, favMin())) parts.push(`<span class="uses">用过 ${fmtInt(r.uses)} 次</span>`);
   // 命中来自图中文字时片段放最前：它是这一行出现在结果里的原因，放末尾在常见宽度下关键词会被省略号截掉
   const snip = S.snippets.get(r.id);
-  if (snip) parts.unshift(`<span class="snip">识别文字中含“${snippetHTML(snip, S.marks.get(r.id) ?? S.q)}”</span>`);
+  if (snip) parts.unshift(`<span class="snip">${snip.qr ? '二维码' : '识别文字'}中含“${snippetHTML(snip.text, S.marks.get(r.id) ?? S.q)}”</span>`);
+  if (r.qrCount > 0) parts.push(`<span class="qrtag">${qrIcon}二维码${r.qrCount > 1 ? ' ' + r.qrCount : ''}</span>`);
   return parts.join(' · ');
 };
 
 const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id === S.newId) => `
     <div class="item${isNew ? ' is-new' : ''}${S.removing.has(r.id) ? ' is-removing' : ''}${S.multi.has(r.id) ? ' is-multi' : ''}${stagger && i < 12 ? ' stg' : ''}" data-id="${r.id}" style="--i:${i}">
-      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? '片段，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，识别文字中含“${esc(S.snippets.get(r.id))}”` : ''}" data-type="${typeOf(r)}">
+      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? '片段，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}" data-type="${typeOf(r)}">
         <div class="row-in">
           ${thumb(r)}
           <div class="main">
@@ -666,7 +668,7 @@ function bodyHTML(d: RecordDetail): string {
       const im = d.image;
       if (!im) return `<div class="p-empty">${MISSING}</div>`;
       const wh = im.w && im.h ? ` width="${im.w}" height="${im.h}"` : '';
-      return `<figure class="p-img"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}"></figure><div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
+      return `<figure class="p-img"><span class="qr-wrap"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}">${qrBoxesHTML(d.qr)}</span></figure>${qrBlockHTML(d.qr)}<div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
     }
     case 'video':
     case 'file': {
@@ -1279,7 +1281,7 @@ function fetchMatches(v: string, done: () => void, settled: () => void = () => {
     (hits) => {
       if (!isStale(seq, searchSeq)) {
         S.matchIds = new Set(hits.map((h) => h.id));
-        S.snippets = new Map(hits.filter((h) => h.snippet).map((h) => [h.id, h.snippet!]));
+        S.snippets = new Map(hits.filter((h) => h.snippet).map((h) => [h.id, { text: h.snippet!, qr: h.qr }]));
         S.marks = new Map(hits.filter((h) => h.mark).map((h) => [h.id, h.mark!]));
         done();
       }
@@ -3208,6 +3210,18 @@ toastAct.addEventListener('click', () => {
 });
 pauseBtn.addEventListener('click', () => setPaused(!S.paused).catch((err: AppError) => toast(err.message)));
 
+// 悬停某条二维码：只亮对应的框，其余压暗（M22）
+const qrFocus = (e: Event) => {
+  const it = (e.target as HTMLElement).closest<HTMLElement>('.qr-item');
+  const wrap = pbody.querySelector<HTMLElement>('.qr-wrap');
+  if (!wrap) return;
+  const on = !!it && e.type === 'mouseover';
+  wrap.classList.toggle('focus', on);
+  wrap.querySelectorAll<HTMLElement>('.qr-box').forEach((b) => { b.style.visibility = on && b.dataset.q !== it!.dataset.q ? 'hidden' : ''; });
+};
+pbody.addEventListener('mouseover', qrFocus);
+pbody.addEventListener('mouseout', qrFocus);
+
 pbody.addEventListener('click', (e) => {
   const t = e.target as Element;
   // 批量预览的两个按钮：按钮随即消失，焦点交还搜索框
@@ -3235,6 +3249,18 @@ pbody.addEventListener('click', (e) => {
     const f = S.detail?.files[Number(rv.dataset.reveal)];
     // 后端的 fileMissing 文案是“无法粘贴”，这里按 kind 给自己的文案
     if (f) revealFile(f.path).catch((err: AppError) => toast(err.kind === 'fileMissing' ? MISSING : err.message));
+    return;
+  }
+  const qb = t.closest<HTMLElement>('[data-qr]');
+  if (qb) {
+    const c = S.detail?.qr[Number(qb.dataset.i)];
+    if (!c) return;
+    if (qb.dataset.qr === 'open') {
+      if (qrOpenable(c.text)) openUrl(c.text.trim()).catch((err: AppError) => toast(err.message));
+      return;
+    }
+    const w = qrWifi(c.text);
+    copyTextPlain(w ? w.password : c.text).then(() => toast('已复制二维码里的内容'), (err: AppError) => toast(err.message, { icon: 'copy' }));
     return;
   }
   const oc = t.closest<HTMLElement>('[data-ocr]');
