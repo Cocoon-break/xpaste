@@ -97,6 +97,37 @@ fn load_rgba(bytes: &[u8], max_side: u32) -> Result<image::RgbaImage, OcrError> 
     Ok(img.to_rgba8())
 }
 
+/// 纯 Rust 二维码解码（rqrr）：Windows 的 `detect_qr` 用它，macOS 也编译以便单测。
+/// 坐标为 `grid.bounds` 四个角点的外接矩形，换算成相对图片宽高的 0–1 比例（M22）。
+pub fn decode_qr_rqrr(img: &image::RgbaImage) -> Vec<xpaste_core::QrCode> {
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let gray = image::DynamicImage::ImageRgba8(img.clone()).to_luma8();
+    rqrr::PreparedImage::prepare(gray)
+        .detect_grids()
+        .into_iter()
+        .filter_map(|g| {
+            let (_, text) = g.decode().ok()?;
+            let xs = g.bounds.map(|p| p.x as f32);
+            let ys = g.bounds.map(|p| p.y as f32);
+            let (x0, x1) = (
+                xs.into_iter().fold(f32::MAX, f32::min),
+                xs.into_iter().fold(f32::MIN, f32::max),
+            );
+            let (y0, y1) = (
+                ys.into_iter().fold(f32::MAX, f32::min),
+                ys.into_iter().fold(f32::MIN, f32::max),
+            );
+            Some(xpaste_core::QrCode {
+                text,
+                x: (x0 / w).clamp(0.0, 1.0),
+                y: (y0 / h).clamp(0.0, 1.0),
+                w: ((x1 - x0) / w).clamp(0.0, 1.0),
+                h: ((y1 - y0) / h).clamp(0.0, 1.0),
+            })
+        })
+        .collect()
+}
+
 /// 行文本与置信度拼成结果；没有行时置信度为 0。
 fn ocr_text(lines: Vec<(String, f32)>) -> OcrText {
     let confidence = if lines.is_empty() {

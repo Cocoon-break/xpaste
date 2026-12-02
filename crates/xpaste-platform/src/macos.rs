@@ -30,7 +30,8 @@ use objc2_foundation::{
     NSOperatingSystemVersion, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_vision::{
-    VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
+    VNBarcodeSymbologyQR, VNDetectBarcodesRequest, VNImageRequestHandler, VNRecognizeTextRequest,
+    VNRequest, VNRequestTextRecognitionLevel,
 };
 use xpaste_core::{AppInfo, Flavor, Snapshot, VideoMeta};
 
@@ -736,6 +737,75 @@ pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, Oc
             })
             .unwrap_or_default();
         Ok(Some(crate::ocr_text(lines)))
+    })
+}
+
+/// Vision `VNDetectBarcodesRequest`（只认 QR）。`boundingBox` 是左下原点的比例，这里换成左上原点。
+/// 阻塞，只在工作线程调用；返回的码未排序（M22）。
+pub fn detect_qr(png: &[u8], max_side_px: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    let img = crate::load_rgba(png, max_side_px)?;
+    let engine = |what: &str| OcrError::Engine(what.into());
+    autoreleasepool(|_| {
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let provider = CGDataProvider::with_cf_data(Some(&CFData::from_bytes(img.as_raw())))
+            .ok_or_else(|| engine("CGDataProvider 创建失败"))?;
+        let space = CGColorSpace::new_device_rgb().ok_or_else(|| engine("色彩空间创建失败"))?;
+        // SAFETY: 尺寸与 RGBA8 缓冲一致；decode 传 null
+        let cg = unsafe {
+            CGImage::new(
+                w,
+                h,
+                8,
+                32,
+                w * 4,
+                Some(&space),
+                CGBitmapInfo(CGImageAlphaInfo::Last.0),
+                Some(&provider),
+                std::ptr::null(),
+                false,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        }
+        .ok_or_else(|| engine("CGImage 创建失败"))?;
+        // SAFETY: 空选项字典
+        let handler = unsafe {
+            VNImageRequestHandler::initWithCGImage_options(
+                VNImageRequestHandler::alloc(),
+                &cg,
+                &NSDictionary::new(),
+            )
+        };
+        // SAFETY: 无参数构造
+        let request = unsafe { VNDetectBarcodesRequest::new() };
+        // SAFETY: 系统导出的 QR 符号常量
+        if let Some(qr) = unsafe { VNBarcodeSymbologyQR } {
+            // SAFETY: 数组元素类型与 setter 一致
+            unsafe { request.setSymbologies(&NSArray::from_slice(&[qr])) };
+        }
+        let base: &VNRequest = &request;
+        handler
+            .performRequests_error(&NSArray::from_slice(&[base]))
+            .map_err(|e| OcrError::Engine(e.localizedDescription().to_string()))?;
+        // SAFETY: 只读属性，元素类型由系统保证
+        let codes = unsafe { request.results() }
+            .map(|obs| {
+                obs.iter()
+                    .filter_map(|o| {
+                        // SAFETY: 只读属性
+                        let text = unsafe { o.payloadStringValue() }?.to_string();
+                        let b = unsafe { o.boundingBox() };
+                        Some(xpaste_core::QrCode {
+                            text,
+                            x: b.origin.x as f32,
+                            y: (1.0 - b.origin.y - b.size.height) as f32,
+                            w: b.size.width as f32,
+                            h: b.size.height as f32,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(codes)
     })
 }
 

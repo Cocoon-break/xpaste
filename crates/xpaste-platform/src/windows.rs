@@ -950,6 +950,11 @@ pub fn ocr_available() -> bool {
     ocr_engine().is_some()
 }
 
+/// 二维码识别（rqrr，纯 Rust）。阻塞，只在工作线程调用；返回的码未排序。
+pub fn detect_qr(png: &[u8], max_side_px: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    Ok(crate::decode_qr_rqrr(&crate::load_rgba(png, max_side_px)?))
+}
+
 /// `Windows.Media.Ocr`。阻塞（`RecognizeAsync` 在本线程 `join`），只在工作线程调用。
 /// WinRT 不给行置信度，固定 1.0。行由 `Words()` 按 `join_ocr_words` 拼接：`Text()` 在中文词之间也插空格。
 /// `png` 为图片文件字节（按内容识别格式）；长边另受引擎上限 `MaxImageDimension` 限制。

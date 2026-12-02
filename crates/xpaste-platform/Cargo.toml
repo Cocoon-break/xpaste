@@ -9,6 +9,8 @@ xpaste-core.workspace = true
 thiserror.workspace = true
 log.workspace = true
 image.workspace = true
+# 纯 Rust 二维码解码：Windows 用它，macOS 也编译以便单测（M22）
+rqrr = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -18,7 +20,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAsset", "AVAssetImageGenerator", "AVAssetTrack", "AVMediaFormat", "AVAssetWriter", "AVAssetWriterInput", "AVVideoSettings", "AVCaptureDevice", "block2", "objc2-core-foundation", "objc2-core-media", "objc2-core-graphics"] }
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime", "CMFormatDescription", "CMSampleBuffer", "CMSync", "CMBase"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFCGTypes"] }
-objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "objc2-core-graphics"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNDetectBarcodesRequest", "VNObservation", "VNTypes", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCStream", "SCShareableContent", "SCError", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-media", "objc2-core-graphics", "objc2-av-foundation"] }
 block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
@@ -62,3 +64,6 @@ windows = { version = "0.62", features = [
     "Media_Ocr",
     "Storage_Streams",
 ] }
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false, features = ["image"] }
