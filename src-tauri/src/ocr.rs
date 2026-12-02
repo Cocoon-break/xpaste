@@ -208,7 +208,7 @@ pub fn start(app: AppHandle) -> Handle {
     h
 }
 
-/// 处理一张；返回是否调用了识别引擎或改了状态（回填据此歇 500 ms，引擎不可用时成批改“不支持”也不刷屏）。
+/// 处理一张；返回是否调用了识别引擎、找过二维码或改了状态（回填据此歇 500 ms，引擎不可用时成批改“不支持”也不刷屏）。
 fn process(app: &AppHandle, supported: bool, id: i64) -> bool {
     let state = app.state::<AppState>();
     // 只处理待识别、已跳过、本机不支持的：重复入队或已被处理、已删除的直接丢弃
@@ -234,17 +234,21 @@ fn process(app: &AppHandle, supported: bool, id: i64) -> bool {
     let ms = t0.elapsed().as_millis();
     log::info!("ocr id={id} state={k} ms={ms}");
     // 二维码（M22）：识别开着就找，不依赖文字识别本机是否支持
-    let codes = if enabled {
+    let (codes, scanned) = if enabled {
         find_codes(&state, id)
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
     let mut changed = false;
     if !codes.is_empty() {
-        log::info!("ocr id={id} qr={}", codes.len());
         let written = state.store().set_qr(id, &codes);
         match written {
-            Ok(w) => changed |= w,
+            Ok(w) => {
+                if w {
+                    log::info!("ocr id={id} qr={}", codes.len());
+                }
+                changed |= w;
+            }
             Err(e) => log::warn!("ocr id={id} 二维码写入失败：{e}"),
         }
     }
@@ -259,7 +263,7 @@ fn process(app: &AppHandle, supported: bool, id: i64) -> bool {
     if changed {
         emit_summary(app, RECORD_UPDATED, id);
     }
-    k != prior || ran || !codes.is_empty()
+    k != prior || ran || scanned
 }
 
 /// 按内容识别格式读尺寸（只读文件头），不信扩展名。
@@ -322,11 +326,13 @@ fn recognize(state: &AppState, id: i64) -> (u8, Option<String>, bool) {
     (worst, None, ran)
 }
 
-/// 找记录里所有图片的二维码并合并；过大的图跳过，单张失败只记类别。
-fn find_codes(state: &AppState, id: i64) -> Vec<QrCode> {
+/// 找记录里所有图片的二维码并合并；过大的图跳过，单张失败只记类别。第二项为是否真的解码过图片（回填据此歇口气）。
+fn find_codes(state: &AppState, id: i64) -> (Vec<QrCode>, bool) {
+    let mut scanned = false;
     let per_image = sources(state, id)
         .iter()
         .filter(|p| !too_big(p))
+        .inspect(|_| scanned = true)
         .filter_map(|p| {
             let bytes = std::fs::read(p).ok()?;
             xpaste_platform::detect_qr(&bytes, OCR_SIDE)
@@ -334,7 +340,7 @@ fn find_codes(state: &AppState, id: i64) -> Vec<QrCode> {
                 .ok()
         })
         .collect();
-    merge_codes(per_image)
+    (merge_codes(per_image), scanned)
 }
 
 /// 多张图的二维码合并：内容相同的只留第一个，最多 `MAX_CODES` 个。
