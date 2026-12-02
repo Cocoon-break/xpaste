@@ -103,6 +103,37 @@ pub async fn shot_finish(
     .map_err(|_| invalid("截图处理中断"))?
 }
 
+/// 选区 PNG 的体积上限：超过的不解码（M23 规则 15）。
+fn qr_body_ok(len: usize) -> bool {
+    len <= 40 * 1024 * 1024
+}
+
+/// 选区里的二维码（M22、M23 规则 15）：请求体是选区 PNG，返回按识别顺序的码；截图已结束、
+/// 体积超限或解码失败时返回空数组，不报错（只是不显示提示条）。日志不记内容。
+#[tauri::command]
+pub async fn shot_qr(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Request<'_>,
+) -> Result<Vec<xpaste_core::QrCode>, AppError> {
+    index_of(&window)?;
+    let InvokeBody::Raw(png) = request.body() else {
+        return Err(AppError::Invalid("请求体应为 PNG 字节".into()));
+    };
+    if !qr_body_ok(png.len()) || !shot::session(&app).is_active() {
+        return Ok(Vec::new());
+    }
+    let png = png.clone();
+    let codes =
+        tauri::async_runtime::spawn_blocking(move || xpaste_platform::detect_qr(&png, 8000))
+            .await
+            .map_err(|_| AppError::Invalid("二维码识别中断".into()))?;
+    Ok(codes.unwrap_or_else(|e| {
+        log::debug!("shot 选区找码失败：{e:?}");
+        Vec::new()
+    }))
+}
+
 /// 译文卡片“复制译文”（M26 规则 5）：写剪切板（进历史）后进入提示条模式；不是当前这次截图时报“截图已结束”。
 #[tauri::command(async)]
 pub fn shot_copy_text(app: AppHandle, generation: u64, text: String) -> Result<(), AppError> {
@@ -220,4 +251,15 @@ pub fn pin_set_bounds(
 #[tauri::command]
 pub fn pin_button_down() -> bool {
     xpaste_platform::mouse_button_down()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::qr_body_ok;
+
+    #[test]
+    fn qr_png_limit_rejects_oversized_body() {
+        assert!(!qr_body_ok(41 * 1024 * 1024));
+        assert!(qr_body_ok(1024 * 1024));
+    }
 }

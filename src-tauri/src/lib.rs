@@ -273,6 +273,7 @@ pub fn run() {
             commands::shot::shot_cancel,
             commands::shot::overlay_begin,
             commands::shot::shot_finish,
+            commands::shot::shot_qr,
             commands::shot::shot_copy_text,
             commands::shot::shot_translate_again,
             commands::shot::pin_close,

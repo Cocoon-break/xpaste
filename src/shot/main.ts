@@ -5,10 +5,12 @@ import './shot.css';
 import '../ime';
 import {
   onShotBegin, onShotClaim, onShotEnd, onShotTranslateDelta, recStart, shotAlive, shotCancel, shotClaim, shotCopyText, shotEngines,
-  shotFinish, shotFrame, shotLongStart, shotReady, shotTranslateAgain, shotTyping, type BeginPayload, type ShotAction, type ShotOutcome,
+  shotFinish, shotFrame, shotLongStart, shotQr, shotReady, shotTranslateAgain, shotTyping, type BeginPayload, type ShotAction, type ShotOutcome,
 } from '../api/shot';
+import { copyTextPlain, openUrl } from '../api/commands';
 import { error as logError, info } from '../api/log';
-import type { AppError, Engines } from '../api/types';
+import type { AppError, Engines, QrCode } from '../api/types';
+import { qrOpenable } from '../qr';
 import { cardInner, type CardState } from '../card/view';
 import { otherEngine, staleDelta, type Engine } from '../translate';
 import { badgePos, hit, loupePos, norm, outputSize, placeBar, placeCard, resize, type Handle, type Rect } from './geom';
@@ -33,6 +35,9 @@ const ICON = {
   ocr: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M8 9h8M8 12h8M8 15h5"/>',
   save: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  qr: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><path d="M13.5 13.5h2.5v2.5M20 13.5V20h-6.5"/>',
+  open: '<path d="M13 5h6v6M19 5l-7.5 7.5M17 14v3.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 5 17.5v-9A1.5 1.5 0 0 1 6.5 7H10"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
   pin: '<path d="M9 3.5h6l-.8 6.2 3.3 3.3h-11l3.3-3.3z"/><path d="M12 13v7.5"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   speaker: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>',
@@ -56,6 +61,8 @@ const restart = (el: HTMLElement, cls: string) => { el.classList.remove(cls); vo
 const ov = $('#ov'), frozen = $<HTMLCanvasElement>('#frozen'), ink = $<HTMLCanvasElement>('#ink'), ic = ink.getContext('2d')!;
 const cut = $('#cut'), badge = $('#badge'), loupe = $('#loupe'), lc = $<HTMLCanvasElement>('#lc').getContext('2d')!, linfo = $('#linfo');
 const tb = $('#tb'), sub = $('#sub'), busy = $('#busy'), hint = $('#hint'), gx = $('#gx'), gy = $('#gy');
+const qrChip = Object.assign(document.createElement('div'), { className: 'qrchip', hidden: true });
+ov.append(qrChip);
 const toastEl = $('#toast'), toastLead = $('#toastLead'), toastMsg = $('#toastMsg'), count = $('#count');
 
 const TOOLS: [Tool, string][] = [['rect', '矩形'], ['ellipse', '椭圆'], ['arrow', '箭头'], ['pen', '画笔'], ['mosaic', '马赛克'], ['text', '文字'], ['step', '序号']];
@@ -297,6 +304,7 @@ function syncBar() {
 function place(): boolean {
   const sel = S.sel, show = S.phase === 'selected' && !!sel;
   tb.hidden = !show;
+  qrChip.hidden = !(show && qrCode);
   sub.hidden = !(show && S.tool);
   busy.hidden = S.phase !== 'busy';
   if (S.phase === 'busy' && sel) {
@@ -310,6 +318,10 @@ function place(): boolean {
   S.barY = p.y;
   Object.assign(tb.style, { left: p.x + 'px', top: p.y + 'px' });
   tb.classList.toggle('below-tips', p.y < 44);
+  if (!qrChip.hidden) {
+    const cw = qrChip.offsetWidth;
+    Object.assign(qrChip.style, { left: clamp(p.x, 8, W - cw - 8) + 'px', top: Math.max(4, p.y - (p.above ? sh : 0) - qrChip.offsetHeight - 6) + 'px' });
+  }
   if (!sub.hidden) {
     const btn = tb.querySelector<HTMLElement>(`[data-tool="${S.tool}"]`);
     const bx = btn ? p.x + btn.offsetLeft + btn.offsetWidth / 2 - sw / 2 : p.x;
@@ -321,6 +333,7 @@ function place(): boolean {
 /** 进入选区后。`animate`：鼠标触发时工具栏浮入，键盘触发（F）即时出现（M20 原则 2）。 */
 function enterSelected(animate: boolean) {
   S.phase = 'selected';
+  qrArm();
   update();
   tb.classList.remove('pop-in');
   if (animate) restart(tb, 'pop-in');
@@ -360,7 +373,7 @@ function toggleTool(t: Tool, animate: boolean) {
 /* —— 指针 —— */
 ov.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
-  if ((e.target as Element).closest('.bar, .txt, .card')) return;
+  if ((e.target as Element).closest('.bar, .txt, .card, .qrchip')) return;
   const x = e.clientX, y = e.clientY;
   if (S.editing) { commitText(); if (S.tool === 'text') return; }
   if (S.phase === 'idle') {
@@ -414,6 +427,7 @@ ov.addEventListener('pointerup', () => {
     return;
   }
   if (d.k === 'draw') finishDraw();
+  else qrArm();
   update();
 });
 
@@ -426,7 +440,7 @@ document.documentElement.addEventListener('pointerleave', () => {
 });
 
 ov.addEventListener('dblclick', (e) => {
-  if (S.phase !== 'selected' || S.tool || !inside(e.clientX, e.clientY, S.sel) || (e.target as Element).closest('.bar')) return;
+  if (S.phase !== 'selected' || S.tool || !inside(e.clientX, e.clientY, S.sel) || (e.target as Element).closest('.bar, .qrchip')) return;
   if (S.mode === 'rec') startCountdown();
   else void act('copy');
 });
@@ -555,6 +569,52 @@ async function exportPng(sel: Rect): Promise<Blob> {
   if (!blob) throw { message: '截图编码失败' };
   return blob;
 }
+
+/* —— 选区里的二维码提示（M22、M23 规则 15）—— */
+let qrCode: QrCode | null = null, qrT = 0, qrSeq = 0;
+const QR_WAIT_MS = 300;
+
+/** 选区停下 300 ms 后在本机找码；期间选区又变了、截图换了一代或已退出，结果丢弃。 */
+function qrArm() {
+  clearTimeout(qrT);
+  const seq = ++qrSeq;
+  qrCode = null;
+  qrChip.hidden = true;
+  if (S.mode !== 'shot') return;
+  qrT = window.setTimeout(async () => {
+    const gen = S.gen, sel = S.sel;
+    if (S.phase !== 'selected' || !sel) return;
+    try {
+      const [first] = await shotQr(new Uint8Array(await (await exportPng({ ...sel })).arrayBuffer()));
+      if (!first || seq !== qrSeq || gen !== S.gen || S.phase !== 'selected') return;
+      qrCode = first;
+      const open = qrOpenable(first.text);
+      qrChip.innerHTML = `${svg('qr').replace('class="ic"', 'class="ic q"')}<span class="u"></span>`
+        + (open ? `<button type="button" data-q="open">${svg('open')}打开</button>` : '')
+        + `<button type="button" data-q="copy">${svg('copy')}复制</button>`;
+      qrChip.querySelector('.u')!.textContent = first.text.replace(/\s+/g, ' ');
+      qrChip.hidden = false;
+      restart(qrChip, 'pop-in');
+      update();
+    } catch { /* 找不到码就什么都不显示 */ }
+  }, QR_WAIT_MS);
+}
+qrChip.addEventListener('click', async (e) => {
+  const b = (e.target as Element).closest<HTMLElement>('button');
+  if (!b || !qrCode) return;
+  try {
+    if (b.dataset.q === 'open') await openUrl(qrCode.text.trim());
+    else {
+      await copyTextPlain(qrCode.text);
+      const label = b.lastChild!;
+      label.textContent = '已复制';
+      setTimeout(() => { if (label.isConnected) label.textContent = '复制'; }, 1400);
+    }
+  } catch (err) {
+    toast((err as AppError)?.message || '操作失败', { icon: 'close', danger: true });
+    toastT = window.setTimeout(() => (toastEl.dataset.open = 'false'), 2800);
+  }
+});
 
 /** 等待期间没有退出、也没有开始新的一次截图 */
 const live = (gen: number) => gen === S.gen && S.phase !== 'off';

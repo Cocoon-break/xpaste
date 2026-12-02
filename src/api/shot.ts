@@ -9,7 +9,7 @@ import { currentMonitor, getCurrentWindow, primaryMonitor } from '@tauri-apps/ap
 
 import { translateEngines } from './commands';
 import { TRANSLATE_DELTA } from './events';
-import type { BeginPayload, Engines, LRect, ShotAction, ShotOutcome, TranslateDelta } from './types';
+import type { BeginPayload, Engines, LRect, QrCode, ShotAction, ShotOutcome, TranslateDelta } from './types';
 
 export type { BeginPayload, LRect, ShotAction, ShotOutcome };
 /** 冻结帧：物理像素，RGBA（非预乘）。 */
@@ -62,6 +62,9 @@ export function shotFinish(png: Uint8Array, action: ShotAction, index: number, r
   const r = [rect.x, rect.y, rect.w, rect.h].map((n) => Math.round(n * 100) / 100).join(',');
   return invoke<ShotOutcome>('shot_finish', png, { headers: { 'x-action': action, 'x-index': String(index), 'x-rect': r } });
 }
+
+/** 选区里的二维码（M22、M23 规则 15）；截图已结束或没找到时为空数组。 */
+export const shotQr = (png: Uint8Array): Promise<QrCode[]> => (stub ? Promise.resolve([]) : invoke<QrCode[]>('shot_qr', png));
 
 /** 截图翻译的增量（M26 规则 5）：后端只发给发起的遮罩；面板翻译的广播（`id` 不为 null）不收。`engine` 为翻译方式标签。 */
 export async function onShotTranslateDelta(cb: (text: string, engine: string) => void): Promise<void> {
