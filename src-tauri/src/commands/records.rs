@@ -415,6 +415,140 @@ pub async fn collage_paste(
     .await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitPlan {
+    pub w: u32,
+    pub h: u32,
+    pub bands: Vec<(u32, u32)>,
+}
+
+fn open_rgba(path: &Path) -> Result<image::RgbaImage, AppError> {
+    image::open(path)
+        .map(|i| i.to_rgba8())
+        .map_err(|_| AppError::Invalid("图片已损坏，读不出内容".into()))
+}
+
+/// 分割长图（M08）：找空白行，给预览用。不是长图报错。
+#[tauri::command(async)]
+pub async fn split_plan(state: State<'_, AppState>, id: i64) -> Result<SplitPlan, AppError> {
+    let path = live_image(&state, id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let img = open_rgba(&path)?;
+        let (w, h) = img.dimensions();
+        if !xpaste_core::split::is_long(w, h) {
+            return Err(AppError::Invalid("这张图不够长，不用分割".into()));
+        }
+        Ok(SplitPlan {
+            w,
+            h,
+            bands: xpaste_core::split::blank_bands(&img),
+        })
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))?
+}
+
+/// 按切口切成几张 PNG；`overlap` 只允许 0 或 40，切口为空或不合法报错。
+fn split_pngs(path: &Path, cuts: &[u32], overlap: u32) -> Result<Vec<Vec<u8>>, AppError> {
+    let bad = || AppError::Invalid("切口不对，请重新分割".into());
+    if cuts.is_empty() || !matches!(overlap, 0 | 40) {
+        return Err(bad());
+    }
+    let img = open_rgba(path)?;
+    let ranges = xpaste_core::split::pieces(img.height(), cuts, overlap);
+    if ranges.is_empty() {
+        return Err(bad());
+    }
+    ranges
+        .into_iter()
+        .map(|(y0, y1)| {
+            // crop_png 编码失败时也返回空
+            Some(xpaste_core::split::crop_png(&img, y0, y1))
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| AppError::Invalid("编码 PNG 失败".into()))
+        })
+        .collect()
+}
+
+/// 分割粘贴：切好的几张写到 `split/<id>-<k>.png`，作为多个文件写剪切板（标记为自身写入，不进历史）。
+#[tauri::command(async)]
+pub async fn split_paste(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    cuts: Vec<u32>,
+    overlap: u32,
+    paste: bool,
+) -> Result<CopyResult, AppError> {
+    let path = live_image(&state, id)?;
+    let dir = state.data_dir.join("split");
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        let pngs = split_pngs(&path, &cuts, overlap)?;
+        std::fs::create_dir_all(&dir)?;
+        pngs.iter()
+            .enumerate()
+            .map(|(i, png)| {
+                let f = dir.join(format!("{id}-{}.png", i + 1));
+                std::fs::write(&f, png).map(|()| f)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))??;
+    log::info!("分割 id={id} n={}", files.len());
+    write_with(
+        &app,
+        &state,
+        &xpaste_platform::files_flavors(&files),
+        &[id],
+        paste,
+        true,
+    )
+    .await
+}
+
+/// 记录标题去掉扩展名，路径分隔符换成 `_`、控制字符去掉，做分割存图的文件名前缀。
+fn split_base(title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if "/\\:".contains(c) { '_' } else { c })
+        .collect();
+    match clean.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 5 => stem.to_string(),
+        _ => clean,
+    }
+}
+
+/// 分割存图：存到截图文件夹，返回文件名（不含目录）。
+#[tauri::command(async)]
+pub async fn split_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    cuts: Vec<u32>,
+    overlap: u32,
+) -> Result<Vec<String>, AppError> {
+    let path = live_image(&state, id)?;
+    let title = state.store().live_summary(id)?.ok_or_else(gone)?.title;
+    let base = split_base(&title);
+    let (dir, _) = crate::shot::shot_dir(&app)?;
+    let names = tauri::async_runtime::spawn_blocking(move || {
+        let pngs = split_pngs(&path, &cuts, overlap)?;
+        pngs.iter()
+            .enumerate()
+            .map(|(i, png)| crate::shot::write_unique_named(&dir, &base, i + 1, png))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))??;
+    log::info!("分割 id={id} n={}", names.len());
+    Ok(names)
+}
+
 fn compose_png(paths: &[PathBuf], opts: &CollageOpts) -> Result<Vec<u8>, AppError> {
     let open = |p: &Path| {
         image::open(p)
@@ -606,6 +740,15 @@ async fn paste_on_main(app: &AppHandle, target: Option<isize>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_file_base_is_safe() {
+        assert_eq!(
+            split_base("长截图 2026-12-02 11.20.png"),
+            "长截图 2026-12-02 11.20"
+        );
+        assert_eq!(split_base("a/b\\c:\u{7}.png"), "a_b_c_");
+    }
     use serde_json::json;
     use xpaste_core::{Snapshot, capture::build_record, detect};
 

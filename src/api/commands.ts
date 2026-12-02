@@ -3,6 +3,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import type {
   CollageOpts,
   CollagePlan,
+  SplitPlan,
   Bootstrap,
   CopyResult,
   OcrProgress,
@@ -52,6 +53,14 @@ export const collagePlan = (ids: number[], opts: CollageOpts) => invoke<CollageP
 /** 拼接粘贴：合成一张图写回剪切板（作为新图片记录入库），各源记录使用次数 +1 */
 export const collagePaste = (ids: number[], opts: CollageOpts, paste: boolean) =>
   invoke<CopyResult>('collage_paste', { ids, opts, paste });
+/** 分割长图（M08）：找空白带；不是长图时报错 */
+export const splitPlan = (id: number) => invoke<SplitPlan>('split_plan', { id });
+/** 分割粘贴：按切口切成几张，作为多个文件写回剪切板（不进历史）；overlap 只能是 0 / 40 */
+export const splitPaste = (id: number, cuts: number[], overlap: 0 | 40, paste: boolean) =>
+  invoke<CopyResult>('split_paste', { id, cuts, overlap, paste });
+/** 分割存图：存到截图文件夹，返回文件名 */
+export const splitSave = (id: number, cuts: number[], overlap: 0 | 40) =>
+  invoke<string[]>('split_save', { id, cuts, overlap });
 export const openUrl = (url: string) => invoke<void>('open_url', { url });
 export const revealFile = (path: string) => invoke<void>('reveal_file', { path });
 export const exportLogs = () => invoke<string>('export_logs');

@@ -229,6 +229,9 @@ export type CollageOpts = { layout: 'v' | 'h' | 'g'; gap: 0 | 8 | 24; fit: boole
 /** 拼接排版，对应 `collage::Plan` */
 export type CollagePlan = { w: number; h: number; boxes: { x: number; y: number; w: number; h: number }[] };
 
+/** 分割预览，对应 `records::SplitPlan`；bands 为空白带 [起, 止)（像素行） */
+export type SplitPlan = { w: number; h: number; bands: [number, number][] };
+
 /** 显示器内的逻辑像素矩形（左上为原点）。对应 `shot::LRect`。 */
 export type LRect = { x: number; y: number; w: number; h: number };
 /** `shot-begin` 的载荷，对应 `shot::BeginPayload`。 */

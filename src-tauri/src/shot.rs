@@ -1045,14 +1045,35 @@ pub fn resolve_dir(
 
 /// 在 `dir` 里新建不重名的截图文件并写入，返回文件名。用 `create_new`，
 /// 检查与写入之间有别人建了同名文件时换下一个序号，不会覆盖。
-pub fn write_unique(dir: &Path, stamp: &str, png: &[u8]) -> std::io::Result<String> {
+pub fn write_unique(dir: &Path, prefix: &str, stamp: &str, png: &[u8]) -> std::io::Result<String> {
+    write_new(dir, png, |taken| {
+        unique_file_name(prefix, stamp, "png", taken)
+    })
+}
+
+/// 分割存图：文件名 `<base>-<k>.png`，重名依次加 ` 2`、` 3`（M08）。
+pub fn write_unique_named(dir: &Path, base: &str, k: usize, png: &[u8]) -> std::io::Result<String> {
+    write_new(dir, png, |taken| {
+        (1..)
+            .map(|n| match n {
+                1 => format!("{base}-{k}.png"),
+                _ => format!("{base}-{k} {n}.png"),
+            })
+            .find(|f| !taken(f))
+            .expect("总有不重名的序号")
+    })
+}
+
+fn write_new(
+    dir: &Path,
+    png: &[u8],
+    pick: impl Fn(&dyn Fn(&str) -> bool) -> String,
+) -> std::io::Result<String> {
     use std::io::Write;
     let mut tries = 0;
     loop {
         // symlink_metadata：失效的符号链接也算占用，否则 create_new 会一直撞上它
-        let name = unique_file_name("截图", stamp, "png", |n| {
-            dir.join(n).symlink_metadata().is_ok()
-        });
+        let name = pick(&|n| dir.join(n).symlink_metadata().is_ok());
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1212,8 +1233,8 @@ pub(crate) fn copy_png(png: Vec<u8>) -> Result<(), AppError> {
         })
 }
 
-/// 保存到截图文件夹；“保存截图时同时复制”开着时也写剪切板。截图与贴图共用。
-fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
+/// 截图文件夹（已创建）与“保存截图时同时复制”。分割存图共用。
+pub(crate) fn shot_dir(app: &AppHandle) -> Result<(PathBuf, bool), AppError> {
     let state = app.state::<AppState>();
     let (dir, also_copy) = {
         let s = state.settings();
@@ -1227,8 +1248,14 @@ fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
         "截图",
     );
     std::fs::create_dir_all(&dir)?;
+    Ok((dir, also_copy))
+}
+
+/// 保存到截图文件夹；“保存截图时同时复制”开着时也写剪切板。截图与贴图共用。
+fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
+    let (dir, also_copy) = shot_dir(app)?;
     let stamp = xpaste_core::capture::local_stamp(crate::clock::now_ms());
-    let name = write_unique(&dir, &stamp, &png)?;
+    let name = write_unique(&dir, "截图", &stamp, &png)?;
     // 文件已存好，复制失败不算整次失败（已记日志），提示条按“已保存”显示
     let copied = also_copy && copy_png(png).is_ok();
     Ok(ShotOutcome {
@@ -2180,9 +2207,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("截图 s.png"), b"old").unwrap();
-        assert_eq!(write_unique(&dir, "s", b"new").unwrap(), "截图 s 2.png");
+        assert_eq!(
+            write_unique(&dir, "截图", "s", b"new").unwrap(),
+            "截图 s 2.png"
+        );
         assert_eq!(std::fs::read(dir.join("截图 s.png")).unwrap(), b"old");
         assert_eq!(std::fs::read(dir.join("截图 s 2.png")).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_unique_named_skips_existing() {
+        let dir = std::env::temp_dir().join(format!("xpaste-shot-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x-1.png"), b"old").unwrap();
+        assert_eq!(
+            write_unique_named(&dir, "x", 1, b"new").unwrap(),
+            "x-1 2.png"
+        );
+        assert_eq!(write_unique_named(&dir, "x", 2, b"n2").unwrap(), "x-2.png");
+        assert_eq!(std::fs::read(dir.join("x-1.png")).unwrap(), b"old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
