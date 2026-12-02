@@ -805,3 +805,12 @@ dialog > form { display: contents; }
 .meta .qrtag .ic { width: 11px; height: 11px; }
 .qr-boxes { display: contents; }
 .qr-item .btn .ic { width: 14px; height: 14px; }
+
+/* 多选图片拼接（M09 规则 8）：选项条、棋盘格预览、固定在底部的结果行 */
+.co-tools { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; font-size: 12px; color: var(--muted); }
+.co-tools .seg { justify-self: start; }
+.co-tools .seg.text button { font-size: 12px; padding: 0 9px; }
+.co-stage { display: grid; justify-items: center; min-height: 40px; }
+.co-wrap { position: relative; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; box-shadow: 0 0 0 1px var(--line-2); }
+.co-foot { position: sticky; bottom: -14px; margin: 0 -16px -14px; padding: 10px 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--preview-bg); }
+.co-size { margin-right: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }

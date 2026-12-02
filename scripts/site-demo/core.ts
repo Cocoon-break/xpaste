@@ -151,6 +151,29 @@ const handlers: Record<string, (a: any) => unknown> = {
     tell({ type: 'pasted', title: `合并的 ${rs.length} 条` });
     return { result: 'pasted' };
   },
+  // 拼接图片（M09 规则 8）：演示里按选项在页面上排版，不真的合成
+  collage_plan: ({ ids, opts }) => {
+    const im = (ids as number[]).map((i) => byId(i)?.image).filter((x): x is { src: string; w: number; h: number } => !!x);
+    const { layout, gap, fit } = opts as { layout: 'v' | 'h' | 'g'; gap: number; fit: boolean };
+    const boxes: { x: number; y: number; w: number; h: number }[] = [];
+    const base = layout === 'h' ? Math.max(...im.map((i) => i.h)) : Math.max(...im.map((i) => i.w));
+    let x = 0, y = 0, rowH = 0, w = 0, h = 0;
+    im.forEach((m, n) => {
+      const k = fit ? base / (layout === 'h' ? m.h : m.w) : 1, bw = Math.round(m.w * k), bh = Math.round(m.h * k);
+      if (layout === 'v') { boxes.push({ x: 0, y, w: bw, h: bh }); y += bh + gap; w = Math.max(w, bw); h = y - gap; }
+      else if (layout === 'h') { boxes.push({ x, y: 0, w: bw, h: bh }); x += bw + gap; w = x - gap; h = Math.max(h, bh); }
+      else {
+        if (n % 2 === 0 && n) { y += rowH + gap; rowH = 0; }
+        const bx = n % 2 ? base + gap : 0;
+        boxes.push({ x: bx, y, w: bw, h: bh }); rowH = Math.max(rowH, bh); w = Math.max(w, bx + bw); h = y + rowH;
+      }
+    });
+    return { w, h, boxes };
+  },
+  collage_paste: ({ ids }) => {
+    tell({ type: 'pasted', title: `拼接的 ${(ids as number[]).length} 张图片` });
+    return { result: 'pasted' };
+  },
   export_snippets: () => fail('internal', '演示页面不导出片段'),
   import_snippets: () => fail('internal', '演示页面不导入片段'),
   set_pinned: ({ id, on }) => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { RecordSummary } from './api/types.ts';
 import { rel, type Filter } from './format.ts';
 import {
-  armUndo, canUndo, counts, cycleFilter, ensureSelection, groupOf, groups, inFilter, isStale, isTextKind, extendRange, mergeable, nextSelection, pruneMulti, rangeIds, snippetTextChange, visible,
+  armUndo, canUndo, counts, cycleFilter, ensureSelection, groupOf, groups, inFilter, isStale, isTextKind, collageable, extendRange, mergeable, nextSelection, pruneMulti, rangeIds, snippetTextChange, visible,
 } from './view.ts';
 
 const mk = (id: number, over: Partial<RecordSummary>): RecordSummary => ({
@@ -153,4 +153,11 @@ test('extendRange：Shift 连选从锚点到当前行，往回按会收回（M25
 
 test('isTextKind：文本、代码、链接', () => {
   assert.deepEqual((['text', 'code', 'link', 'image', 'video', 'file'] as const).map(isTextKind), [true, true, true, false, false, false]);
+});
+
+test('collageable：至少两条且全是图片（M09 规则 8）', () => {
+  const img = (id: number) => mk(id, { kind: 'image' });
+  assert.equal(collageable([img(1), img(2)]), true);
+  assert.equal(collageable([img(1)]), false);
+  assert.equal(collageable([img(1), mk(2, {})]), false);
 });

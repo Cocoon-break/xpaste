@@ -2,7 +2,7 @@ import './styles.css';
 import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import {
-  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, collagePaste, collagePlan, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
   setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
@@ -22,8 +22,9 @@ import {
   onShotNeedPermission,
   onTranslateDelta,
 } from './api/events';
-import type { AppError, Appearance, Engines, FileEntry, PanelStyle, PlatformInfo, RecordDetail, RecordSummary, Settings } from './api/types';
+import type { AppError, Appearance, CollageOpts, Engines, FileEntry, PanelStyle, PlatformInfo, CopyResult, RecordDetail, RecordSummary, Settings } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
+import { bulkVerb, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
 import { COMPACT, compactGroups, compactHeadH, rowParts } from './compact';
 import { copyToast, needsAccessibility } from './copy-status';
 import {
@@ -46,7 +47,7 @@ import { addIgnored, baseUrlError, formToSettings, optionFromRetention, parseFre
 import { composing, justComposed } from './ime';
 import { errorControl, revealsFocus, shownTabTarget } from './settings-tabs';
 import {
-  armUndo, canUndo, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, mergeable, nextSelection, pruneMulti, snippetTextChange, UNDO_MS, visible, type UndoState,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, mergeable, nextSelection, pruneMulti, snippetTextChange, UNDO_MS, visible, type UndoState,
 } from './view';
 import { layout, range, ROW_H, scrollTo, topOf, type Cell } from './virtual-list';
 
@@ -313,11 +314,11 @@ function paintMultiUi() {
   const rs = multiRecords(), bulk = rs.length >= 2;
   multiBar.hidden = !bulk;
   if (bulk) {
-    const ok = mergeable(rs);
-    multiBarText.textContent = ok ? `已选 ${rs.length} ${multiUnit(rs)}` : `已选 ${rs.length} ${multiUnit(rs)}，含图片或文件`;
+    const verb = bulkVerb(rs), ok = verb !== null;
+    multiBarText.textContent = verb === 'collage' ? `已选 ${rs.length} 张图片 · ` : ok ? `已选 ${rs.length} ${multiUnit(rs)}` : `已选 ${rs.length} ${multiUnit(rs)}，含图片或文件`;
     const mb = multiBar.querySelector<HTMLButtonElement>('[data-bulk="merge"]')!;
     mb.disabled = !ok;
-    mb.firstChild!.textContent = `合并${copyVerb(S.canPaste)}`;
+    mb.firstChild!.textContent = verb === 'collage' ? '拼接' : `合并${copyVerb(S.canPaste)}`;
   }
   escHintEl.textContent = escHint(!!S.q, S.multi.size >= 2, S.app !== null);
 }
@@ -725,16 +726,64 @@ function showBody(d: RecordDetail | null, fade: boolean) {
   if (cur) pmeta.innerHTML = metaHTML(cur, d);
   if (fade) fx(pbody, [{ opacity: 0.35, transform: 'translateY(4px)', filter: 'blur(2px)' }, { opacity: 1, transform: 'none', filter: 'blur(0)' }], { duration: 180, easing: EASE_ENTER });
 }
+// 多选图片拼接（M09 规则 8）：选项记在本机，预览每次向后端要排版；序号作废过期结果
+const COLLAGE_KEY = 'xpaste.collageOpts';
+let collageOpts: CollageOpts = (() => { try { return parseCollageOpts(localStorage.getItem(COLLAGE_KEY)); } catch { return parseCollageOpts(null); } })();
+let collageSeq = 0;
+const imageSrc = (id: number): Promise<string> =>
+  Promise.resolve(details.get(id) ?? getRecord(id)).then((d) => d?.image?.src ?? '');
+function paintCollage(ids: number[]) {
+  const seq = ++collageSeq;
+  const stage = $('#coStage'), size = $('#coSize'), go = $<HTMLButtonElement>('#coGo');
+  Promise.all([collagePlan(ids, collageOpts), Promise.all(ids.map(imageSrc))]).then(
+    ([plan, srcs]) => {
+      if (seq !== collageSeq) return;
+      stage.innerHTML = collagePreviewHTML(plan, srcs, Math.max(120, pbody.clientWidth - 32), 230, collageOpts.gap ? collageOpts.bg : 'none');
+      size.textContent = `拼成 ${plan.w} × ${plan.h} px`;
+      go.disabled = false;
+    },
+    (err: AppError) => {
+      if (seq !== collageSeq) return;
+      stage.innerHTML = '';
+      size.textContent = err.message;
+      go.disabled = true;
+    },
+  );
+}
+/** 选项条点击：只在拼接预览里出现 */
+function setCollageOpt(co: string, v: string) {
+  const o = { ...collageOpts };
+  if (co === 'layout') o.layout = v as CollageOpts['layout'];
+  else if (co === 'gap') o.gap = Number(v) as CollageOpts['gap'];
+  else if (co === 'fit') o.fit = v === 'fit';
+  else if (co === 'bg') o.bg = v as CollageOpts['bg'];
+  collageOpts = o;
+  try { localStorage.setItem(COLLAGE_KEY, JSON.stringify(o)); } catch { /* 记不住就算了 */ }
+  renderPreview();
+}
 function renderPreview(fade = false) {
   const r = S.sel === null ? undefined : S.records.get(S.sel);
   // 头部按钮（M25 规则 4）：历史是置顶、存为片段、删除、复制；片段是编辑、删除、复制。多选时只剩删除（规则 6）
   const bulk = S.multi.size >= 2, snip = !!r && isSnip(r);
-  const rs = bulk ? multiRecords() : [], canMerge = bulk && mergeable(rs);
+  const rs = bulk ? multiRecords() : [], canMerge = bulk && bulkVerb(rs) !== null;
   [pinBtn, copyBtn, delBtn, saveSnipBtn, editSnipBtn].forEach((b) => (b.disabled = !r || (bulk && b !== delBtn && !(b === copyBtn && canMerge))));
   pinBtn.hidden = saveSnipBtn.hidden = snip;
   // 翻译入口只对可翻译的单条记录出现（M26 规则 1）
   trBtn.hidden = $('#trHint').hidden = !r || bulk || !translatable(r);
   editSnipBtn.hidden = !snip;
+  if (bulk && collageable(rs)) {
+    ++detailSeq;
+    bodyFor = null;
+    S.detail = null;
+    $('#selHint').textContent = `已选 ${rs.length} 张图片`;
+    ptype.innerHTML = `<span class="tchip" data-type="image">${svg('image')}已选 ${rs.length} 张图片</span>`;
+    pbody.style.opacity = pbody.style.filter = '';
+    pbody.innerHTML = `<div class="bulk">${collageOptsHTML(collageOpts)}<div class="co-stage" id="coStage"></div>
+      <div class="co-foot"><span class="co-size" id="coSize">正在排版…</span><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${rs.length} 条</button><button class="btn primary" type="button" data-bulk="merge" id="coGo" disabled>拼接并${copyVerb(S.canPaste)}<kbd>Enter</kbd></button></div></div>`;
+    pmeta.innerHTML = '';
+    paintCollage(rs.map((x) => x.id));
+    return;
+  }
   if (bulk) {
     // 批量预览：列出名字，删除与取消选择；离开多选时重取正文
     ++detailSeq;
@@ -746,8 +795,8 @@ function renderPreview(fade = false) {
     ptype.innerHTML = `<span class="tchip" data-type="${allSnip ? 'snip' : 'all'}">${svg(allSnip ? 'snip' : 'copy')}已选 ${n} ${unit}</span>`;
     pbody.style.opacity = pbody.style.filter = '';
     pbody.innerHTML = `<div class="bulk"><ol>${rs.map((x) => `<li class="${mergeable([x]) ? '' : 'no'}">${esc(x.title)}${mergeable([x]) ? '' : `（${LABEL[x.kind]}，不能合并）`}</li>`).join('')}</ol>
-      <p class="help">${bad ? `选中的 ${n} ${unit}里有 ${bad} 条图片、视频或文件，不能合并粘贴` : `按上面的顺序，每条之间一个换行，作为纯文本${copyVerb(S.canPaste)}一次`}</p>
-      <div class="row-act"><button class="btn primary" type="button" data-bulk="merge" ${canMerge ? '' : 'disabled'}>合并${copyVerb(S.canPaste)} ${n} ${unit}<kbd>Enter</kbd></button><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${n} ${unit}</button><button class="btn" type="button" data-bulk="clear">取消选择</button></div>
+      <p class="help">${rs.some((x) => x.kind === 'image') && rs.some((x) => isTextKind(x.kind)) ? mixedReason(rs) : bad ? `选中的 ${n} ${unit}里有 ${bad} 条图片、视频或文件，不能合并粘贴` : `按上面的顺序，每条之间一个换行，作为纯文本${copyVerb(S.canPaste)}一次`}</p>
+      <div class="row-act"><button class="btn primary" type="button" data-bulk="merge" ${canMerge ? '' : 'disabled'}>${rs.some((x) => x.kind === 'image') && rs.some((x) => isTextKind(x.kind)) ? '拼接图片' : `合并${copyVerb(S.canPaste)} ${n} ${unit}`}<kbd>Enter</kbd></button><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${n} ${unit}</button><button class="btn" type="button" data-bulk="clear">取消选择</button></div>
       <p class="help">删除后 5 秒内可以撤销。${allSnip ? '片段只能在这里删除，“清空历史”不会动它们。' : ''}</p></div>`;
     pmeta.innerHTML = '';
     return;
@@ -1362,19 +1411,17 @@ let copyTimer = 0;
 /** 文本、代码、链接可以只粘贴纯文本那一份（M09 规则 7） */
 const plainable = (r: Pick<RecordSummary, 'kind'>) => isTextKind(r.kind);
 
-/** 合并粘贴多选（M09 规则 8）：都是文字类才能合；成功后退出多选 */
+/** 多选粘贴（M09 规则 8）：都是文字类就合并；都是图片就拼成一张；成功后退出多选 */
 function pasteSelection() {
-  const ids = [...S.multi];
-  if (ids.length < 2 || !mergeable(multiRecords())) return;
-  copyMerged(ids, true).then(
-    (res) => {
-      const msg = copyToast(res, S.platform.os, null);
-      if (msg) toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
-      S.multi.clear();
-      setMulti();
-    },
-    (err: AppError) => toast(err.message, { icon: 'copy' }),
-  );
+  const ids = [...S.multi], verb = bulkVerb(multiRecords());
+  if (ids.length < 2 || !verb) return;
+  const done = (res: CopyResult) => {
+    const msg = verb === 'collage' && res.result === 'copied' ? '已拼接并复制' : copyToast(res, S.platform.os, null);
+    if (msg) toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
+    S.multi.clear();
+    setMulti();
+  };
+  (verb === 'collage' ? collagePaste(ids, collageOpts, true) : copyMerged(ids, true)).then(done, (err: AppError) => toast(err.message, { icon: 'copy' }));
 }
 
 function copyRecord(id: number, plain = false) {
@@ -3235,6 +3282,12 @@ pbody.addEventListener('mouseout', qrFocus);
 pbody.addEventListener('click', (e) => {
   const t = e.target as Element;
   // 批量预览的两个按钮：按钮随即消失，焦点交还搜索框
+  const co = t.closest<HTMLElement>('[data-co]');
+  if (co) {
+    setCollageOpt(co.dataset.co!, co.dataset.v!);
+    q.focus({ preventScroll: true });
+    return;
+  }
   const bk = t.closest<HTMLElement>('[data-bulk]');
   if (bk) {
     if (bk.dataset.bulk === 'del') remove([...S.multi]);
