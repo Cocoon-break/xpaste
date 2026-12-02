@@ -37,3 +37,7 @@ test('记住的选项：坏数据回默认', () => {
   const o = { layout: 'g', gap: 8, fit: false, bg: 'black' };
   assert.deepEqual(parseCollageOpts(JSON.stringify(o)), o);
 });
+test('预览的图片地址要转义', () => {
+  const h = collagePreviewHTML({ w: 10, h: 10, boxes: [{ x: 0, y: 0, w: 10, h: 10 }] }, ['a"b.png'], 100, 100);
+  assert.ok(h.includes('src="a&quot;b.png"') && !h.includes('a"b'));
+});

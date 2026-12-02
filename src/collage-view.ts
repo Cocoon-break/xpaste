@@ -1,4 +1,5 @@
 // 多选图片拼接的选项条与预览（M09 规则 8）。纯函数，main.ts 只负责接线。
+import { esc } from './format.ts';
 import type { CollageOpts, CollagePlan, RecordSummary } from './api/types';
 import { collageable, isTextKind } from './view.ts';
 
@@ -35,7 +36,7 @@ export const collagePreviewHTML = (plan: CollagePlan, srcs: string[], maxW: numb
   const k = Math.min(maxW / plan.w, maxH / plan.h, 1);
   const color = bg === 'white' ? '#fff' : bg === 'black' ? '#000' : '';
   const imgs = plan.boxes
-    .map((b, i) => `<img src="${srcs[i] ?? ''}" alt="" style="position:absolute;left:${px(b.x * k)}px;top:${px(b.y * k)}px;width:${px(b.w * k)}px;height:${px(b.h * k)}px">`)
+    .map((b, i) => `<img src="${esc(srcs[i] ?? '')}" alt="" style="position:absolute;left:${px(b.x * k)}px;top:${px(b.y * k)}px;width:${px(b.w * k)}px;height:${px(b.h * k)}px">`)
     .join('');
   return `<div class="co-wrap" style="width:${px(plan.w * k)}px;height:${px(plan.h * k)}px${color ? `;background-color:${color}` : ''}">${imgs}</div>`;
 };

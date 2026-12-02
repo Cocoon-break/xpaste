@@ -768,7 +768,7 @@ dialog > form { display: contents; }
 :root[data-style="compact"] .phead { min-height: 38px; padding: 4px 10px 4px 12px; }
 :root[data-style="compact"] .peek-hint { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11.5px; color: var(--faint); }
 :root[data-style="compact"] .peek-hint kbd { margin-left: 6px; }
-:root[data-style="compact"] .pbody { padding: 12px 14px; }
+:root[data-style="compact"] .pbody { padding: 12px 14px; --pbx: 14px; --pby: 12px; }
 :root[data-style="compact"] .pmeta { padding: 8px 12px; }
 
 /* 设置铺满精简窗口，不留遮罩边（M27 规则 12） */
@@ -812,5 +812,5 @@ dialog > form { display: contents; }
 .co-tools .seg.text button { font-size: 12px; padding: 0 9px; }
 .co-stage { display: grid; justify-items: center; min-height: 40px; }
 .co-wrap { position: relative; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; box-shadow: 0 0 0 1px var(--line-2); }
-.co-foot { position: sticky; bottom: -14px; margin: 0 -16px -14px; padding: 10px 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--preview-bg); }
+.co-foot { position: sticky; bottom: calc(-1 * var(--pby, 14px)); margin: 0 calc(-1 * var(--pbx, 16px)) calc(-1 * var(--pby, 14px)); padding: 10px var(--pbx, 16px); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--pop-solid); z-index: 1; }
 .co-size { margin-right: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
