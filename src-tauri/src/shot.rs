@@ -1228,11 +1228,13 @@ fn valid_alpha(a: f64) -> Result<f64, AppError> {
 }
 
 pub fn pin_set_opacity(w: &WebviewWindow, alpha: f64) -> Result<(), AppError> {
+    let app = w.app_handle().clone();
     let n = pin_n(w)?;
     let alpha = valid_alpha(alpha)?;
     if let Some(m) = pin_state().get_mut(&n) {
         m.alpha = alpha;
     }
+    crate::pins::schedule_save(&app);
     Ok(())
 }
 
@@ -1747,6 +1749,7 @@ pub(crate) fn open_pin_window(
         },
     );
     refresh_pins_tray();
+    crate::pins::schedule_save(app);
     on_main(app, move |_| show_pin(&w));
     log::info!("shot 贴图 {n}");
     Ok(())
@@ -1842,6 +1845,7 @@ pub fn pin_close(app: &AppHandle, w: &WebviewWindow) -> Result<(), AppError> {
     }
     pin_state().remove(&n);
     refresh_pins_tray();
+    crate::pins::schedule_save(app);
     log::info!("shot 关闭贴图 {n}");
     // macOS：先在主线程把类换回去再销毁，同一轮里做完，中间不会有别的代码看到换回的窗口（见 PIN_CLASS）
     #[cfg(target_os = "macos")]

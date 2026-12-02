@@ -238,6 +238,12 @@ pub fn run() {
                 let app = window.app_handle();
                 trcard::close(app, trcard::current(app));
             }
+            // 贴图移动或缩放（窗口大小变了）：延迟存盘，关机、崩溃也留得住（M23 规则 9）
+            if shot::pin_index(window.label()).is_some()
+                && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+            {
+                pins::schedule_save(window.app_handle());
+            }
             // 截图遮罩（shot-*）与贴图（pin-*）失焦不处理
             if window.label() != "panel" {
                 return;
@@ -343,7 +349,7 @@ pub fn run() {
             // 录制、开始或停止进行中时拦下这次退出（托盘“退出”也走这里）：rec 先停止、把文件写完再退出，
             // 不然 mp4 打不开（M24 规则 8）。守卫里的 hold_exit 每次都会执行
             tauri::RunEvent::ExitRequested { api, .. } if rec::hold_exit(app) => api.prevent_exit(),
-            // 退出（托盘“退出”、⌘Q 都走这里）：窗口销毁之前存下贴图。录制拦下的那次不存，真正退出时再来一次（M23 规则 9）
+            // 贴图平时已延迟存盘（pins::schedule_save，⌘Q、关机不经过这里）；退出请求时再存一次兜底。录制拦下的那次不存（M23 规则 9）
             tauri::RunEvent::ExitRequested { .. } => pins::save(app),
             _ => {}
         });

@@ -2,11 +2,13 @@
 //! 下次启动放回原处。坐标是全局逻辑坐标（窗口物理坐标除以窗口所在屏的缩放）。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::panel::Rect;
+use crate::panel::{Rect, on_main};
 use crate::shot::{self, PIN_STATE};
 use crate::state::AppState;
 
@@ -99,7 +101,7 @@ fn write_index(dir: &Path, pins: &[SavedPin]) -> std::io::Result<()> {
     std::fs::write(path, json)
 }
 
-/// 退出时调用（主线程，窗口销毁之前）：隐藏中的贴图照样保存，恢复时显示出来。
+/// 存盘（主线程）。变化后由 `schedule_save` 延迟调用，退出请求时再存一次兜底：隐藏中的贴图照样保存，恢复时显示出来。
 /// 关掉“重启后恢复贴图”时不保存。
 pub fn save(app: &AppHandle) {
     if !app.state::<AppState>().settings().restore_pins {
@@ -132,82 +134,110 @@ pub fn save(app: &AppHandle) {
     }
 }
 
-/// 启动时调用（应用与显示器都就绪之后）：把 `index.json` 里的贴图放回屏幕，
-/// 用完删掉 `index.json`，并删除 `pins/` 里没被恢复的图片。
-pub fn restore(app: &AppHandle) {
-    let dir = app.state::<AppState>().data_dir.join("pins");
-    let saved = load_index(&dir);
+/// 恢复期间不存盘：恢复时开窗口引起的变化不能和恢复自己的清理抢 `index.json`。
+static RESTORING: AtomicBool = AtomicBool::new(false);
+/// 已有一次延迟存盘在等
+static SAVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// 贴图开、关、改透明度、移动、缩放之后调用：500 ms 内的多次变化合成一次存盘（主线程执行，窗口接口在那里读最稳）。
+/// 这样关机、重启、注销、崩溃（不经过 `RunEvent::ExitRequested`）也留得住贴图，只丢最后 0.5 秒内的变化（M23 规则 9）。
+pub fn schedule_save(app: &AppHandle) {
+    if RESTORING.load(Ordering::SeqCst) || SAVE_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        SAVE_PENDING.store(false, Ordering::SeqCst);
+        on_main(&app.clone(), save);
+    });
+}
+
+/// 删掉 `dir` 里序号不在 `kept` 中的 png。
+fn purge_unkept(dir: &Path, kept: &[u64]) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for f in rd.flatten() {
+        let path = f.path();
+        let n = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u64>().ok());
+        if path.extension().is_some_and(|e| e == "png") && !n.is_some_and(|n| kept.contains(&n)) {
+            drop(std::fs::remove_file(path));
+        }
+    }
+}
+
+/// 每块屏的逻辑矩形与缩放，加主屏工作区与缩放；取不到显示器时为 `None`。
+#[allow(clippy::type_complexity)]
+fn screens(app: &AppHandle) -> Option<(Vec<(Rect, f64)>, Rect, f64)> {
     let monitors = app.available_monitors().unwrap_or_default();
-    // 每块屏：逻辑矩形、缩放
-    let frames: Vec<(Rect, f64)> = monitors
-        .iter()
-        .map(|m| {
-            let sf = m.scale_factor();
-            let (p, s) = (m.position(), m.size());
-            let r = Rect {
-                x: p.x as f64 / sf,
-                y: p.y as f64 / sf,
-                w: s.width as f64 / sf,
-                h: s.height as f64 / sf,
-            };
-            (r, sf)
-        })
-        .collect();
     let primary = app
         .primary_monitor()
         .ok()
         .flatten()
-        .or_else(|| monitors.first().cloned());
+        .or_else(|| monitors.first().cloned())?;
+    if monitors.is_empty() {
+        return None;
+    }
+    let logical = |p: tauri::PhysicalPosition<i32>, s: tauri::PhysicalSize<u32>, sf: f64| Rect {
+        x: p.x as f64 / sf,
+        y: p.y as f64 / sf,
+        w: s.width as f64 / sf,
+        h: s.height as f64 / sf,
+    };
+    let frames = monitors
+        .iter()
+        .map(|m| {
+            let sf = m.scale_factor();
+            (logical(*m.position(), *m.size(), sf), sf)
+        })
+        .collect();
+    let sf = primary.scale_factor();
+    let wa = primary.work_area();
+    Some((frames, logical(wa.position, wa.size, sf), sf))
+}
+
+/// 启动时调用（应用与显示器都就绪之后）：把 `index.json` 里的贴图放回屏幕，
+/// 用完删掉 `index.json`，并删除 `pins/` 里没被恢复的图片。取不到显示器时什么都不删，留到下次启动。
+pub fn restore(app: &AppHandle) {
+    let dir = app.state::<AppState>().data_dir.join("pins");
+    let Some((frames, work, sf)) = screens(app) else {
+        log::warn!("恢复贴图：取不到显示器，保留已保存的贴图留到下次启动");
+        return;
+    };
+    RESTORING.store(true, Ordering::SeqCst);
+    let saved = load_index(&dir);
+    let rects: Vec<Rect> = frames.iter().map(|f| f.0).collect();
+    shot::reserve_pin_seq(saved.iter().map(|p| p.n).max().unwrap_or(0) + 1);
     let mut kept = Vec::new();
-    if let Some(pm) = primary
-        && !frames.is_empty()
-    {
-        let sf = pm.scale_factor();
-        let (p, s) = (pm.work_area().position, pm.work_area().size);
-        let work = Rect {
-            x: p.x as f64 / sf,
-            y: p.y as f64 / sf,
-            w: s.width as f64 / sf,
-            h: s.height as f64 / sf,
-        };
-        let rects: Vec<Rect> = frames.iter().map(|f| f.0).collect();
-        shot::reserve_pin_seq(saved.iter().map(|p| p.n).max().unwrap_or(0) + 1);
-        for p in &saved {
-            let r = restore_rect((p.x, p.y, p.w, p.h), &rects, work);
-            let (_, msf) = best_monitor(r, &rects).map_or((work, sf), |i| frames[i]);
-            let k = shot::native_per_logical(msf, shot::POINTS);
-            let path = dir.join(format!("{}.png", p.n));
-            let res = shot::open_pin_window(
-                app,
-                p.n,
-                &path,
-                (p.w0, p.h0),
-                ((r.0 * k, r.1 * k), (r.2 * k, r.3 * k)),
-                k,
-                p.alpha.clamp(0.2, 1.0),
-            );
-            match res {
-                Ok(()) => kept.push(p.n),
-                Err(e) => log::warn!("恢复贴图 {} 失败：{e}", p.n),
-            }
+    for p in &saved {
+        let r = restore_rect((p.x, p.y, p.w, p.h), &rects, work);
+        let (_, msf) = best_monitor(r, &rects).map_or((work, sf), |i| frames[i]);
+        let k = shot::native_per_logical(msf, shot::POINTS);
+        let path = dir.join(format!("{}.png", p.n));
+        let res = shot::open_pin_window(
+            app,
+            p.n,
+            &path,
+            (p.w0, p.h0),
+            ((r.0 * k, r.1 * k), (r.2 * k, r.3 * k)),
+            k,
+            p.alpha.clamp(0.2, 1.0),
+        );
+        match res {
+            Ok(()) => kept.push(p.n),
+            Err(e) => log::warn!("恢复贴图 {} 失败：{e}", p.n),
         }
     }
     drop(std::fs::remove_file(dir.join(INDEX)));
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for f in rd.flatten() {
-            let n = f
-                .path()
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.parse::<u64>().ok());
-            if f.path().extension().is_some_and(|e| e == "png")
-                && !n.is_some_and(|n| kept.contains(&n))
-            {
-                drop(std::fs::remove_file(f.path()));
-            }
-        }
-    }
+    purge_unkept(&dir, &kept);
     log::info!("shot 恢复贴图 n={}", kept.len());
+    RESTORING.store(false, Ordering::SeqCst);
+    // 恢复完存一次：index.json 已删，之后崩溃也不丢
+    save(app);
 }
 
 #[cfg(test)]
@@ -239,6 +269,25 @@ mod tests {
         let r = restore_rect((5000.0, 0.0, 2880.0, 1750.0), &[primary], primary);
         assert_eq!((r.2, r.3), (1440.0, 875.0));
         assert_eq!((r.0, r.1), (0.0, 25.0));
+    }
+
+    #[test]
+    fn purge_unkept_keeps_only_restored_pngs() {
+        let dir = std::env::temp_dir().join(format!("xpaste-pins-purge-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["1.png", "2.png", "x.png", "note.txt"] {
+            std::fs::write(dir.join(f), b"a").unwrap();
+        }
+        purge_unkept(&dir, &[2]);
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["2.png", "note.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
