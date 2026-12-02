@@ -7,6 +7,7 @@ pub mod detect;
 pub mod error;
 pub mod model;
 pub mod pinyin;
+pub mod split;
 pub mod stitch;
 #[cfg(feature = "store")]
 pub mod store;
