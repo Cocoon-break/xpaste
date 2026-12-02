@@ -1573,19 +1573,108 @@ fn open_pin(
 ) -> Result<u64, AppError> {
     let n = PIN_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = pin_path(app, n);
+    write_pin_file(&path, png)?;
+    let (o, size) = pin_bounds(origin, scale, r, POINTS);
+    open_pin_window(app, n, &path, (r.w, r.h), o, size, 1.0)?;
+    Ok(n)
+}
+
+/// 建 `pins/` 目录并写入图片字节。
+fn write_pin_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, png)?;
+    std::fs::write(path, bytes)?;
+    Ok(())
+}
+
+/// 工作区 `work` 内按 `img_logical`（逻辑尺寸）摆一张图：超过工作区 60% 时等比缩小，居中；返回 `(x, y, w, h)`。
+pub fn fit_center(img_logical: (f64, f64), work: crate::panel::Rect) -> (f64, f64, f64, f64) {
+    let (iw, ih) = img_logical;
+    let (mw, mh) = (work.w * 0.6, work.h * 0.6);
+    let (w, h) = if iw <= mw && ih <= mh {
+        (iw, ih)
+    } else if iw * mh > ih * mw {
+        (mw, ih * mw / iw)
+    } else {
+        (iw * mh / ih, mh)
+    };
+    (
+        work.x + (work.w - w) / 2.0,
+        work.y + (work.h - h) / 2.0,
+        w,
+        h,
+    )
+}
+
+/// 历史里的图片记录钉到屏幕上（M23 规则 9、M13）：图片落成 `pins/<n>.png`，
+/// 按面板所在屏 100% 显示（逻辑尺寸 = 像素 / 该屏缩放），超过工作区 60% 时等比缩小，居中。
+pub fn pin_record_image(app: &AppHandle, src: &Path) -> Result<u64, AppError> {
+    let (iw, ih) = image::ImageReader::open(src)
+        .and_then(|r| r.with_guessed_format())
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .ok_or_else(|| AppError::Invalid("图片已损坏，读不出尺寸".into()))?;
+    let bytes = std::fs::read(src).map_err(|_| AppError::FileMissing)?;
+    // 页面按 PNG 路径加载：其他格式（文件记录里的 jpg 等）转成 PNG 再存
+    let png = if bytes.starts_with(b"\x89PNG") {
+        bytes
+    } else {
+        let mut out = Vec::new();
+        image::load_from_memory(&bytes)
+            .and_then(|i| i.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png))
+            .map_err(|_| AppError::Invalid("图片已损坏，读不出内容".into()))?;
+        out
+    };
+    let m = crate::panel::window(app)
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or_else(|| AppError::Invalid("找不到显示器".into()))?;
+    let sf = m.scale_factor();
+    let wa = m.work_area();
+    let work = crate::panel::Rect {
+        x: wa.position.x as f64 / sf,
+        y: wa.position.y as f64 / sf,
+        w: wa.size.width as f64 / sf,
+        h: wa.size.height as f64 / sf,
+    };
+    let (x, y, w, h) = fit_center((iw as f64 / sf, ih as f64 / sf), work);
+    let k = native_per_logical(sf, POINTS);
+    let n = PIN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = pin_path(app, n);
+    write_pin_file(&path, &png)?;
+    open_pin_window(app, n, &path, (w, h), (x * k, y * k), (w * k, h * k), 1.0)?;
+    log::info!("shot 历史贴图 {n} {iw}x{ih}");
+    Ok(n)
+}
+
+/// 截图贴图与历史钉图（以及重启恢复）共用：建窗口 `pin-<n>`、摆位置、记 `PIN_STATE`、显示并刷新托盘。
+/// `size` 是窗口原生尺寸，`w0`/`h0`（逻辑）是 100% 尺寸，`alpha` 为初始透明度；失败时删掉 `path`。
+pub(crate) fn open_pin_window(
+    app: &AppHandle,
+    n: u64,
+    path: &Path,
+    (w0, h0): (f64, f64),
+    o: (f64, f64),
+    size: (f64, f64),
+    alpha: f64,
+) -> Result<(), AppError> {
+    let r = LRect {
+        x: 0.0,
+        y: 0.0,
+        w: w0,
+        h: h0,
+    };
+    // 建窗口时的近似位置只需要原生单位与逻辑单位的倍数；正式位置由下面的 place 校正
+    let k = size.0 / w0;
     // src：图片的 asset URL，前端（URLSearchParams）解码后直接给 <img>
     let url = format!(
         "pin.html?n={n}&w={}&h={}&src={}",
         r.w,
         r.h,
-        crate::assets::encode_component(&crate::assets::asset_url(&path))
-    );
-    let (o, size) = pin_bounds(origin, scale, r, POINTS);
-    let k = native_per_logical(scale, POINTS);
+        crate::assets::encode_component(&crate::assets::asset_url(path))
+    ) + &format!("&alpha={alpha}");
     let w = WebviewWindowBuilder::new(app, format!("{PIN_PREFIX}{n}"), WebviewUrl::App(url.into()))
         // 平台层 window_rects 只保留本进程里标题以此开头的窗口：再次截图时贴图可被吸附
         .title("xpaste-pin")
@@ -1595,7 +1684,7 @@ fn open_pin(
         // 先按选区的逻辑坐标大致摆好，下面 place 再按物理像素校正
         .visible(cfg!(windows))
         .position(o.0 / k, o.1 / k)
-        .inner_size(r.w, r.h)
+        .inner_size(size.0 / k, size.1 / k)
         .focused(false)
         .transparent(true)
         .decorations(false)
@@ -1604,10 +1693,10 @@ fn open_pin(
         .always_on_top(true)
         .accept_first_mouse(true)
         .build()
-        .inspect_err(|_| drop(std::fs::remove_file(&path)))?;
+        .inspect_err(|_| drop(std::fs::remove_file(path)))?;
     if let Err(e) = place(&w, o, size) {
         let _ = w.destroy();
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
         return Err(e.into());
     }
     // 隐藏期间新钉的贴图照常显示，并把其他贴图一起显示出来（M23 规则 9）
@@ -1619,13 +1708,13 @@ fn open_pin(
         PinMeta {
             w0: r.w,
             h0: r.h,
-            alpha: 1.0,
+            alpha,
         },
     );
     refresh_pins_tray();
     on_main(app, move |_| show_pin(&w));
     log::info!("shot 贴图 {n}");
-    Ok(n)
+    Ok(())
 }
 
 /// 贴图换成 NSPanel 前的类，按序号记下。建窗口时 WKWebView 已在窗口上挂了 KVO（类是 `NSKVONotifying_` 派生类），
@@ -2229,6 +2318,22 @@ mod tests {
         s.previous_window = Some(9);
         assert_eq!(s.end(), Some(9));
         assert_eq!(s.end(), None);
+    }
+
+    #[test]
+    fn fit_center_caps_at_sixty_percent() {
+        let work = crate::panel::Rect {
+            x: 0.0,
+            y: 25.0,
+            w: 1440.0,
+            h: 875.0,
+        };
+        assert_eq!(
+            fit_center((640.0, 400.0), work),
+            (400.0, 262.5, 640.0, 400.0)
+        );
+        let (_, _, w, h) = fit_center((3000.0, 1000.0), work);
+        assert_eq!((w, h), (864.0, 288.0)); // 宽到 60% 为止，等比
     }
 
     #[test]

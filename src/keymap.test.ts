@@ -28,6 +28,12 @@ test('Mod+Backspace 搜索框有字时不删记录', () =>
 test('Delete 搜索框为空时删除', () =>
   assert.deepEqual(keyAction(ev({ key: 'Delete' }), ctx()), { t: 'delete' }));
 
+test('Mod+Shift+P 钉在屏幕上，Mod+P 仍是置顶', () => {
+  assert.deepEqual(keyAction(ev({ key: 'P', mod: true, shift: true }), ctx()), { t: 'pinScreen' });
+  assert.equal(keyAction(ev({ key: 'P', mod: true, shift: true, repeat: true }), ctx()), null);
+  assert.deepEqual(keyAction(ev({ key: 'p', mod: true }), ctx()), { t: 'pin' });
+});
+
 test('Esc 先清搜索再隐藏', () => {
   assert.deepEqual(keyAction(ev({ key: 'Escape' }), ctx({ searchHasText: true })), { t: 'clearSearch' });
   assert.deepEqual(keyAction(ev({ key: 'Escape' }), ctx()), { t: 'hide' });

@@ -70,6 +70,7 @@
             <span class="peek-hint" aria-hidden="true"><kbd>Enter</kbd><span data-verb></span><kbd id="peekKey">空格</kbd>关闭</span>
             <div class="pact">
               <button class="btn icon" type="button" id="trBtn" aria-label="翻译" hidden><span data-icon="translate"></span></button>
+              <button class="btn icon" type="button" id="pinScreenBtn" aria-label="钉在屏幕上" title="钉在屏幕上" hidden><span data-icon="pinscreen"></span></button>
               <button class="btn icon" type="button" id="splitBtn" aria-label="分割" title="分割" hidden><span data-icon="split"></span></button>
               <button class="btn ghost sm" type="button" id="splitBack" hidden>取消 <kbd>Esc</kbd></button>
               <button class="btn icon" type="button" id="pinBtn" aria-label="置顶" aria-pressed="false">
@@ -93,6 +94,7 @@
         <span class="k"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span class="k"><kbd class="mod"></kbd><kbd>1–9</kbd> <span data-verb="快速">快速复制</span></span>
         <span class="k"><kbd class="mod"></kbd><kbd>P</kbd> 置顶</span>
+        <span class="k" id="pinScreenHint" hidden><kbd class="mod"></kbd><kbd>⇧</kbd><kbd>P</kbd> 钉在屏幕上</span>
         <span class="k" id="trHint" hidden><kbd class="mod"></kbd><kbd>T</kbd> 翻译</span>
         <span class="k"><kbd class="mod"></kbd><kbd>←→</kbd> 切换分类</span>
         <span class="k" id="multiHint"><kbd class="mod"></kbd> 点击 多选</span>
@@ -109,6 +111,7 @@
         <button type="button" role="menuitem" data-m="editSnippet" style="--i:2" hidden><span data-icon="pencil"></span>编辑片段…<kbd data-modk="E"></kbd></button>
         <button type="button" role="menuitem" data-m="open" style="--i:3" hidden><span data-icon="link"></span><span id="mOpen"></span></button>
         <button type="button" role="menuitem" data-m="translate" style="--i:4" hidden><span data-icon="translate"></span>翻译<kbd data-modk="T"></kbd></button>
+        <button type="button" role="menuitem" data-m="pinScreen" style="--i:5" hidden><span data-icon="pinscreen"></span>钉在屏幕上<kbd class="modsp"></kbd></button>
         <button type="button" role="menuitem" data-m="split" style="--i:5" hidden><span data-icon="split"></span>分割长图…</button>
         <button type="button" role="menuitem" data-m="saveSnippet" style="--i:5"><span data-icon="snip"></span>存为片段…<kbd data-modk="S"></kbd></button>
         <div class="sep" role="separator"></div>

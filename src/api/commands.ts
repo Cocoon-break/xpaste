@@ -49,6 +49,7 @@ export const importSnippets = (path: string) => invoke<ImportReport>('import_sni
 /** 合并粘贴（M09 规则 8）：按 ids 的顺序用换行连成一段纯文本，粘贴一次 */
 export const copyMerged = (ids: number[], paste: boolean) => invoke<CopyResult>('copy_merged', { ids, paste });
 /** 拼接预览（M09 规则 8）：只算排版，不解码图片 */
+export const pinRecord = (id: number) => invoke<void>('pin_record', { id });
 export const collagePlan = (ids: number[], opts: CollageOpts) => invoke<CollagePlan>('collage_plan', { ids, opts });
 /** 拼接粘贴：合成一张图写回剪切板（作为新图片记录入库），各源记录使用次数 +1 */
 export const collagePaste = (ids: number[], opts: CollageOpts, paste: boolean) =>

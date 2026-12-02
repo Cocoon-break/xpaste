@@ -3,7 +3,7 @@ import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import { pinsToggle } from './api/shot';
 import {
-  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, collagePaste, collagePlan, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
   setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
@@ -89,6 +89,8 @@ const I = {
   // 翻译：“文”与“A”（M26 规则 2）
   // 分割长图：一张图中间一道虚线（M08 分割）
   split: '<rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M4.5 10h11" stroke-dasharray="2 1.8"/>',
+  // 钉在屏幕上：一张图加右上角的钉点（M23 规则 9）
+  pinscreen: '<rect x="3" y="4.5" width="11" height="11" rx="2"/><circle cx="15" cy="5" r="2.2"/>',
   translate: '<path d="M3 5h7M6.5 3.5V5M8.7 5c-.7 3-2.5 5.2-5.2 6.5M5.2 7.6c.9 1.7 2.3 2.9 4 3.6"/><path d="m10.5 16.5 3-7.5 3 7.5M11.6 14h3.8"/>',
 };
 const svg = (n: keyof typeof I, cls = '') =>
@@ -121,7 +123,7 @@ const win = $('#win'), list = $('#list'), rowsEl = $('#rows'), ind = $('#ind'), 
 const tabs = $('#tabs'), tabsBase = $('#tabsBase'), tabsOver = $('#tabsOver');
 const ptype = $('#ptype'), pbody = $('#pbody'), pmeta = $('#pmeta'), countEl = $('#count');
 const pinBtn = $<HTMLButtonElement>('#pinBtn'), copyBtn = $<HTMLButtonElement>('#copyBtn');
-const trBtn = $<HTMLButtonElement>('#trBtn'), splitBtn = $<HTMLButtonElement>('#splitBtn'), splitBack = $<HTMLButtonElement>('#splitBack');
+const trBtn = $<HTMLButtonElement>('#trBtn'), splitBtn = $<HTMLButtonElement>('#splitBtn'), pinScreenBtn = $<HTMLButtonElement>('#pinScreenBtn'), splitBack = $<HTMLButtonElement>('#splitBack');
 const delBtn = $<HTMLButtonElement>('#delBtn'), saveSnipBtn = $<HTMLButtonElement>('#saveSnipBtn'), editSnipBtn = $<HTMLButtonElement>('#editSnipBtn');
 const snipBar = $('#snipBar');
 const moreMenu = $('#moreMenu'), moreBtn = $('#moreBtn'), qChip = $('#qChip'), pausedPill = $('#pausedPill');
@@ -895,6 +897,7 @@ function renderPreview(fade = false) {
   pinBtn.hidden = saveSnipBtn.hidden = snip;
   // 翻译入口只对可翻译的单条记录出现（M26 规则 1）
   trBtn.hidden = $('#trHint').hidden = !r || bulk || !translatable(r);
+  pinScreenBtn.hidden = $('#pinScreenHint').hidden = !r || bulk || r.kind !== 'image';
   editSnipBtn.hidden = !snip;
   paintSplitBtn();
   if (bulk && collageable(rs)) {
@@ -1588,6 +1591,12 @@ function copyRecord(id: number, plain = false) {
 }
 
 // 乐观更新，失败回滚；鼠标操作时 FLIP 平移到新分组，起点或终点没渲染就直接到位
+/** 图片记录钉到屏幕上（M23 规则 9）：成功后面板已收起，不再提示；失败留在面板里提示。 */
+function pinScreen(id: number) {
+  if (S.records.get(id)?.kind !== 'image' || S.multi.size >= 2) return;
+  pinRecord(id).catch((err: AppError) => toast(err.kind === 'fileMissing' ? '原文件已移动或删除，无法钉到屏幕上' : err.message, { icon: 'pin' }));
+}
+
 function togglePin(id: number, animate: boolean) {
   const r = S.records.get(id);
   // 片段不能置顶（M25 规则 8）
@@ -1744,7 +1753,7 @@ function openMenu(id: number, x: number, y: number, viaKb: boolean, detail = det
   $('[data-m="editSnippet"]').hidden = bulk || !snip;
   $('[data-m="saveSnippet"]').hidden = bulk || snip;
   $('[data-m="translate"]').hidden = bulk || !translatable(r);
-  // 分割长图…放在“钉在屏幕上”之后的位置；D3 加钉图时插到它前面（M13）
+  $('[data-m="pinScreen"]').hidden = bulk || r.kind !== 'image';
   $('[data-m="split"]').hidden = bulk || compact() || !(detail?.image && isLong(detail.image.w, detail.image.h));
   $('#menu .sep').hidden = bulk;
   $('#mDel').textContent = bulk ? `删除 ${S.multi.size} ${multiUnit(multiRecords())}` : '删除';
@@ -3088,6 +3097,7 @@ document.addEventListener('keydown', (e) => {
       return;
     }
     case 'pin': return void (sel !== null && togglePin(sel, false));
+    case 'pinScreen': return void (sel !== null && pinScreen(sel));
     case 'filter': return setFilter(cycleFilter(S.filter, a.d), true);
     case 'undo': return undo();
     case 'delete': return remove(S.multi.size >= 2 ? [...S.multi] : sel !== null ? [sel] : []);
@@ -3214,9 +3224,12 @@ root.dataset.material = b.platform.material;
 setStyleRoot(b.settings.panelStyle);
 // 原生淡出时网页内容不再自己淡出（否则内容先消失、只剩底板），整体由窗口 alpha 承担
 root.toggleAttribute('data-native-fade', nativeFade());
-const MOD = b.platform.os === 'macos' ? '⌘' : 'Ctrl';
+const mac0 = b.platform.os === 'macos';
+const MOD = mac0 ? '⌘' : 'Ctrl';
 document.querySelectorAll('.mod').forEach((k) => (k.textContent = MOD));
 $('.modp').textContent = `${MOD} P`;
+$('.modsp').textContent = `${MOD} ⇧ P`;
+pinScreenBtn.title = pinScreenBtn.ariaLabel = `钉在屏幕上 ${mac0 ? '⌘⇧P' : 'Ctrl+Shift+P'}`;
 document.querySelectorAll<HTMLElement>('[data-modk]').forEach((k) => (k.textContent = `${MOD} ${k.dataset.modk}`));
 trBtn.title = b.platform.os === 'macos' ? '翻译 ⌘T' : '翻译 Ctrl+T';
 const mac = b.platform.os === 'macos';
@@ -3379,6 +3392,7 @@ menu.addEventListener('click', (e) => {
   if (m === 'saveSnippet') void openSnippet('save', id);
   if (m === 'editSnippet') void openSnippet('edit', id);
   if (m === 'translate') doTranslate(id);
+  if (m === 'pinScreen') pinScreen(id);
   if (m === 'split') enterSplit(id);
   if (m === 'del') remove(S.multi.size >= 2 && S.multi.has(id) ? [...S.multi] : [id]);
 });

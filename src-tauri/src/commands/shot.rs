@@ -275,3 +275,24 @@ mod tests {
         assert!(qr_body_ok(1024 * 1024));
     }
 }
+
+/// 历史里的图片记录钉到屏幕上（M23 规则 9、M13）：先收起面板再上屏，计一次使用。
+/// 记录已删除、不是图片或原文件不在时报错，面板不收起。
+#[tauri::command(async)]
+pub fn pin_record(
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::AppState>,
+    id: i64,
+) -> Result<(), AppError> {
+    let src = crate::commands::records::live_image(&state, id)?;
+    // 先按面板所在屏摆好再收起：收起后取不到当前显示器
+    shot::pin_record_image(&app, &src)?;
+    crate::panel::hide(&app);
+    let move_to_top = state.settings().move_to_top;
+    state
+        .store()
+        .bump_use(id, move_to_top, crate::clock::now_ms())?;
+    crate::events::emit_summary(&app, crate::events::RECORD_UPDATED, id);
+    log::info!("钉图 id={id}");
+    Ok(())
+}

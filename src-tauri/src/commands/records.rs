@@ -315,7 +315,7 @@ fn live_kind(state: &AppState, id: i64) -> Result<Kind, AppError> {
 
 /// 单条图片记录的图片文件（M09 规则 8）：位图取 `images/<id>.png`，文件引用取第一个存在的图片文件。
 /// 不是图片记录报“不能拼接图片”，没有可用文件报 `FileMissing`。
-fn live_image(state: &AppState, id: i64) -> Result<PathBuf, AppError> {
+pub(crate) fn live_image(state: &AppState, id: i64) -> Result<PathBuf, AppError> {
     if live_kind(state, id)? != Kind::Image {
         return Err(AppError::Invalid(
             "选中的里有文本或文件，不能拼接图片".into(),
