@@ -4,8 +4,10 @@ type Bands = [number, number][];
 
 /** 入口门槛，与后端 `is_long` 一致：高至少是宽的 2.5 倍 */
 export const isLong = (w: number, h: number) => h * 2 >= w * 5;
-/** 默认张数：每张不超过宽的 1.8 倍，至少两张 */
-export const defaultCount = (w: number, h: number) => Math.max(2, Math.ceil(h / (w * RATIO)));
+/** 张数上限：最多 12 张，且每张至少 MIN_GAP 高（否则切口会违反拖动时的夹住规则） */
+export const maxCount = (h: number) => Math.max(2, Math.min(12, Math.floor(h / MIN_GAP)));
+/** 默认张数：每张不超过宽的 1.8 倍，至少两张，不超过上限 */
+export const defaultCount = (w: number, h: number) => Math.min(maxCount(h), Math.max(2, Math.ceil(h / (w * RATIO))));
 
 const mid = ([a, b]: [number, number]) => Math.floor((a + b) / 2);
 const nearest = (y: number, bands: Bands): number | null =>

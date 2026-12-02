@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoCuts, clampCut, defaultCount, isClean, isLong, pieces, snapCut } from './split.ts';
+import { autoCuts, clampCut, defaultCount, isClean, maxCount, isLong, pieces, snapCut } from './split.ts';
 
 test('默认张数', () => assert.equal(defaultCount(1170, 9050), 5));
+test('张数上限随图高收紧', () => {
+  assert.equal(maxCount(1000), 8);
+  assert.equal(maxCount(90000), 12);
+  assert.equal(defaultCount(10, 1000), 8);
+});
 test('切口吸到最近的空白带中点', () => {
   assert.deepEqual(autoCuts(1000, [[300, 340], [680, 700]], 3), [320, 690]);
 });

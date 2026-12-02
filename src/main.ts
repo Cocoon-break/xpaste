@@ -24,7 +24,7 @@ import {
 } from './api/events';
 import type { AppError, Appearance, CollageOpts, Engines, FileEntry, PanelStyle, PlatformInfo, CopyResult, RecordDetail, RecordSummary, Settings } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
-import { autoCuts, clampCut, defaultCount, isClean, isLong, OVERLAP, pieces, snapCut } from './split';
+import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
 import { bulkVerb, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
 import { COMPACT, compactGroups, compactHeadH, rowParts } from './compact';
 import { copyStatus, copyToast, needsAccessibility } from './copy-status';
@@ -811,7 +811,7 @@ function paintSplit() {
   pbody.innerHTML = `<div class="split"><div class="longimg" id="spImg" style="height:${sp.h * k}px"><img src="${esc(sp.src)}" alt="" draggable="false">
       ${sp.overlap ? sp.cuts.map((y) => `<div class="ov" style="top:${(y - sp.overlap) * k}px;height:${sp.overlap * k}px"></div>`).join('') : ''}
       ${sp.cuts.map((y, i) => `<div class="cut${isClean(y, sp.bands) ? '' : ' bad'}" data-i="${i}" style="top:${y * k}px" title="拖动调整切口"></div>`).join('')}</div>
-    <div class="sp-side"><div class="sp-tools"><span>张数</span><span class="stepper"><button type="button" data-sp="dec" aria-label="少一张"${sp.n <= 2 ? ' disabled' : ''}>−</button><span>${sp.n}</span><button type="button" data-sp="inc" aria-label="多一张"${sp.n >= 12 ? ' disabled' : ''}>+</button></span>
+    <div class="sp-side"><div class="sp-tools"><span>张数</span><span class="stepper"><button type="button" data-sp="dec" aria-label="少一张"${sp.n <= 2 ? ' disabled' : ''}>−</button><span>${sp.n}</span><button type="button" data-sp="inc" aria-label="多一张"${sp.n >= maxCount(sp.h) ? ' disabled' : ''}>+</button></span>
       <span></span><label class="chk"><button type="button" class="sw" role="switch" aria-checked="${!!sp.overlap}" data-sp="ov"></button>相邻两张重叠 ${OVERLAP} px</label></div>
       <div class="pieces">${ps.map((p, i) => `<div class="piece${p.bad ? ' bad' : ''}"><b>${i + 1}</b><div class="pv"><img src="${esc(sp.src)}" alt="" style="top:${(-p.y0 * 40) / sp.w}px"></div><span>${sp.w} × ${Math.round(p.y1 - p.y0)}${p.bad ? '　<span class="warn">会切开文字</span>' : ''}</span></div>`).join('')}</div></div></div>
     <div class="sp-foot"><span class="sp-state${bad ? ' warn' : ''}">${bad ? '有切口会切开文字' : '切口都在空白处'}</span><button class="btn" type="button" data-sp="save"${sp.busy ? ' disabled' : ''}>存到截图文件夹</button><button class="btn primary" type="button" data-sp="paste"${sp.busy ? ' disabled' : ''}>${verb} ${sp.n} 张<kbd>Enter</kbd></button></div>`;
@@ -843,7 +843,7 @@ pbody.addEventListener('click', (e) => {
   const sp = split, a = (e.target as Element).closest<HTMLElement>('[data-sp]')?.dataset.sp;
   if (!sp || !a) return;
   if (a === 'inc' || a === 'dec') {
-    sp.n = Math.max(2, Math.min(12, sp.n + (a === 'inc' ? 1 : -1)));
+    sp.n = Math.max(2, Math.min(maxCount(sp.h), sp.n + (a === 'inc' ? 1 : -1)));
     sp.cuts = autoCuts(sp.h, sp.bands, sp.n);
     paintSplit();
   } else if (a === 'ov') {
@@ -854,7 +854,7 @@ pbody.addEventListener('click', (e) => {
 // 拖动切口：过程中实时吸附与夹住，只改这一条线；松手后整体重画（每张的范围、红色提示）
 pbody.addEventListener('pointerdown', (e) => {
   const sp = split, c = (e.target as Element).closest<HTMLElement>('.cut'), img = $('#spImg');
-  if (!sp || !c || !img) return;
+  if (!sp || !c || !img || e.button !== 0) return;
   e.preventDefault();
   c.setPointerCapture(e.pointerId);
   c.classList.add('drag');
@@ -987,7 +987,7 @@ function refreshOcr(id: number) {
   const seq = ++ocrSeq;
   getRecord(id).then(
     (d) => {
-      if (seq !== ocrSeq || !d || bodyFor !== id || S.detail?.id !== id) return;
+      if (seq !== ocrSeq || !d || bodyFor !== id || S.detail?.id !== id || split) return;
       S.detail = d;
       // 二维码晚于预览识别出来：只换框与区块，保留展开状态与焦点
       const qslot = pbody.querySelector('.qr-slot');
@@ -2980,6 +2980,10 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
 // 一次隐藏可能收到两次 panel-hidden，这里只写状态，重复调用无副作用
 const hidden = () => {
   S.shown = false;
+  // 分割状态不跨唤起保留
+  ++splitSeq;
+  split = null;
+  setSplitUi(false);
   // 每次唤起回到 24 小时（设计 §2 非目标）；shown() 的 runSearch('') 会重绘
   spWin = null;
   spectrum.classList.remove('smooth');
