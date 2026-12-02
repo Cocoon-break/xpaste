@@ -32,10 +32,11 @@ export function qrWifi(text: string): { ssid: string; password: string; type: st
 const ICON = '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><path d="M9.5 9.5h1.5v1.5M13.5 9.5v4h-4" stroke-linecap="round"/></svg>';
 export const qrIcon = ICON;
 
-const btn = (act: string, i: number, label: string) => `<button class="btn sm" type="button" data-qr="${act}" data-i="${i}">${label}</button>`;
+type Icon = (n: 'open' | 'copy') => string;
+const btn = (act: 'open' | 'copy', i: number, label: string, icon: Icon) => `<button class="btn sm" type="button" data-qr="${act}" data-i="${i}">${icon(act)}${label}</button>`;
 
 /** 预览里的“二维码”区块：默认展开；内容完整折行，不截断 */
-export function qrBlockHTML(codes: QrCode[]): string {
+export function qrBlockHTML(codes: QrCode[], icon: Icon = () => ''): string {
   if (!codes.length) return '';
   const items = codes.map((c, i) => {
     const wifi = qrWifi(c.text);
@@ -43,7 +44,7 @@ export function qrBlockHTML(codes: QrCode[]): string {
     const val = wifi
       ? `Wi‑Fi：${esc(wifi.ssid)}<small>${esc(wifi.type || '无密码')}${wifi.password ? ` · 密码 ${esc(wifi.password)}` : ''}</small>`
       : esc(c.text);
-    const acts = wifi ? btn('copy', i, '复制密码') : (qrOpenable(c.text) ? btn('open', i, '打开') : '') + btn('copy', i, '复制');
+    const acts = wifi ? btn('copy', i, '复制密码', icon) : (qrOpenable(c.text) ? btn('open', i, '打开', icon) : '') + btn('copy', i, '复制', icon);
     return `<div class="qr-item" data-q="${i}"><span class="no">${no}</span><div class="val">${val}</div><div class="acts">${acts}</div></div>`;
   }).join('');
   return `<details class="qr-block" open><summary>二维码 <span class="muted">${codes.length} 个</span></summary>${items}</details>`;

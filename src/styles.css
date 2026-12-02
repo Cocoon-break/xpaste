@@ -803,3 +803,5 @@ dialog > form { display: contents; }
 .qr-item .acts { display: flex; gap: 6px; }
 .meta .qrtag { display: inline-flex; align-items: center; gap: 3px; color: var(--c-image); vertical-align: bottom; }
 .meta .qrtag .ic { width: 11px; height: 11px; }
+.qr-boxes { display: contents; }
+.qr-item .btn .ic { width: 14px; height: 14px; }

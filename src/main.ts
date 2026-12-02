@@ -668,7 +668,7 @@ function bodyHTML(d: RecordDetail): string {
       const im = d.image;
       if (!im) return `<div class="p-empty">${MISSING}</div>`;
       const wh = im.w && im.h ? ` width="${im.w}" height="${im.h}"` : '';
-      return `<figure class="p-img"><span class="qr-wrap"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}">${qrBoxesHTML(d.qr)}</span></figure>${qrBlockHTML(d.qr)}<div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
+      return `<figure class="p-img"><span class="qr-wrap"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}"><span class="qr-boxes">${qrBoxesHTML(d.qr)}</span></span></figure><div class="qr-slot">${qrBlockHTML(d.qr, svg)}</div><div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
     }
     case 'video':
     case 'file': {
@@ -794,7 +794,7 @@ function renderPreview(fade = false) {
       }
       showBody(d, fade);
       // 请求途中识别状态变了（那次 record-updated 因详情未到没能刷新）：补取一次
-      if (d && S.records.get(d.id)?.ocrState !== d.ocrState) refreshOcr(d.id);
+      if (d && (S.records.get(d.id)?.ocrState !== d.ocrState || S.records.get(d.id)?.qrCount !== d.qr.length)) refreshOcr(d.id);
     },
     (e: AppError) => {
       if (isStale(seq, detailSeq)) return;
@@ -815,6 +815,16 @@ function refreshOcr(id: number) {
     (d) => {
       if (seq !== ocrSeq || !d || bodyFor !== id || S.detail?.id !== id) return;
       S.detail = d;
+      // 二维码晚于预览识别出来：只换框与区块，保留展开状态与焦点
+      const qslot = pbody.querySelector('.qr-slot');
+      if (qslot && qslot.querySelectorAll('.qr-item').length !== d.qr.length) {
+        const had = qslot.contains(document.activeElement), open = qslot.querySelector('details')?.open ?? true;
+        pbody.querySelector('.qr-boxes')!.innerHTML = qrBoxesHTML(d.qr);
+        qslot.innerHTML = qrBlockHTML(d.qr, svg);
+        const det = qslot.querySelector('details');
+        if (det) det.open = open;
+        if (had) (det?.querySelector('summary') ?? q).focus({ preventScroll: true });
+      }
       const slot = pbody.querySelector('.ocr-slot');
       // 重新识别中（0）：区块已显示“识别中…”并收起了操作，保持原样，展开状态与焦点留到最终结果
       if (slot && !(d.ocrState === 0 && slot.querySelector('.ocr-block'))) {
@@ -1678,7 +1688,7 @@ const handlers = {
     // 置顶、复制计数、图标等其他更新不重取，免得预览滚动位置与焦点丢失
     if (s.id === bodyFor && s.kind === 'video' && !pbody.querySelector('video')
       && (prev?.durationSec !== s.durationSec || prev?.thumb !== s.thumb)) bodyFor = null;
-    if (s.id === bodyFor && (s.kind === 'image' || s.kind === 'file') && prev?.ocrState !== s.ocrState) refreshOcr(s.id);
+    if (s.id === bodyFor && (s.kind === 'image' || s.kind === 'file') && (prev?.ocrState !== s.ocrState || prev?.qrCount !== s.qrCount)) refreshOcr(s.id);
     // 片段改了名字或内容（M25 规则 5）：正文重取；搜索中重取命中集合，新名字立即可搜、旧名字搜不到
     const snipEdited = isSnip(s) && (prev?.title !== s.title || prev?.snippetBody !== s.snippetBody || prev?.kind !== s.kind || prev?.size !== s.size);
     if (s.id === bodyFor && snipEdited) bodyFor = null;
