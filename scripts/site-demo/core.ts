@@ -44,7 +44,7 @@ export const settings: Settings = {
   translateApiKey: '',
   translateModel: '',
   translateLang: 'en',
-  translateHotkey: 'Alt+Shift+T', pinsHotkey: '',
+  translateHotkey: 'Alt+Shift+T', pinsHotkey: '', restorePins: true,
 };
 
 const byId = (id: number) => RECORDS.find((r) => r.id === id);

@@ -174,6 +174,7 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
             old.translate_hotkey != new.translate_hotkey,
         ),
         ("pinsHotkey", old.pins_hotkey != new.pins_hotkey),
+        ("restorePins", old.restore_pins != new.restore_pins),
     ]
     .into_iter()
     .filter_map(|(name, changed)| changed.then_some(name))
@@ -564,6 +565,7 @@ mod tests {
             rec_fps: 60,
             translate_hotkey: "Alt+Shift+U".into(),
             pins_hotkey: "Alt+Shift+H".into(),
+            restore_pins: false,
             ..Settings::default()
         };
         assert_eq!(
@@ -591,7 +593,8 @@ mod tests {
                 "recQuality",
                 "recFps",
                 "translateHotkey",
-                "pinsHotkey"
+                "pinsHotkey",
+                "restorePins"
             ]
         );
     }

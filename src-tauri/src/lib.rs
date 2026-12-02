@@ -11,6 +11,7 @@ mod housekeeping;
 mod longshot;
 mod ocr;
 mod panel;
+mod pins;
 mod rec;
 mod shot;
 pub mod state;
@@ -76,10 +77,6 @@ pub fn run() {
             log::info!("xPaste 启动，平台 {}", xpaste_platform::OS);
             if timing {
                 log::info!("唤起计时已由 XPASTE_TIMING 开启");
-            }
-            // 贴图只在本次运行内有效（M23 规则 9）
-            if let Err(e) = shot::clear_pins(&data_dir.join("pins")) {
-                log::warn!("清空贴图目录失败：{e}");
             }
             // 分割粘贴用的临时文件，同样只在本次运行内有效（M08）
             if let Err(e) = shot::clear_pins(&data_dir.join("split")) {
@@ -171,6 +168,15 @@ pub fn run() {
                     .onboarding
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 panel::show(app.handle(), None, panel::Trigger::Relaunch);
+            }
+            // 贴图：打开“重启后恢复贴图”时放回上次退出时的位置，否则清空（M23 规则 9）
+            if app.state::<AppState>().settings().restore_pins {
+                pins::restore(app.handle());
+            } else {
+                let dir = app.state::<AppState>().data_dir.join("pins");
+                if let Err(e) = shot::clear_pins(&dir) {
+                    log::warn!("清空贴图目录失败：{e}");
+                }
             }
             Ok(())
         })
@@ -337,6 +343,8 @@ pub fn run() {
             // 录制、开始或停止进行中时拦下这次退出（托盘“退出”也走这里）：rec 先停止、把文件写完再退出，
             // 不然 mp4 打不开（M24 规则 8）。守卫里的 hold_exit 每次都会执行
             tauri::RunEvent::ExitRequested { api, .. } if rec::hold_exit(app) => api.prevent_exit(),
+            // 退出（托盘“退出”、⌘Q 都走这里）：窗口销毁之前存下贴图。录制拦下的那次不存，真正退出时再来一次（M23 规则 9）
+            tauri::RunEvent::ExitRequested { .. } => pins::save(app),
             _ => {}
         });
 }

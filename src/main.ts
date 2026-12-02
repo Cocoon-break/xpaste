@@ -2017,6 +2017,7 @@ const permRow = $('#permRow'), permState = $('#permState'), permBtn = $<HTMLButt
 const themeSeg = $('#themeSeg'), themePill = themeSeg.querySelector<HTMLElement>('.pill')!;
 const themeOpts = [...themeSeg.querySelectorAll<HTMLElement>('[data-theme-opt]')];
 const shotSaveCopyIn = $<HTMLInputElement>('#shotSaveCopy'), longAutoIn = $<HTMLInputElement>('#longAutoScroll'), shotPermRow = $('#shotPermRow');
+const restorePinsIn = $<HTMLInputElement>('#restorePins');
 const recSystemAudioIn = $<HTMLInputElement>('#recSystemAudio'), recMicIn = $<HTMLInputElement>('#recMicrophone'), recCopyIn = $<HTMLInputElement>('#recCopy');
 const recQualityIn = $<HTMLSelectElement>('#recQuality'), recFpsIn = $<HTMLSelectElement>('#recFps');
 const HOTKEY_IDLE = '点击输入框，然后按下新的组合键', OPT_IDLE = '点击输入框后按下新的组合键；按 ⌫ 清空表示不启用';
@@ -2509,6 +2510,7 @@ function openSettings() {
   recKey.reset(st.recHotkey);
   trKey.reset(st.translateHotkey);
   pinsKey.reset(st.pinsHotkey);
+  restorePinsIn.checked = st.restorePins;
   // 启动时被其他应用占用、没注册上的快捷键：只发过系统通知（可能被关掉），这里在录制框下标红、标签上出红点
   void hotkeyStatus().then((h) => {
     const taken = (name: string) => `${name}快捷键被其他应用占用，没有生效，请换一个`;
@@ -2650,7 +2652,7 @@ async function submitSettings() {
   // 翻译字段不经 SettingsForm；末尾的 / 由后端去掉。engine 没动过就原样写回（可能是空串）
   Object.assign(s, {
     translateEngine: trSave(), translateBaseUrl: trBaseIn.value.trim(), translateApiKey: trKeyIn.value, translateModel: trModelIn.value.trim(), translateLang: trLangIn.value,
-    translateHotkey: trKey.pending, pinsHotkey: pinsKey.pending,
+    translateHotkey: trKey.pending, pinsHotkey: pinsKey.pending, restorePins: restorePinsIn.checked,
   });
   saving = true;
   try {

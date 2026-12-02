@@ -165,6 +165,8 @@ pub struct Settings {
     pub translate_hotkey: String,
     /// 隐藏 / 显示全部贴图的全局快捷键；空字符串表示不启用，默认不设（M23 规则 9、M15）
     pub pins_hotkey: String,
+    /// 退出时保存屏幕上的贴图、下次启动恢复，默认开（M23 规则 9、M15）
+    pub restore_pins: bool,
 }
 
 impl Default for Settings {
@@ -213,6 +215,7 @@ impl Default for Settings {
             translate_lang: "zh-Hans".into(),
             translate_hotkey: "Alt+Shift+T".into(),
             pins_hotkey: String::new(),
+            restore_pins: true,
         }
     }
 }
@@ -1280,6 +1283,16 @@ mod tests {
         .unwrap();
         assert_eq!(s.translate_hotkey, "Alt+Shift+U");
         assert!(dropped.is_empty(), "{dropped:?}");
+    }
+
+    /// M23 规则 9：“重启后恢复贴图”默认开；旧设置文件没有这个字段时读出为开。
+    #[test]
+    fn restore_pins_defaults_on_for_old_files() {
+        assert!(Settings::default().restore_pins);
+        let (s, _) = Settings::from_json_lenient(r#"{"maxRecords":1000}"#).unwrap();
+        assert!(s.restore_pins);
+        let (s, _) = Settings::from_json_lenient(r#"{"restorePins":false}"#).unwrap();
+        assert!(!s.restore_pins);
     }
 
     /// M23 规则 9：贴图快捷键默认不设；旧设置文件没有这个字段时读出为空，其余设置保留；撞上别的快捷键时校验不过。

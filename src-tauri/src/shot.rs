@@ -30,7 +30,7 @@ pub(crate) const POINTS: bool = cfg!(target_os = "macos");
 const SHOT_OCR_SIDE: u32 = 8000;
 
 /// 逻辑像素换成原生单位的倍数：`points`（macOS）为 1，否则（Windows 物理像素）为该屏缩放。
-fn native_per_logical(scale: f64, points: bool) -> f64 {
+pub(crate) fn native_per_logical(scale: f64, points: bool) -> f64 {
     if points { 1.0 } else { scale }
 }
 
@@ -1145,6 +1145,11 @@ fn pin_state() -> MutexGuard<'static, std::collections::BTreeMap<u64, PinMeta>> 
 static PINS_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// 每次隐藏 / 显示加一：130 ms 后的隐藏只认发起它的那一代，隐藏→显示→隐藏时前一次的定时不会截断后一次的淡出。
 static PINS_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// 重启恢复沿用保存的序号：后续新贴图从 `min` 起，不与恢复的撞名。
+pub(crate) fn reserve_pin_seq(min: u64) {
+    PIN_SEQ.fetch_max(min, Ordering::Relaxed);
+}
 
 /// 屏幕上的贴图张数。
 pub fn pin_count() -> usize {

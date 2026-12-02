@@ -55,6 +55,8 @@ export interface Settings {
   translateHotkey: string;
   /** 隐藏 / 显示全部贴图的全局快捷键；'' 表示不启用，默认不设（M23 规则 9） */
   pinsHotkey: string;
+  /** 退出时保存屏幕上的贴图、下次启动恢复，默认 true（M23 规则 9） */
+  restorePins: boolean;
 }
 
 export interface PlatformInfo {
