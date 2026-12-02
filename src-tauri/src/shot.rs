@@ -1143,6 +1143,8 @@ fn pin_state() -> MutexGuard<'static, std::collections::BTreeMap<u64, PinMeta>> 
 
 /// 贴图此刻是否被“隐藏全部”藏起来（M23 规则 9）。
 static PINS_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// 每次隐藏 / 显示加一：130 ms 后的隐藏只认发起它的那一代，隐藏→显示→隐藏时前一次的定时不会截断后一次的淡出。
+static PINS_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// 屏幕上的贴图张数。
 pub fn pin_count() -> usize {
@@ -1169,6 +1171,7 @@ fn refresh_pins_tray() {
 /// 显示时先把窗口放回原位（位置、大小、透明度、层次都没动过），再让页面淡入 200 ms（页面用自己的 `--a`，透明度不丢）。
 pub fn set_pins_hidden(app: &AppHandle, hidden: bool) {
     PINS_HIDDEN.store(hidden, Ordering::SeqCst);
+    let generation = PINS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let wins = pin_windows(app);
     let count = wins.len();
     if hidden {
@@ -1179,9 +1182,9 @@ pub fn set_pins_hidden(app: &AppHandle, hidden: bool) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(130));
             on_main(&app.clone(), move |app| {
-                // 130 ms 内又显示了：不藏
-                if PINS_HIDDEN.load(Ordering::SeqCst) {
-                    pin_windows(app).iter().for_each(|w| drop(w.hide()));
+                // 130 ms 内又显示或又隐藏过：这一次作废
+                if PINS_GEN.load(Ordering::SeqCst) == generation {
+                    pin_windows(app).iter().for_each(hide_pin);
                 }
             });
         });
@@ -1675,10 +1678,25 @@ fn reveal_pin(w: &WebviewWindow) {
     }
 }
 
-/// ponytail: Windows 的 show() 会激活窗口、抢走原应用的键盘焦点；要不激活得直接 ShowWindow(SW_SHOWNOACTIVATE)，真机验收时再看
+/// Windows：tao 的 show() 是会激活窗口的 SW_SHOW，会抢走原应用的键盘；
+/// 显示与隐藏都绕开 tao，成对用 `show_no_activate` / `hide_window`（否则 tao 的可见标记对不上，第二次隐藏不生效）。
 #[cfg(not(target_os = "macos"))]
 fn reveal_pin(w: &WebviewWindow) {
-    let _ = w.show();
+    if let Ok(h) = w.hwnd() {
+        xpaste_platform::show_no_activate(h.0 as isize);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn hide_pin(w: &WebviewWindow) {
+    let _ = w.hide();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hide_pin(w: &WebviewWindow) {
+    if let Ok(h) = w.hwnd() {
+        xpaste_platform::hide_window(h.0 as isize);
+    }
 }
 
 /// Windows 的贴图建窗口时已不激活地上屏，这里不再 show（会激活它）。
