@@ -21,6 +21,11 @@ test('区块：一个码不编号，链接有打开，超长内容原样转义',
 test('Wi‑Fi 只给复制密码；框带编号只在多码时', () => {
   const h = qrBlockHTML([{ text: 'WIFI:S:A;T:WPA;P:pw;;', x: 0, y: 0, w: 1, h: 1 }]);
   assert.ok(h.includes('复制密码') && h.includes('WPA · 密码 pw') && !h.includes('data-qr="open"'));
+  // 开放网络：没有密码就只给“复制”（复制整段），类型 nopass 显示成“无密码”
+  const open = qrBlockHTML([{ text: 'WIFI:S:Cafe;T:nopass;P:;;', x: 0, y: 0, w: 1, h: 1 }]);
+  assert.ok(!open.includes('复制密码') && open.includes('>复制</button>') && open.includes('无密码') && !open.includes('nopass'));
+  const none = qrBlockHTML([{ text: 'WIFI:S:Cafe;;', x: 0, y: 0, w: 1, h: 1 }]);
+  assert.ok(!none.includes('复制密码') && none.includes('无密码'));
   const one = [{ text: 'a', x: 0.1, y: 0.2, w: 0.3, h: 0.4 }];
   assert.ok(qrBoxesHTML(one).includes('left:10%') && !qrBoxesHTML(one).includes('<b>'));
   assert.ok(qrBoxesHTML([...one, ...one]).includes('<b>2</b>'));

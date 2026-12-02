@@ -36,6 +36,8 @@ test('拖动吸附与夹住', () => {
 test('长图门槛与后端一致：高至少是宽的 2.5 倍', () => {
   assert.equal(isLong(400, 1000), true);
   assert.equal(isLong(400, 999), false);
+  assert.equal(isLong(0, 0), false, '宽为 0（尺寸未知）不算长图');
+  assert.equal(isLong(0, 500), false);
 });
 test('每张的范围、重叠与是否切开文字', () => {
   const p = pieces(1000, [320, 500], 40, [[300, 340]]);

@@ -42,9 +42,10 @@ export function qrBlockHTML(codes: QrCode[], icon: Icon = () => ''): string {
     const wifi = qrWifi(c.text);
     const no = codes.length > 1 ? i + 1 : ICON;
     const val = wifi
-      ? `Wi‑Fi：${esc(wifi.ssid)}<small>${esc(wifi.type || '无密码')}${wifi.password ? ` · 密码 ${esc(wifi.password)}` : ''}</small>`
+      ? `Wi‑Fi：${esc(wifi.ssid)}<small>${esc(!wifi.type || wifi.type.toLowerCase() === 'nopass' ? '无密码' : wifi.type)}${wifi.password ? ` · 密码 ${esc(wifi.password)}` : ''}</small>`
       : esc(c.text);
-    const acts = wifi ? btn('copy', i, '复制密码', icon) : (qrOpenable(c.text) ? btn('open', i, '打开', icon) : '') + btn('copy', i, '复制', icon);
+    // 有密码的 Wi‑Fi 只给“复制密码”；开放网络（没有密码）复制整段（与 main.ts 的点击处理一致）
+    const acts = wifi?.password ? btn('copy', i, '复制密码', icon) : (qrOpenable(c.text) ? btn('open', i, '打开', icon) : '') + btn('copy', i, '复制', icon);
     return `<div class="qr-item" data-q="${i}"><span class="no">${no}</span><div class="val">${val}</div><div class="acts">${acts}</div></div>`;
   }).join('');
   return `<details class="qr-block" open><summary>二维码 <span class="muted">${codes.length} 个</span></summary>${items}</details>`;

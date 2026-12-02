@@ -838,7 +838,8 @@ function splitRun(paste: boolean) {
   } else {
     splitSave(sp.id, cuts, sp.overlap).then(
       (names) => (fin(), toast(`已存到截图文件夹：${names[0]} 等 ${names.length} 张`)),
-      (err: AppError) => (fin(), toast(err.message, { icon: 'copy' })),
+      // 后端的 FileMissing 文案带“无法粘贴”，存盘时按种类换成规格文案
+      (err: AppError) => (fin(), toast(err.kind === 'fileMissing' ? MISSING : err.message, { icon: 'copy' })),
     );
   }
 }
@@ -3483,7 +3484,7 @@ pbody.addEventListener('click', (e) => {
       return;
     }
     const w = qrWifi(c.text);
-    copyTextPlain(w ? w.password : c.text).then(() => toast('已复制二维码里的内容'), (err: AppError) => toast(err.message, { icon: 'copy' }));
+    copyTextPlain(w?.password || c.text).then(() => toast('已复制二维码里的内容'), (err: AppError) => toast(err.message, { icon: 'copy' }));
     return;
   }
   const oc = t.closest<HTMLElement>('[data-ocr]');

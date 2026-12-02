@@ -106,7 +106,7 @@ const SUMMARY_SQL: &str = "SELECT r.id, r.kind, r.title, a.name, a.icon_path, r.
     - length(replace(rtrim(r.text, char(9, 10, 13, 32)), char(10), '')) + 1 END,
   CASE WHEN r.kind = 'link' THEN substr(r.text, 1, 2048) END,
   CASE WHEN r.kind = 'file' AND json_valid(r.paths) THEN json_array_length(r.paths) END,
-  coalesce(json_array_length(r.qr), 0)
+  CASE WHEN json_valid(r.qr) THEN json_array_length(r.qr) ELSE 0 END
   FROM records r LEFT JOIN apps a ON a.id = r.app_id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1575,6 +1575,18 @@ pub(crate) mod tests {
         assert_eq!(hits[0].snippet.as_deref(), Some("https://a.example/1"));
         assert!(!s.set_qr(img, &[]).unwrap());
         assert!(!s.set_qr(img + 100, &[qr_at("x", 0.0, 0.0)]).unwrap());
+    }
+
+    #[test]
+    fn malformed_qr_json_does_not_break_summaries() {
+        let mut s = mem();
+        let img = added(&mut s, &rec_image(1), 1);
+        s.conn
+            .execute("UPDATE records SET qr = 'not json' WHERE id = ?1", [img])
+            .unwrap();
+        let l = s.list_summaries().unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].qr_count, 0);
     }
 
     #[test]

@@ -12,7 +12,7 @@ const TOLERANCE: u8 = 6;
 
 /// 高至少是宽的 2.5 倍才算长图。
 pub fn is_long(w: u32, h: u32) -> bool {
-    h as u64 * 2 >= w as u64 * 5
+    w > 0 && h as u64 * 2 >= w as u64 * 5
 }
 
 fn row_blank(img: &RgbaImage, y: u32) -> bool {
@@ -151,6 +151,8 @@ mod tests {
     fn long_threshold() {
         assert!(is_long(400, 1000));
         assert!(!is_long(400, 999));
+        assert!(!is_long(0, 0), "宽为 0（尺寸未知）不算长图");
+        assert!(!is_long(0, 500));
     }
 
     #[test]
