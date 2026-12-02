@@ -100,6 +100,7 @@ mod tests {
                 lines: None,
                 url: None,
                 file_count: None,
+                qr_count: 0,
             },
             text: None,
             truncated: false,
@@ -117,6 +118,7 @@ mod tests {
             translation: None,
             translation_lang: None,
             translation_engine: None,
+            qr: vec![],
         };
         let src = |s| detail_dto(d(s)).video.unwrap().src;
         assert_eq!(

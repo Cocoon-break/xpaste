@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde_json::Value;
 
 use crate::{
-    AppSummary, CoreError, FileEntry, Flavor, ImageInfo, Kind, NewRecord, RecordDetail,
+    AppSummary, CoreError, FileEntry, Flavor, ImageInfo, Kind, NewRecord, QrCode, RecordDetail,
     RecordSummary, SearchHit, Settings, Snapshot, VideoInfo, capture, detect, ocr_state, pinyin,
     snippet_name, text_flavor,
 };
@@ -76,6 +76,8 @@ INSERT INTO fts_py(fts_py) VALUES ('rebuild');
     "ALTER TABLE records ADD COLUMN translation TEXT;\nALTER TABLE records ADD COLUMN translation_lang TEXT;",
     // 阶段 15.1 译文标注翻译方式（`system` / `openai:{模型}`），M26 规则 12、16
     "ALTER TABLE records ADD COLUMN translation_engine TEXT;",
+    // M22：图片里识别出的二维码，JSON 数组；NULL = 没识别过或没有码
+    "ALTER TABLE records ADD COLUMN qr TEXT;",
 ];
 
 const SUBDIRS: [&str; 4] = ["blobs", "images", "thumbs", "icons"];
@@ -103,7 +105,8 @@ const SUMMARY_SQL: &str = "SELECT r.id, r.kind, r.title, a.name, a.icon_path, r.
   CASE WHEN r.kind IN ('text', 'code') THEN length(rtrim(r.text, char(9, 10, 13, 32)))
     - length(replace(rtrim(r.text, char(9, 10, 13, 32)), char(10), '')) + 1 END,
   CASE WHEN r.kind = 'link' THEN substr(r.text, 1, 2048) END,
-  CASE WHEN r.kind = 'file' AND json_valid(r.paths) THEN json_array_length(r.paths) END
+  CASE WHEN r.kind = 'file' AND json_valid(r.paths) THEN json_array_length(r.paths) END,
+  coalesce(json_array_length(r.qr), 0)
   FROM records r LEFT JOIN apps a ON a.id = r.app_id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,7 +352,7 @@ impl Store {
         let Some(summary) = self.summary(id)? else {
             return Ok(None);
         };
-        let (text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine): (
+        let (text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine, qr): (
             Option<String>,
             _,
             Option<String>,
@@ -358,8 +361,9 @@ impl Store {
             _,
             _,
             _,
+            Option<String>,
         ) = self.conn.query_row(
-            "SELECT text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine FROM records WHERE id = ?1",
+            "SELECT text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine, qr FROM records WHERE id = ?1",
             [id],
             |row| {
                 Ok((
@@ -371,6 +375,7 @@ impl Store {
                     row.get(5)?,
                     row.get(6)?,
                     row.get(7)?,
+                    row.get(8)?,
                 ))
             },
         )?;
@@ -448,6 +453,10 @@ impl Store {
             translation,
             translation_lang,
             translation_engine,
+            // 解析失败按没有码处理
+            qr: qr
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default(),
         }))
     }
 
@@ -548,7 +557,8 @@ impl Store {
             "NULL"
         };
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT id, title, CASE WHEN instr(search_text, :q) > 0 THEN coalesce(ocr_text, '') END, {py_ocr}
+            "SELECT id, title, CASE WHEN instr(search_text, :q) > 0 THEN coalesce(ocr_text, '') END, {py_ocr},
+                    CASE WHEN instr(search_text, :q) > 0 THEN qr END
              FROM records WHERE deleted_at IS NULL AND {clause} ORDER BY copied_at DESC, id DESC"
         ))?;
         let mut args: Vec<(&str, &dyn ToSql)> = vec![(":q", &q)];
@@ -559,15 +569,24 @@ impl Store {
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?;
         let mut hits = vec![];
         for row in rows {
-            let (id, title, lit_ocr, ocr) = row?;
-            let (mut snip, mut mark) = (None, None);
+            let (id, title, lit_ocr, ocr, qr) = row?;
+            let (mut snip, mut mark, mut from_qr) = (None, None, false);
             if let Some(t) = lit_ocr {
                 if !title.to_lowercase().contains(&q) {
                     snip = snippet(&t, &q);
+                    // 识别文字不含关键词时，看二维码内容（M22）
+                    if snip.is_none() {
+                        let codes: Vec<QrCode> = qr
+                            .and_then(|j| serde_json::from_str(&j).ok())
+                            .unwrap_or_default();
+                        snip = codes.iter().find_map(|c| snippet(&c.text, &q));
+                        from_qr = snip.is_some();
+                    }
                 }
             } else if initials {
                 match pinyin::find_initials(&title, &q) {
@@ -586,6 +605,7 @@ impl Store {
                 id,
                 snippet: snip,
                 mark,
+                qr: from_qr,
             });
         }
         Ok(hits)
@@ -606,6 +626,43 @@ impl Store {
                translation_engine = CASE WHEN ?1 = 1 THEN NULL ELSE translation_engine END
              WHERE id = ?4 AND deleted_at IS NULL",
             params![state, text, text.map(str::to_lowercase), id, py],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 写识别出的二维码（M22）：按行（y 相差小于两码高度较小者的一半算同一行）、行内按 x 排好存 JSON，
+    /// 内容小写后追加进 `search_text`（只在此前没写过时追加）。码为空不改任何列、返回 `false`；也只写未删除的记录。
+    pub fn set_qr(&self, id: i64, codes: &[QrCode]) -> Result<bool, CoreError> {
+        if codes.is_empty() {
+            return Ok(false);
+        }
+        let mut sorted = codes.to_vec();
+        // ponytail: 按 y 排序后与行首比较，行内按 x；密集错位排版里"同一行"是近似，够用
+        sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let mut rows: Vec<Vec<QrCode>> = vec![];
+        for c in sorted {
+            match rows.last_mut() {
+                Some(row) if (c.y - row[0].y).abs() < c.h.min(row[0].h) / 2.0 => row.push(c),
+                _ => rows.push(vec![c]),
+            }
+        }
+        let sorted: Vec<QrCode> = rows
+            .into_iter()
+            .flat_map(|mut r| {
+                r.sort_by(|a, b| a.x.total_cmp(&b.x));
+                r
+            })
+            .collect();
+        let text = sorted
+            .iter()
+            .map(|c| c.text.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let n = self.conn.execute(
+            "UPDATE records SET qr = ?1,
+               search_text = CASE WHEN qr IS NULL THEN search_text || char(10) || ?2 ELSE search_text END
+             WHERE id = ?3 AND deleted_at IS NULL",
+            params![serde_json::to_string(&sorted)?, text, id],
         )?;
         Ok(n > 0)
     }
@@ -1099,6 +1156,7 @@ impl Store {
             lines: row.get(13)?,
             url: row.get(14)?,
             file_count: row.get(15)?,
+            qr_count: row.get(16)?,
         })
     }
 
@@ -1392,7 +1450,7 @@ pub(crate) mod tests {
     fn open_creates_schema_and_dirs() {
         let dir = tmp();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
         for sub in ["blobs", "images", "thumbs", "icons"] {
             assert!(dir.join(sub).is_dir());
         }
@@ -1434,7 +1492,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
         let row: (String, String) = s
             .conn
             .query_row("SELECT kind, title FROM records", [], |r| {
@@ -1459,13 +1517,98 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
         let l = s.list_summaries().unwrap();
         assert_eq!(
             (l[0].kind, l[0].ocr_state),
             (Kind::Image, ocr_state::PENDING)
         );
         assert_eq!(s.detail(l[0].id).unwrap().unwrap().ocr_text, None);
+    }
+
+    fn qr_at(text: &str, x: f32, y: f32) -> QrCode {
+        QrCode {
+            text: text.into(),
+            x,
+            y,
+            w: 0.2,
+            h: 0.2,
+        }
+    }
+
+    #[test]
+    fn migration_10_adds_qr_column_and_opens_old_db() {
+        let dir = tmp();
+        make_dirs(&dir).unwrap();
+        let old = Connection::open(dir.join("xpaste.db")).unwrap();
+        for m in &MIGRATIONS[..9] {
+            old.execute_batch(m).unwrap();
+        }
+        old.pragma_update(None, "user_version", 9).unwrap();
+        old.execute(
+            "INSERT INTO records (hash, kind, title, copied_at, size, search_text) VALUES (x'03', 'image', '截图', 1, 9, '截图')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 10);
+        let l = s.list_summaries().unwrap();
+        assert_eq!(l[0].qr_count, 0);
+        assert!(s.detail(l[0].id).unwrap().unwrap().qr.is_empty());
+    }
+
+    #[test]
+    fn set_qr_sorts_codes_and_appends_search_text() {
+        let mut s = mem();
+        let img = added(&mut s, &rec_image(1), 1);
+        let a = qr_at("https://b.example/2", 0.6, 0.5);
+        let b = qr_at("https://a.example/1", 0.1, 0.5);
+        let c = qr_at("WIFI:S:Office;T:WPA;P:pw;;", 0.4, 0.05);
+        assert!(s.set_qr(img, &[a.clone(), b.clone(), c.clone()]).unwrap());
+        let d = s.detail(img).unwrap().unwrap();
+        assert_eq!(d.qr, vec![c, b, a]);
+        assert_eq!(d.summary.qr_count, 3);
+        let hits = s.search_hits("a.example").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].qr);
+        assert_eq!(hits[0].snippet.as_deref(), Some("https://a.example/1"));
+        assert!(!s.set_qr(img, &[]).unwrap());
+        assert!(!s.set_qr(img + 100, &[qr_at("x", 0.0, 0.0)]).unwrap());
+    }
+
+    #[test]
+    fn set_qr_twice_does_not_duplicate_search_text() {
+        let mut s = mem();
+        let img = added(&mut s, &rec_image(1), 1);
+        let a = qr_at("Https://Once.example", 0.1, 0.1);
+        assert!(s.set_qr(img, std::slice::from_ref(&a)).unwrap());
+        assert!(s.set_qr(img, std::slice::from_ref(&a)).unwrap());
+        let st: String = s
+            .conn
+            .query_row(
+                "SELECT search_text FROM records WHERE id = ?1",
+                [img],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(st.matches("https://once.example").count(), 1);
+    }
+
+    #[test]
+    fn search_prefers_ocr_snippet_over_qr() {
+        let mut s = mem();
+        let img = added(&mut s, &rec_image(1), 1);
+        s.set_ocr(img, ocr_state::TEXT, Some("扫码访问 shop.example 领券"))
+            .unwrap();
+        s.set_qr(img, &[qr_at("https://shop.example/c", 0.1, 0.1)])
+            .unwrap();
+        let hits = s.search_hits("shop.example").unwrap();
+        assert!(!hits[0].qr);
+        assert_eq!(
+            hits[0].snippet.as_deref(),
+            Some("扫码访问 shop.example 领券")
+        );
     }
 
     #[test]
@@ -1523,7 +1666,7 @@ pub(crate) mod tests {
         let dir = tmp();
         drop(Store::open(&dir).unwrap());
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
     }
 
     #[test]
@@ -1632,7 +1775,7 @@ pub(crate) mod tests {
     fn backfill_is_part_of_migration() {
         let dir = v5_db_with_old_record();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
         let nulls: i64 = s
             .conn
             .query_row(
@@ -2608,7 +2751,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
         let id = s.list_summaries().unwrap()[0].id;
         let nulls: i64 = s
             .conn
@@ -2639,7 +2782,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
         let id = s.list_summaries().unwrap()[0].id;
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!((d.translation, d.translation_lang), (None, None));
@@ -2662,7 +2805,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 9);
+        assert_eq!(s.schema_version().unwrap(), 10);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.detail(id).unwrap().unwrap().translation_engine, None);
     }

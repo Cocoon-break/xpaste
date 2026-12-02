@@ -543,6 +543,31 @@ pub struct SearchHit {
     pub id: i64,
     pub snippet: Option<String>,
     pub mark: Option<String>,
+    /// 片段来自二维码内容（M22）
+    pub qr: bool,
+}
+
+/// 图片里识别出的二维码（M22）。坐标是相对图片宽高的 0–1 比例，原点在左上角。
+/// `Debug` 只打印坐标：`text` 是内容。
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QrCode {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl fmt::Debug for QrCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrCode")
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .field("w", &self.w)
+            .field("h", &self.h)
+            .finish()
+    }
 }
 
 /// 列表项。`thumb`、`app.icon` 为绝对文件路径，应用层再转 asset URL。
@@ -571,6 +596,8 @@ pub struct RecordSummary {
     pub url: Option<String>,
     /// 文件记录的文件个数；不叫 files：`RecordDetail` 展平摘要后还有文件列表 `files`
     pub file_count: Option<u32>,
+    /// 图片里识别出的二维码个数，没有为 0（M22）
+    pub qr_count: u32,
 }
 
 impl fmt::Debug for RecordSummary {
@@ -612,6 +639,8 @@ pub struct RecordDetail {
     pub translation_lang: Option<String>,
     /// 翻译方式标签：`system` 或 `openai:{模型 ID}`（M26 规则 16）
     pub translation_engine: Option<String>,
+    /// 识别出的二维码，从上到下、同一行从左到右（M22）
+    pub qr: Vec<QrCode>,
 }
 
 impl fmt::Debug for RecordDetail {
@@ -1362,6 +1391,7 @@ mod tests {
             lines: None,
             url: None,
             file_count: None,
+            qr_count: 0,
         };
         let d = RecordDetail {
             summary,
@@ -1375,6 +1405,7 @@ mod tests {
             translation: None,
             translation_lang: None,
             translation_engine: None,
+            qr: vec![],
         };
         let out = format!("{d:?} {:?}", d.summary);
         assert!(!out.contains("secret"), "{out}");
