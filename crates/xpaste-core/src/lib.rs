@@ -2,6 +2,7 @@
 
 pub mod autoscroll;
 pub mod capture;
+pub mod collage;
 pub mod detect;
 pub mod error;
 pub mod model;
