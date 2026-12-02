@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use image::ImageReader;
 use tauri::{AppHandle, Manager};
-use xpaste_core::detect;
 use xpaste_core::ocr_state::{EMPTY, FAILED, PENDING, SKIPPED, TEXT, UNSUPPORTED};
+use xpaste_core::{QrCode, detect};
 use xpaste_platform::OcrError;
 
 use crate::events::{RECORD_UPDATED, emit_summary};
@@ -27,6 +27,8 @@ const MAX_SIDE: u32 = 8000;
 const MAX_IMAGES: usize = 10;
 /// 交给引擎前缩到的长边
 const OCR_SIDE: u32 = 2000;
+/// 一条记录最多保留的二维码个数（M22）
+const MAX_CODES: usize = 20;
 const MIN_CONFIDENCE: f32 = 0.3;
 /// 软超时：只记日志。macOS 每个进程首次调用要加载模型（约 8 s），慢但成功的结果照常记录
 const SLOW: Duration = Duration::from_secs(10);
@@ -231,17 +233,33 @@ fn process(app: &AppHandle, supported: bool, id: i64) -> bool {
     };
     let ms = t0.elapsed().as_millis();
     log::info!("ocr id={id} state={k} ms={ms}");
-    if k == prior {
-        return ran;
+    // 二维码（M22）：识别开着就找，不依赖文字识别本机是否支持
+    let codes = if enabled {
+        find_codes(&state, id)
+    } else {
+        Vec::new()
+    };
+    let mut changed = false;
+    if !codes.is_empty() {
+        log::info!("ocr id={id} qr={}", codes.len());
+        let written = state.store().set_qr(id, &codes);
+        match written {
+            Ok(w) => changed |= w,
+            Err(e) => log::warn!("ocr id={id} 二维码写入失败：{e}"),
+        }
     }
-    // 记录在识别期间被删除时 set_ocr 返回 false，结果丢弃。先绑定再 match：store 锁在本语句末释放，emit 不在锁内
-    let written = state.store().set_ocr(id, k, text.as_deref());
-    match written {
-        Ok(true) => emit_summary(app, RECORD_UPDATED, id),
-        Ok(false) => {}
-        Err(e) => log::warn!("ocr id={id} 写入失败：{e}"),
+    if k != prior {
+        // 记录在识别期间被删除时 set_ocr 返回 false，结果丢弃。先绑定再 match：store 锁在本语句末释放，emit 不在锁内
+        let written = state.store().set_ocr(id, k, text.as_deref());
+        match written {
+            Ok(w) => changed |= w,
+            Err(e) => log::warn!("ocr id={id} 写入失败：{e}"),
+        }
     }
-    true
+    if changed {
+        emit_summary(app, RECORD_UPDATED, id);
+    }
+    k != prior || ran || !codes.is_empty()
 }
 
 /// 按内容识别格式读尺寸（只读文件头），不信扩展名。
@@ -304,6 +322,37 @@ fn recognize(state: &AppState, id: i64) -> (u8, Option<String>, bool) {
     (worst, None, ran)
 }
 
+/// 找记录里所有图片的二维码并合并；过大的图跳过，单张失败只记类别。
+fn find_codes(state: &AppState, id: i64) -> Vec<QrCode> {
+    let per_image = sources(state, id)
+        .iter()
+        .filter(|p| !too_big(p))
+        .filter_map(|p| {
+            let bytes = std::fs::read(p).ok()?;
+            xpaste_platform::detect_qr(&bytes, OCR_SIDE)
+                .map_err(|_| log::info!("ocr id={id} 二维码识别失败"))
+                .ok()
+        })
+        .collect();
+    merge_codes(per_image)
+}
+
+/// 多张图的二维码合并：内容相同的只留第一个，最多 `MAX_CODES` 个。
+fn merge_codes(per_image: Vec<Vec<QrCode>>) -> Vec<QrCode> {
+    let mut out: Vec<QrCode> = Vec::new();
+    for c in per_image.into_iter().flatten() {
+        if out.len() < MAX_CODES && !out.iter().any(|o| o.text == c.text) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn too_big(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES)
+        || dimensions(path).is_some_and(|(w, h)| w.max(h) > MAX_SIDE)
+}
+
 /// 多张都没有文字时的状态合并：识别失败 > 本机不支持 > 已跳过 > 无文字
 fn fold_state(a: u8, b: u8) -> u8 {
     const ORDER: [u8; 4] = [EMPTY, SKIPPED, UNSUPPORTED, FAILED];
@@ -313,9 +362,7 @@ fn fold_state(a: u8, b: u8) -> u8 {
 
 /// 单张：`Ok(Some)` 有文字，`Ok(None)` 无文字，`Err(状态)` 为跳过 / 不支持 / 失败。
 fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
-    let too_big = std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES)
-        || dimensions(path).is_some_and(|(w, h)| w.max(h) > MAX_SIDE);
-    if too_big {
+    if too_big(path) {
         return Err(SKIPPED);
     }
     match xpaste_platform::ocr_png(path, OCR_SIDE) {
@@ -340,6 +387,23 @@ fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_codes_dedups_by_text_and_caps() {
+        let c = |t: &str| QrCode {
+            text: t.into(),
+            x: 0.0,
+            y: 0.0,
+            w: 0.1,
+            h: 0.1,
+        };
+        let many: Vec<_> = (0..30).map(|i| c(&format!("t{i}"))).collect();
+        assert_eq!(
+            merge_codes(vec![vec![c("a"), c("b")], vec![c("a")]]).len(),
+            2
+        );
+        assert_eq!(merge_codes(vec![many]).len(), 20);
+    }
 
     #[test]
     fn fold_state_prefers_failed_then_unsupported_then_skipped() {
