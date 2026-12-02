@@ -299,11 +299,12 @@ pub fn save_settings(
         settings.translate_hotkey.clone(),
         settings.pins_hotkey.clone(),
     );
-    let (appearance, launch, ocr_on, upd_on) = (
+    let (appearance, launch, ocr_on, upd_on, restore_pins) = (
         settings.appearance,
         settings.launch_at_login,
         settings.ocr_enabled,
         settings.update_check,
+        settings.restore_pins,
     );
     let changed = commit_settings(&state, settings, |p, s, r, t, k| {
         crate::hotkey::register(&app, p, s, r, t, k)
@@ -352,6 +353,10 @@ pub fn save_settings(
     // 打开“自动检查更新”后立刻查一次（M28 规则 1）
     if changed.contains(&"updateCheck") && upd_on {
         crate::update::check_now(&app);
+    }
+    // 打开“重启后恢复贴图”后立刻存一次屏幕上已有的贴图，不等下次贴图变化（M23 规则 9、M15）
+    if changed.contains(&"restorePins") && restore_pins {
+        crate::pins::schedule_save(&app);
     }
     // 回填线程自己再看 ocrEnabled 与 ocrBackfill 是否都开着
     if changed.contains(&"ocrEnabled") || changed.contains(&"ocrBackfill") {

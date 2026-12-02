@@ -79,7 +79,7 @@ pub fn run() {
                 log::info!("唤起计时已由 XPASTE_TIMING 开启");
             }
             // 分割粘贴用的临时文件，同样只在本次运行内有效（M08）
-            if let Err(e) = shot::clear_pins(&data_dir.join("split")) {
+            if let Err(e) = shot::clear_dir(&data_dir.join("split")) {
                 log::warn!("清空分割目录失败：{e}");
             }
             if isolated {

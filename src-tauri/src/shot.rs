@@ -1112,9 +1112,14 @@ pub struct ShotOutcome {
     pub engine: Option<String>,
 }
 
-/// 贴图图片目录；启动时清空（贴图只在本次运行内有效）。
+/// 贴图图片目录；启动时（不恢复贴图时）清空，并清掉贴图状态。
 pub fn clear_pins(dir: &Path) -> std::io::Result<()> {
     pin_state().clear();
+    clear_dir(dir)
+}
+
+/// 删掉 `dir` 后重建为空目录（`pins/`、`split/` 这类只在本次运行内有效的目录）。
+pub fn clear_dir(dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
