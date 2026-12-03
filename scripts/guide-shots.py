@@ -4,6 +4,10 @@
 #   python3 scripts/guide-shots.py website/demo /tmp/guide          # 需要 pip install playwright && playwright install chromium
 #   for f in /tmp/guide/*.png; do magick "$f" -quality 80 -define webp:method=6 "docs/screenshots/guide/$(basename "$f" .png).webp"; done
 # 只重截某几张：在命令末尾写上名字，如 ... /tmp/guide menu shot
+# 面板演示随后用 sites 仓库的 `pnpm --filter @sites/xpaste sync-demo` 同步到官网。
+# Pro 的配图（belt、mixer、meme）不在这里截：直接拷官网仓库从 Pro 演示截好的图
+#   cp ../sites/xpaste/public/assets/{belt,mixer,meme}-{dark,light}.webp docs/screenshots/guide/
+# （那边用 scripts/verify/posters.py 重截）；晾衣绳的 line-*.webp 同理。
 import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -101,6 +105,35 @@ def _(pg, t):
     row(pg, '周四下午').click(modifiers=['Meta'])
     row(pg, '好的，我晚点').click(modifiers=['Meta'])
     pg.wait_for_timeout(500)
+
+
+@shot('qr')
+def _(pg, t):
+    panel(pg, t, '&spectrum=0')
+    type_q(pg, 'Cocoon')
+    pg.wait_for_timeout(600)
+
+
+@shot('collage')
+def _(pg, t):
+    panel(pg, t, '&spectrum=0')
+    pg.click('#tabsBase button:has-text("图片")')
+    pg.wait_for_timeout(500)
+    row(pg, '截图 2026-10-20 14.32').click()
+    row(pg, '截图 2026-10-20 13.58').click(modifiers=['Meta'])
+    row(pg, '设计稿-搜索态').click(modifiers=['Meta'])
+    pg.wait_for_timeout(900)
+
+
+@shot('split')
+def _(pg, t):
+    panel(pg, t, '&spectrum=0')
+    pg.click('#tabsBase button:has-text("图片")')
+    pg.wait_for_timeout(500)
+    row(pg, '聊天长截图').click()
+    pg.wait_for_timeout(500)
+    pg.click('#splitBtn')
+    pg.wait_for_timeout(900)
 
 
 @shot('snippets')

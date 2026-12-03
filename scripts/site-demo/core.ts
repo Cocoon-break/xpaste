@@ -62,7 +62,7 @@ const byId = (id: number) => RECORDS.find((r) => r.id === id);
 const removed: Demo[] = [];
 
 const haystack = (r: Demo) =>
-  [r.title, r.text ?? '', r.linkTitle ?? '', r.app?.name ?? '', ...r.files.map((f) => f.path), r.ocrText ?? '', r.fileText ?? '', r.snippetBody ?? ''].join('\n').toLowerCase();
+  [r.title, r.text ?? '', r.linkTitle ?? '', r.app?.name ?? '', ...r.files.map((f) => f.path), r.ocrText ?? '', r.fileText ?? '', r.snippetBody ?? '', ...r.qr.map((c) => c.text)].join('\n').toLowerCase();
 
 const snippet = (text: string, needle: string) => {
   const chars = [...text];
@@ -86,11 +86,15 @@ const search = (text: string) => {
   const hits = [];
   for (const r of [...RECORDS].sort((a, b) => b.copiedAt - a.copiedAt)) {
     if (haystack(r).includes(n)) {
-      hits.push({ id: r.id, snippet: r.ocrText && !r.title.toLowerCase().includes(n) ? snippet(r.ocrText, n) : null, mark: null });
+      // 片段先看识别文字、再看二维码内容（M22 规则 14：命中二维码时列表写“二维码中含……”）
+      const inTitle = r.title.toLowerCase().includes(n);
+      const ocr = !inTitle && r.ocrText ? snippet(r.ocrText, n) : null;
+      const qr = !inTitle && !ocr ? r.qr.map((c) => snippet(c.text, n)).find(Boolean) ?? null : null;
+      hits.push({ id: r.id, snippet: ocr ?? qr, mark: null, qr: !!qr });
       continue;
     }
     const w = words.find((x) => r.title.includes(x));
-    if (w) hits.push({ id: r.id, snippet: null, mark: w });
+    if (w) hits.push({ id: r.id, snippet: null, mark: w, qr: false });
   }
   return hits;
 };
@@ -144,7 +148,7 @@ const handlers: Record<string, (a: any) => unknown> = {
   get_record: ({ id }) => {
     const r = byId(id);
     if (!r) return null;
-    const { fileText: _f, ...d } = r;
+    const { fileText: _f, splitBands: _s, ...d } = r;
     return d;
   },
   search: ({ q: text }) => search(String(text)),
@@ -187,8 +191,12 @@ const handlers: Record<string, (a: any) => unknown> = {
     tell({ type: 'pasted', title: `拼接的 ${(ids as number[]).length} 张图片` });
     return { result: 'pasted' };
   },
-  // 分割长图（M08）：演示里没有长图，入口不会出现；留着以防被调用
-  split_plan: () => fail('internal', '这张图不够长，不用分割'),
+  // 分割长图（M08 规则 6）：空白带用生成图片时算好的
+  split_plan: ({ id }) => {
+    const r = byId(id);
+    if (!r?.image || !r.splitBands) return fail('internal', '这张图不够长，不用分割');
+    return { w: r.image.w, h: r.image.h, bands: r.splitBands };
+  },
   split_paste: ({ cuts }) => {
     tell({ type: 'pasted', title: `分割的 ${(cuts as number[]).length + 1} 张图片` });
     return { result: 'pasted' };
@@ -247,6 +255,9 @@ const handlers: Record<string, (a: any) => unknown> = {
   },
   count_unpinned: () => RECORDS.filter((r) => !r.pinned && r.snippetBody === null).length,
   prune_preview: () => 0,
+  // 设置里 Pro 页底部的库统计（个数、字节）：演示里没有库
+  meme_library_stats: () => [0, 0],
+  te_recent_stats: () => [0, 0],
   save_settings: ({ settings: s }: { settings: Settings }) => {
     Object.assign(settings, s);
     void emit('settings-changed', settings);

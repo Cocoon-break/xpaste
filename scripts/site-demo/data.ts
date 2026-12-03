@@ -1,7 +1,8 @@
 // 官网演示面板的数据：喂给 src/ 的真实前端。时间都相对页面加载时刻，“2分钟前”这类相对时间才自然。
 import type { Kind, RecordDetail, RecordSummary } from '../../src/api/types';
 
-export type Demo = RecordDetail & { fileText?: string };
+/** splitBands：长图的空白带（同 xpaste_core::split::blank_bands 对这张图算出的结果，由生成图片的脚本给出） */
+export type Demo = RecordDetail & { fileText?: string; splitBands?: [number, number][] };
 type Extra = Partial<Demo>;
 
 const now = Date.now();
@@ -49,7 +50,7 @@ const withCounts = (d: Demo): Demo => ({
   url: d.kind === 'link' ? d.text : null,
   fileCount: d.kind === 'file' ? d.files.length : null,
   meme: null,
-  qrCount: 0,
+  qrCount: d.qr.length,
 });
 
 const img = (file: string, w: number, h: number, ocr: string | null, bytes: number): Extra => ({
@@ -66,6 +67,8 @@ const file = (dir: string, name: string, size: number): Extra => ({
 
 const MEETING_OCR = ['【产品评审会】xPaste v0.2 发布评审', '时间：10月22日（周三）14:00–15:00', '会议号：482 913 776', '入会密码：0716', '议题：图片文字搜索、频谱缩放、Windows 安装包'].join('\n');
 const SLIDE_OCR = ['Q3 复盘', '新增用户 3.2 万，环比 +18%', '次日留存 46%', '下季度目标：Windows 正式版'].join('\n');
+const QR_OCR = ['【分享】xPaste 内测版', '剪切板历史，截图里的字也能搜', 'macOS 和 Windows 都能装', '扫码看下载和使用说明', '扫一扫，打开项目主页'].join('\n');
+const CHAT_OCR = ['周末徒步（6）', '周六去西湖边徒步，大家几点方便？', '8:30 地铁龙翔桥站 B 口集合吧', '路线：断桥 → 白堤 → 孤山 → 苏堤，全程大约 10 公里', '曲院风荷旁边那家面馆，我去年吃过，片儿川不错'].join('\n');
 const NOTES_TEXT = '# 需求评审纪要\n\n- 搜索：三个字符以上走全文索引\n- 发布：先走灰度方案，内部 20% 用户\n- 风险：Windows OCR 依赖系统语言包\n';
 
 // 列表最上面的主角记录
@@ -86,6 +89,16 @@ const HERO: Demo[] = [
   mk('file', '动效规范-v2.fig', '访达', 96, file('Design', '动效规范-v2.fig', 4_404_019)),
   mk('text', '下周一 10:00 产品同步会，议题：隐私过滤、Windows 安装包体积', '飞书', 130),
   mk('image', '设计稿-搜索态.png', 'Figma', 160, img('design.webp', 1600, 1000, null, 1_204_331)),
+  // 二维码（M22 规则 13–15）：框是相对图片宽高的比例
+  mk('image', '截图 2026-10-20 11.06.png', '微信', 200, {
+    ...img('qr.webp', 1600, 1000, QR_OCR, 298_410),
+    qr: [{ text: 'https://github.com/Cocoon-break/xpaste', x: 0.42, y: 0.256, w: 0.25, h: 0.4 }],
+  }),
+  // 长截图（M08 规则 6）：高是宽的 3.9 倍，分割视图的切口吸附到这些空白带
+  mk('image', '聊天长截图 周末徒步.png', '微信', 230, {
+    ...img('chat-long.webp', 750, 2952, CHAT_OCR, 642_118),
+    splitBands: [[76, 167], [189, 230], [403, 455], [541, 593], [720, 772], [945, 997], [1083, 1135], [1308, 1360], [1487, 1539], [1625, 1677], [1850, 1902], [2075, 2127], [2213, 2265], [2392, 2444], [2617, 2669], [2755, 2912]],
+  }),
   mk('text', 'Wi-Fi：xpaste-studio-5G', '备忘录', 60 * 24 * 3, { uses: 7 }),
   mk('text', '此致\n设计组 · xPaste 团队\n工作日 10:00–19:00', '邮件', 60 * 24 * 6, { pinned: true, uses: 15 }),
   mk('text', '上海市徐汇区漕溪北路 88 号 12 楼', '备忘录', 60 * 24 * 12, { pinned: true, uses: 23 }),
@@ -125,7 +138,7 @@ const SNIPS: Demo[] = [
 export const RECORDS: Demo[] = [...HERO, ...FILLER, ...SNIPS];
 
 export const summary = (r: Demo): RecordSummary => {
-  const { text: _t, truncated: _tr, linkTitle: _l, files: _f, image: _i, video: _v, ocrText: _o, fileText: _ft, translation: _a, translationLang: _b, translationEngine: _c, ...s } = r;
+  const { text: _t, truncated: _tr, linkTitle: _l, files: _f, image: _i, video: _v, ocrText: _o, fileText: _ft, splitBands: _sb, qr: _q, translation: _a, translationLang: _b, translationEngine: _c, ...s } = r;
   return s;
 };
 

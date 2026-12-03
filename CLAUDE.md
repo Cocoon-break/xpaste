@@ -74,13 +74,13 @@ Cargo workspace 有三个 crate，依赖方向是单向的：
 
 - **GitHub flow**：`main` 受保护，必须开 PR，并且 macOS、Windows 两个 CI 检查都通过才能合并。改动都从 `main` 拉短分支（`feat/…`、`fix/…`、`chore/…`、`docs/…`）。
 - **发版**：在 `main` 上推送 `v<版本号>` 标签，由 `.github/workflows/release.yml` 打三个安装包，并另存一份不带版本号的文件名，供 `releases/latest/download/` 固定链接使用。macOS 包签名并公证（`.app` 和 dmg 都公证），发布后自动更新 Homebrew tap（`Cocoon-break/homebrew-tap`）。
-- **官网**：`website/` 是纯静态页面。改动合并到 `main` 后，由 `.github/workflows/pages.yml` 发布到 https://cocoon-break.github.io/xpaste/ 。首页上能操作的面板、卡片和截图遮罩是真实前端加演示数据（`scripts/site-demo/`），改了这些界面后跑 `make site-demo` 重新生成 `website/demo/` 并一起提交。
+- **官网**：`website/` 是纯静态页面。改动合并到 `main` 后，由 `.github/workflows/pages.yml` 发布到 https://cocoon-break.github.io/xpaste/ 。首页上能操作的面板、卡片和截图遮罩是真实前端加演示数据（`scripts/site-demo/`），改了这些界面后跑 `make site-demo` 重新生成 `website/demo/` 并一起提交。正式官网和 Pro 功能的演示在私有仓库 `../sites`（Astro），面板演示由那边的 `sync-demo` 从 `website/demo/` 拷过去。
 - **文档位置**：
   - 产品规格：`docs/xPaste-功能规格说明.md`，带版本记录。
   - 设计文档：放在 `docs/specs/`。
   - 实施计划：放在 `docs/plans/`，文件名以日期开头。
   - 真机验收：记在 `docs/验收记录.md`。
   - README 是产品介绍页，只放主张、动图演示、下载和隐私要点，不写细节。演示动图在 `docs/screenshots/demo-{light,dark}.webp`，用 `website/demo/` 的真实面板录制。
-  - 使用说明（安装、全部功能、快捷键、权限、数据、卸载）：`docs/使用说明.md`。配图在 `docs/screenshots/guide/`（深浅两套），由 `scripts/guide-shots.py` 从 `website/demo/` 截取；界面改了之后重新生成。
+  - 使用说明（安装、全部功能、快捷键、权限、数据、卸载）：`docs/使用说明.md`。配图在 `docs/screenshots/guide/`（深浅两套），面板的由 `scripts/guide-shots.py` 从 `website/demo/` 截取，Pro 功能的拷自 `../sites/xpaste/public/assets/` 里从演示截好的图；界面改了之后重新生成。
   - 已知限制：`docs/已知限制.md`，使用说明只列要点。行为或限制有变化时同步更新。
   - 开发与发版说明：`CONTRIBUTING.md`。
