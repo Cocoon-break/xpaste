@@ -622,22 +622,46 @@ pub fn end_if_current(app: &AppHandle, generation: u64) {
 
 /// 遮罩铺满整块屏（含菜单栏）。录屏边框也用。
 pub(crate) fn place(w: &WebviewWindow, origin: (f64, f64), size: (f64, f64)) -> tauri::Result<()> {
-    // macOS 改内容尺寸时左下角不动，先改尺寸再定左上角
-    #[cfg(target_os = "macos")]
-    {
-        w.set_size(tauri::LogicalSize::new(size.0, size.1))?;
-        w.set_position(tauri::LogicalPosition::new(origin.0, origin.1))?;
+    // 位置和尺寸一次改完（贴图滚轮缩放时先改尺寸、再挪位置会看到窗口跳一下，M23 规则 9）。
+    // 在主线程上改：已在主线程时立即执行，否则和 tauri 自己的窗口操作一样按序排进事件循环、不等它。
+    // 句柄也在闭包里取：在别的线程取要同步等主线程，主线程正等这个线程时会卡死
+    let win = w.clone();
+    w.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
+        if let Ok(ns) = win.ns_window() {
+            set_frame_top_left(ns as usize, origin, size);
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Ok(h) = win.hwnd() {
+            let (x, y) = (origin.0 as i32, origin.1 as i32);
+            let (cx, cy) = (size.0 as u32 as i32, size.1 as u32 as i32);
+            xpaste_platform::set_window_rect(h.0 as isize, x, y, cx, cy);
+        }
+    })
+}
+
+/// macOS：按左上角原点的全局坐标（点，y 向下，原点在主屏左上角，与 tauri 的 LogicalPosition 相同）
+/// 一次设好窗口框。Cocoa 的屏幕坐标原点在主屏左下角、y 向上，用主屏（`screens[0]`，带菜单栏的那块）高度翻转。
+/// 用到它的窗口都没有标题栏（decorations(false)），窗口框即内容区。只在主线程调用。
+#[cfg(target_os = "macos")]
+#[allow(deprecated, unexpected_cfgs)] // 同 panel::animate_alpha
+fn set_frame_top_left(ns: usize, origin: (f64, f64), size: (f64, f64)) {
+    use tauri_nspanel::cocoa::base::{YES, id, nil};
+    use tauri_nspanel::cocoa::foundation::{NSPoint, NSRect, NSSize};
+    use tauri_nspanel::objc::{class, msg_send, sel, sel_impl};
+    unsafe {
+        let screens: id = msg_send![class!(NSScreen), screens];
+        let primary: id = msg_send![screens, firstObject];
+        if primary == nil {
+            return;
+        }
+        let screen: NSRect = msg_send![primary, frame];
+        let rect = NSRect::new(
+            NSPoint::new(origin.0, screen.size.height - origin.1 - size.1),
+            NSSize::new(size.0, size.1),
+        );
+        let _: () = msg_send![ns as id, setFrame: rect display: YES];
     }
-    // Windows 移到不同 DPI 的屏会按新 DPI 改尺寸，先移过去再定尺寸
-    #[cfg(not(target_os = "macos"))]
-    {
-        w.set_position(tauri::PhysicalPosition::new(
-            origin.0 as i32,
-            origin.1 as i32,
-        ))?;
-        w.set_size(tauri::PhysicalSize::new(size.0 as u32, size.1 as u32))?;
-    }
-    Ok(())
 }
 
 /// 遮罩与录屏边框的层级：在菜单栏之上
@@ -1892,8 +1916,8 @@ pub fn pin_close(app: &AppHandle, w: &WebviewWindow) -> Result<(), AppError> {
 /// 贴图窗口每边的上限（物理像素），前端 `src/pin/zoom.ts` 的 `MAX_PX` 与之相同
 const MAX_PIN_PX: f64 = 16384.0;
 
-/// 贴图滚轮缩放、恢复原始大小、拖回屏内：逻辑坐标，位置和尺寸一起改。同步命令跑在主线程，
-/// `place` 的两步在同一轮里改完、中间不重绘，以光标为锚的缩放不会先跳一下。
+/// 贴图滚轮缩放、恢复原始大小、拖回屏内：逻辑坐标，位置和尺寸一起改。`place` 一次设好窗口框
+/// （macOS `setFrame:display:`，Windows 一次 `SetWindowPos`），以光标为锚的缩放不会先跳一下。
 /// 返回实际用的缩小系数（≤ 1，没超上限时为 1），前端据此算当前缩放（M23 规则 9）。
 pub fn pin_set_bounds(
     w: &WebviewWindow,

@@ -1179,6 +1179,9 @@ pub fn show_no_activate(_hwnd: isize) {}
 /// Windows 上收起经 `show_no_activate` 显示的窗口；macOS 无操作。
 pub fn hide_window(_hwnd: isize) {}
 
+/// Windows 上一次改窗口的位置和大小；macOS 由应用层用 `setFrame:display:` 做，无操作。
+pub fn set_window_rect(_hwnd: isize, _x: i32, _y: i32, _cx: i32, _cy: i32) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

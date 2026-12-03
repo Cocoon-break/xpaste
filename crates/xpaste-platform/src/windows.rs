@@ -60,7 +60,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Variant::VT_EMPTY;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_WHEEL, MOUSEINPUT,
@@ -689,6 +689,24 @@ pub fn hide_window(hwnd: isize) {
     // SAFETY: 同 show_no_activate
     unsafe {
         let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE);
+    }
+}
+
+/// 一次改窗口的位置和大小（物理像素），不激活、不动层级（贴图缩放、遮罩摆放，M23 规则 9）。
+/// 分两步（先挪再改尺寸）时贴图滚轮缩放每一步都会跳一下。挪到 DPI 不同的屏时系统发 WM_DPICHANGED，
+/// tao 会按新 DPI 把窗口尺寸再缩放一遍；这时窗口的 DPI 变了，按同一矩形再设一次，尺寸以这次为准
+/// （同屏缩放不走第二次）。只在窗口所属线程（主线程）调用；hwnd 失效时什么也不做。
+pub fn set_window_rect(hwnd: isize, x: i32, y: i32, cx: i32, cy: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    let hwnd = HWND(hwnd as *mut _);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: hwnd 失效时调用失败而不会崩溃；失败时窗口保持原样，不是要上报的错误
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        let _ = SetWindowPos(hwnd, None, x, y, cx, cy, flags);
+        if GetDpiForWindow(hwnd) != dpi {
+            let _ = SetWindowPos(hwnd, None, x, y, cx, cy, flags);
+        }
     }
 }
 
