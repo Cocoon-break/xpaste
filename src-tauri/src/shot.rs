@@ -628,14 +628,18 @@ pub(crate) fn place(w: &WebviewWindow, origin: (f64, f64), size: (f64, f64)) -> 
     let win = w.clone();
     w.run_on_main_thread(move || {
         #[cfg(target_os = "macos")]
-        if let Ok(ns) = win.ns_window() {
-            set_frame_top_left(ns as usize, origin, size);
+        match win.ns_window() {
+            Ok(ns) => set_frame_top_left(ns as usize, origin, size),
+            Err(e) => log::warn!("摆放窗口 {} 取不到 NSWindow：{e}", win.label()),
         }
         #[cfg(not(target_os = "macos"))]
-        if let Ok(h) = win.hwnd() {
-            let (x, y) = (origin.0 as i32, origin.1 as i32);
-            let (cx, cy) = (size.0 as u32 as i32, size.1 as u32 as i32);
-            xpaste_platform::set_window_rect(h.0 as isize, x, y, cx, cy);
+        match win.hwnd() {
+            Ok(h) => {
+                let (x, y) = (origin.0 as i32, origin.1 as i32);
+                let (cx, cy) = (size.0 as u32 as i32, size.1 as u32 as i32);
+                xpaste_platform::set_window_rect(h.0 as isize, x, y, cx, cy);
+            }
+            Err(e) => log::warn!("摆放窗口 {} 取不到窗口句柄：{e}", win.label()),
         }
     })
 }

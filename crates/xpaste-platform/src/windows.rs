@@ -693,20 +693,37 @@ pub fn hide_window(hwnd: isize) {
 }
 
 /// 一次改窗口的位置和大小（物理像素），不激活、不动层级（贴图缩放、遮罩摆放，M23 规则 9）。
+/// `x`、`y` 是窗口外框左上角（同 tao 的 set_outer_position），`cx`、`cy` 是客户区大小（同 tao 的
+/// set_inner_size）：没关阴影的无边框窗口（贴图）外框比客户区多出看不见的阴影边，按当前外框与客户区之差补上，
+/// 否则贴图每次都比图片小几像素、以光标为锚的缩放也对不准。
 /// 分两步（先挪再改尺寸）时贴图滚轮缩放每一步都会跳一下。挪到 DPI 不同的屏时系统发 WM_DPICHANGED，
-/// tao 会按新 DPI 把窗口尺寸再缩放一遍；这时窗口的 DPI 变了，按同一矩形再设一次，尺寸以这次为准
+/// tao 会按新 DPI 把窗口尺寸再缩放一遍，阴影边宽度也随 DPI 变；这时重新量差值、按同一矩形再设一次
 /// （同屏缩放不走第二次）。只在窗口所属线程（主线程）调用；hwnd 失效时什么也不做。
 pub fn set_window_rect(hwnd: isize, x: i32, y: i32, cx: i32, cy: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
     let hwnd = HWND(hwnd as *mut _);
     let flags = SWP_NOZORDER | SWP_NOACTIVATE;
     // SAFETY: hwnd 失效时调用失败而不会崩溃；失败时窗口保持原样，不是要上报的错误
-    unsafe {
-        let dpi = GetDpiForWindow(hwnd);
-        let _ = SetWindowPos(hwnd, None, x, y, cx, cy, flags);
-        if GetDpiForWindow(hwnd) != dpi {
-            let _ = SetWindowPos(hwnd, None, x, y, cx, cy, flags);
-        }
+    let set = || unsafe {
+        let (mut win, mut cli) = (RECT::default(), RECT::default());
+        let (dw, dh) =
+            if GetWindowRect(hwnd, &mut win).is_ok() && GetClientRect(hwnd, &mut cli).is_ok() {
+                (
+                    (win.right - win.left) - (cli.right - cli.left),
+                    (win.bottom - win.top) - (cli.bottom - cli.top),
+                )
+            } else {
+                (0, 0)
+            };
+        let _ = SetWindowPos(hwnd, None, x, y, cx + dw, cy + dh, flags);
+    };
+    // SAFETY: 只读查询
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    set();
+    if unsafe { GetDpiForWindow(hwnd) } != dpi {
+        set();
     }
 }
 
