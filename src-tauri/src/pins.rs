@@ -136,7 +136,9 @@ pub fn save(app: &AppHandle) {
         let Some(w) = app.get_webview_window(&format!("pin-{n}")) else {
             continue;
         };
-        let (Ok(p), Ok(s), Ok(sf)) = (w.outer_position(), w.outer_size(), w.scale_factor()) else {
+        // 位置取外框左上角、尺寸取客户区，与恢复时 `shot::place` 的口径一致（Windows 上外框带看不见的阴影边，
+        // 存外框尺寸会让贴图每次重启都大一圈、页面缩放也算偏，M23 规则 9）
+        let (Ok(p), Ok(s), Ok(sf)) = (w.outer_position(), w.inner_size(), w.scale_factor()) else {
             continue;
         };
         out.push(SavedPin {

@@ -621,25 +621,31 @@ pub fn end_if_current(app: &AppHandle, generation: u64) {
 }
 
 /// 遮罩铺满整块屏（含菜单栏）。录屏边框也用。
+/// 在主线程上调用时当场摆好并返回失败（调用方据此清理）；在别的线程调用时排进事件循环、不等它，失败只记日志。
 pub(crate) fn place(w: &WebviewWindow, origin: (f64, f64), size: (f64, f64)) -> tauri::Result<()> {
     // 位置和尺寸一次改完（贴图滚轮缩放时先改尺寸、再挪位置会看到窗口跳一下，M23 规则 9）。
-    // 在主线程上改：已在主线程时立即执行，否则和 tauri 自己的窗口操作一样按序排进事件循环、不等它。
-    // 句柄也在闭包里取：在别的线程取要同步等主线程，主线程正等这个线程时会卡死
+    // 句柄在主线程上取：在别的线程取要同步等主线程，主线程正等这个线程时会卡死
     let win = w.clone();
-    w.run_on_main_thread(move || {
+    let set = move || -> tauri::Result<()> {
         #[cfg(target_os = "macos")]
-        match win.ns_window() {
-            Ok(ns) => set_frame_top_left(ns as usize, origin, size),
-            Err(e) => log::warn!("摆放窗口 {} 取不到 NSWindow：{e}", win.label()),
-        }
+        set_frame_top_left(win.ns_window()? as usize, origin, size);
         #[cfg(not(target_os = "macos"))]
-        match win.hwnd() {
-            Ok(h) => {
-                let (x, y) = (origin.0 as i32, origin.1 as i32);
-                let (cx, cy) = (size.0 as u32 as i32, size.1 as u32 as i32);
-                xpaste_platform::set_window_rect(h.0 as isize, x, y, cx, cy);
-            }
-            Err(e) => log::warn!("摆放窗口 {} 取不到窗口句柄：{e}", win.label()),
+        {
+            let h = win.hwnd()?;
+            let (x, y) = (origin.0 as i32, origin.1 as i32);
+            let (cx, cy) = (size.0 as u32 as i32, size.1 as u32 as i32);
+            xpaste_platform::set_window_rect(h.0 as isize, x, y, cx, cy);
+        }
+        Ok(())
+    };
+    // tauri 的事件循环跑在进程主线程上，Rust 给主线程起名 "main"
+    if std::thread::current().name() == Some("main") {
+        return set();
+    }
+    let label = w.label().to_string();
+    w.run_on_main_thread(move || {
+        if let Err(e) = set() {
+            log::warn!("摆放窗口 {label} 失败：{e}");
         }
     })
 }
