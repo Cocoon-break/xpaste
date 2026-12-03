@@ -2483,6 +2483,39 @@ pub(crate) mod tests {
         assert_eq!(s.list_summaries().unwrap()[0].uses, 3);
     }
 
+    /// 拼接写回（M09 规则 8）：各源记录的使用时间取写剪切板之前再早 1 ms，监听器在写之后入库的拼接结果
+    /// 不论先入库还是先记使用，都排在最前
+    #[test]
+    fn collage_record_first_whichever_runs_first() {
+        for bump_first in [false, true] {
+            let mut s = mem();
+            let (Upsert::Added(a), _) = s.insert_or_merge(&rec("a"), 1, 500).unwrap() else {
+                panic!()
+            };
+            let (Upsert::Added(b), _) = s.insert_or_merge(&rec("b"), 2, 500).unwrap() else {
+                panic!()
+            };
+            // 写剪切板前的时刻
+            let t = 1000;
+            let bump = |s: &Store| {
+                s.bump_use(a, true, t - 1).unwrap();
+                s.bump_use(b, true, t - 1).unwrap();
+            };
+            if bump_first {
+                bump(&s);
+            }
+            // 监听器入库的时间不早于写剪切板
+            let (Upsert::Added(c), _) = s.insert_or_merge(&rec("collage"), t, 500).unwrap() else {
+                panic!()
+            };
+            if !bump_first {
+                bump(&s);
+            }
+            let l = s.list_summaries().unwrap();
+            assert_eq!(l.iter().map(|r| r.id).collect::<Vec<_>>(), [c, b, a]);
+        }
+    }
+
     #[test]
     fn bump_use_moves_only_unpinned_when_enabled() {
         let mut s = mem();

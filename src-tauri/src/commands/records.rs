@@ -477,21 +477,11 @@ pub async fn split_paste(
     paste: bool,
 ) -> Result<CopyResult, AppError> {
     let path = live_image(&state, id)?;
-    let dir = state
-        .data_dir
-        .join("split")
-        .join(format!("{id}-{}", now_ms()));
+    let parent = state.data_dir.join("split");
     let files = tauri::async_runtime::spawn_blocking(move || {
         let pngs = split_pngs(&path, &cuts, overlap)?;
-        std::fs::create_dir_all(&dir)?;
-        pngs.iter()
-            .enumerate()
-            .map(|(i, png)| {
-                let f = dir.join(format!("{}.png", i + 1));
-                std::fs::write(&f, png).map(|()| f)
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(AppError::from)
+        let dir = new_split_dir(&parent, id, now_ms())?;
+        Ok::<_, AppError>(write_split_files(&dir, &pngs, |f, b| std::fs::write(f, b))?)
     })
     .await
     .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))??;
@@ -505,6 +495,62 @@ pub async fn split_paste(
         true,
     )
     .await
+}
+
+/// 分割粘贴这次的目录 `parent/<id>-<毫秒>/`，同一毫秒撞上时加 `-2`、`-3`…：总是新建的空目录，
+/// 不碰之前粘贴出去的文件（M08 规则 6）。
+fn new_split_dir(parent: &Path, id: i64, ms: i64) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(parent)?;
+    let mut k = 1;
+    loop {
+        let dir = parent.join(match k {
+            1 => format!("{id}-{ms}"),
+            _ => format!("{id}-{ms}-{k}"),
+        });
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && k < 100 => k += 1,
+            r => return r.map(|()| dir),
+        }
+    }
+}
+
+/// 切好的几张写成 `dir/<k>.png`；有一张写不进（磁盘满等）就删掉这次的整个目录，不留半套、不写剪切板。
+/// `write` 注入以便单测。
+fn write_split_files(
+    dir: &Path,
+    pngs: &[Vec<u8>],
+    mut write: impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<Vec<PathBuf>> {
+    pngs.iter()
+        .enumerate()
+        .map(|(i, png)| {
+            let f = dir.join(format!("{}.png", i + 1));
+            write(&f, png).map(|()| f)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .inspect_err(|_| drop(std::fs::remove_dir_all(dir)))
+}
+
+/// 分割存图逐张写进 `dir`（`write` 给出写成的文件名，注入以便单测）；有一张写不进（文件夹不可写、磁盘满）
+/// 就删掉这次已写的几张，不留半套，错误给用户看（M08 规则 6）。
+fn save_split_files(
+    dir: &Path,
+    pngs: &[Vec<u8>],
+    mut write: impl FnMut(usize, &[u8]) -> std::io::Result<String>,
+) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for (i, png) in pngs.iter().enumerate() {
+        match write(i + 1, png) {
+            Ok(n) => names.push(n),
+            Err(e) => {
+                for n in &names {
+                    drop(std::fs::remove_file(dir.join(n)));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// 分割存图的文件名前缀上限（字节），后面还要接 `-k n.png`
@@ -567,11 +613,9 @@ pub async fn split_save(
     let (dir, _) = crate::shot::shot_dir(&app)?;
     let names = tauri::async_runtime::spawn_blocking(move || {
         let pngs = split_pngs(&path, &cuts, overlap)?;
-        pngs.iter()
-            .enumerate()
-            .map(|(i, png)| crate::shot::write_unique_named(&dir, &base, i + 1, png))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(AppError::from)
+        Ok::<_, AppError>(save_split_files(&dir, &pngs, |k, png| {
+            crate::shot::write_unique_named(&dir, &base, k, png)
+        })?)
     })
     .await
     .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))??;
@@ -623,6 +667,9 @@ async fn write_with(
     } else {
         format!("n={}", ids.len())
     };
+    // 使用时间取在写剪切板之前、再早 1 ms：拼接写回后监听器入库的新记录（时间在写之后）总排在各源记录前面，
+    // 不论入库和下面的 bump_use 谁先跑（M09 规则 8）
+    let used_at = now_ms() - 1;
     let written = if marked {
         write_marked(state, || xpaste_platform::write(flavors))
     } else {
@@ -636,7 +683,7 @@ async fn write_with(
     })?;
     let move_to_top = state.settings().move_to_top;
     for &id in ids {
-        state.store().bump_use(id, move_to_top, now_ms())?;
+        state.store().bump_use(id, move_to_top, used_at)?;
         emit_summary(app, RECORD_UPDATED, id);
     }
     if !paste {
@@ -770,6 +817,96 @@ async fn paste_on_main(app: &AppHandle, target: Option<isize>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("xpaste-{name}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&d));
+        d
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// 同一条记录再分割粘贴一次（连同一毫秒也算）：进新目录，上次粘贴出去的文件一点不动（M08 规则 6）
+    #[test]
+    fn split_paste_twice_keeps_first_run_files() {
+        let parent = tmp("split-twice");
+        let pngs = vec![b"a".to_vec(), b"b".to_vec()];
+        let d1 = new_split_dir(&parent, 7, 1000).unwrap();
+        let f1 = write_split_files(&d1, &pngs, |f, b| std::fs::write(f, b)).unwrap();
+        let d2 = new_split_dir(&parent, 7, 1000).unwrap();
+        assert_ne!(d1, d2);
+        write_split_files(&d2, &[b"x".to_vec(), b"y".to_vec()], |f, b| {
+            std::fs::write(f, b)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&f1[0]).unwrap(), b"a");
+        assert_eq!(std::fs::read(&f1[1]).unwrap(), b"b");
+        assert_eq!(names(&parent), ["7-1000", "7-1000-2"]);
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    /// 分割粘贴写到第 2 张时磁盘满：这次的目录整个删掉，不留半套，之前的目录不动
+    #[test]
+    fn split_paste_write_failure_removes_this_run() {
+        let parent = tmp("split-fail");
+        let old = new_split_dir(&parent, 7, 1).unwrap();
+        std::fs::write(old.join("1.png"), b"a").unwrap();
+        let dir = new_split_dir(&parent, 7, 2).unwrap();
+        let r = write_split_files(
+            &dir,
+            &[b"a".to_vec(), b"b".to_vec(), b"c".to_vec()],
+            |f, b| {
+                if f.ends_with("2.png") {
+                    std::fs::write(f, &b[..0])?;
+                    return Err(std::io::ErrorKind::StorageFull.into());
+                }
+                std::fs::write(f, b)
+            },
+        );
+        assert!(r.is_err());
+        assert!(!dir.exists());
+        assert_eq!(names(&parent), ["7-1"]);
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    /// 分割存图：文件夹写不进时报错、什么都不留；写到一半失败时删掉这次已写的几张，文件夹里原有的不动
+    #[test]
+    fn split_save_failure_leaves_no_partial_set() {
+        let dir = tmp("split-save");
+        let pngs = vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()];
+        // 文件夹不存在（被删了或盘拔了）
+        let r = save_split_files(&dir, &pngs, |k, png| {
+            crate::shot::write_unique_named(&dir, "长图", k, png)
+        });
+        assert!(r.is_err());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("早先的.png"), b"z").unwrap();
+        let r = save_split_files(&dir, &pngs, |k, png| {
+            if k == 3 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            crate::shot::write_unique_named(&dir, "长图", k, png)
+        });
+        assert_eq!(
+            AppError::from(r.unwrap_err()).to_string(),
+            "磁盘空间不足，文件没能写进去"
+        );
+        assert_eq!(names(&dir), ["早先的.png"]);
+        let ok = save_split_files(&dir, &pngs, |k, png| {
+            crate::shot::write_unique_named(&dir, "长图", k, png)
+        })
+        .unwrap();
+        assert_eq!(ok, ["长图-1.png", "长图-2.png", "长图-3.png"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn split_file_base_is_safe() {
