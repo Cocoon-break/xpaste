@@ -336,16 +336,42 @@ fn find_codes(state: &AppState, id: i64) -> (Vec<QrCode>, bool) {
     let Ok(bytes) = std::fs::read(&path) else {
         return (Vec::new(), false);
     };
-    match xpaste_platform::detect_qr_tiled(&bytes, OCR_SIDE) {
-        Ok(mut codes) => {
+    let found = detect_with_retry(
+        || xpaste_platform::detect_qr_tiled(&bytes, OCR_SIDE),
+        || std::thread::sleep(QR_RETRY_PAUSE),
+    );
+    match found {
+        Some(mut codes) => {
             codes.truncate(MAX_CODES);
             (codes, true)
         }
-        Err(_) => {
-            log::info!("ocr id={id} 二维码识别失败");
+        None => {
+            log::info!("ocr id={id} 二维码识别失败 {QR_ATTEMPTS} 次，不再找");
             (Vec::new(), true)
         }
     }
+}
+
+/// 找码失败（Windows 找码子进程启动失败、超时、崩溃）时，同一次处理里一共试几次（M22 规则 13）：
+/// 杀毒软件头一回扫描本程序这类临时原因第二次多半就好；每次都崩的图也只试这么多次，不会一直重试。
+const QR_ATTEMPTS: u32 = 2;
+/// 两次之间歇多久
+const QR_RETRY_PAUSE: Duration = Duration::from_secs(2);
+
+/// 找码，失败时歇一下再试，最多 `QR_ATTEMPTS` 次（`detect`、`pause` 注入以便单测）；都失败时为 `None`。
+/// 找到 0 个码不算失败，不重试。
+fn detect_with_retry<E>(
+    mut detect: impl FnMut() -> Result<Vec<QrCode>, E>,
+    mut pause: impl FnMut(),
+) -> Option<Vec<QrCode>> {
+    for attempt in 1..=QR_ATTEMPTS {
+        match detect() {
+            Ok(codes) => return Some(codes),
+            Err(_) if attempt < QR_ATTEMPTS => pause(),
+            Err(_) => {}
+        }
+    }
+    None
 }
 
 /// 预览里显示的那张图：位图，或来自文件的图片记录的第一个文件（同 `get_record`）。
@@ -397,6 +423,26 @@ fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 找码失败只再试一次：临时失败第二次找到；每次都失败的图一共只试 2 次；没有码不算失败（M22 规则 13）
+    #[test]
+    fn qr_retry_is_bounded() {
+        let run = |results: Vec<Result<Vec<QrCode>, ()>>| {
+            let (mut calls, mut pauses) = (0, 0);
+            let mut it = results.into_iter();
+            let got = detect_with_retry(
+                || {
+                    calls += 1;
+                    it.next().unwrap_or(Err(()))
+                },
+                || pauses += 1,
+            );
+            (got.map(|c| c.len()), calls, pauses)
+        };
+        assert_eq!(run(vec![Ok(vec![])]), (Some(0), 1, 0));
+        assert_eq!(run(vec![Err(()), Ok(vec![])]), (Some(0), 2, 1));
+        assert_eq!(run(vec![Err(()); 10]), (None, 2, 1));
+    }
 
     #[test]
     fn fold_state_prefers_failed_then_unsupported_then_skipped() {
