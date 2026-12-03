@@ -811,9 +811,17 @@ dialog > form { display: contents; }
 .qr-item .btn .ic { width: 14px; height: 14px; }
 
 /* 多选图片拼接（M09 规则 8）：选项条、棋盘格预览、固定在底部的结果行 */
-.co-tools { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; font-size: 12px; color: var(--muted); }
-.co-tools .seg { justify-self: start; }
-.co-tools .seg.text button { font-size: 12px; padding: 0 9px; }
+.co-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 选项按钮沿用 .btn.sm：按钮不描边（M16），展开时底色同悬停 */
+.co-chip { gap: 5px; padding-right: 6px; }
+.co-chip span { color: var(--faint); }
+.co-chip .ic { width: 12px; height: 12px; color: var(--faint); transform: rotate(180deg); transition: transform 200ms var(--ease-enter); }
+.co-chip[aria-expanded="true"] { background: var(--hover); }
+.co-chip[aria-expanded="true"] .ic { transform: none; }
+.co-menu { min-width: 112px; }
+.co-menu button { height: 30px; font-size: 12.5px; gap: 7px; }
+.co-menu .ic { width: 14px; height: 14px; color: var(--beam); visibility: hidden; }
+.co-menu [aria-checked="true"] .ic { visibility: visible; }
 .co-stage { display: grid; justify-items: center; min-height: 40px; }
 .co-wrap { position: relative; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; box-shadow: 0 0 0 1px var(--line-2); }
 .co-foot { position: sticky; bottom: calc(-1 * var(--pby, 14px)); margin: 0 calc(-1 * var(--pbx, 16px)) calc(-1 * var(--pby, 14px)); padding: 10px var(--pbx, 16px); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--pop-solid); z-index: 1; }

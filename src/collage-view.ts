@@ -16,18 +16,33 @@ export const mixedReason = (rs: RecordSummary[]): string => {
   return `有 ${others.length} 条${word}，不能拼接图片；只选图片时可以拼成一张，只选文本时可以合并粘贴。`;
 };
 
-const seg = (co: string, items: [string | number, string][], cur: string | number | boolean) =>
-  `<span class="seg text" role="radiogroup">${items
-    .map(([v, l]) => `<button type="button" role="radio" tabindex="-1" data-co="${co}" data-v="${v}" aria-checked="${String(v) === String(cur)}">${l}</button>`)
-    .join('')}</span>`;
+type Icon = (n: 'chevron' | 'check') => string;
+type Co = 'layout' | 'gap' | 'fit' | 'bg';
 
-/** 排列 / 间距 / 尺寸 / 底色四行；没有间距时底色看不出来，不出 */
-export const collageOptsHTML = (o: CollageOpts): string =>
-  `<div class="co-tools"><span>排列</span>${seg('layout', [['v', '竖排'], ['h', '横排'], ['g', '两列']], o.layout)}` +
-  `<span>间距</span>${seg('gap', [[0, '无'], [8, '小'], [24, '大']], o.gap)}` +
-  `<span>尺寸</span>${seg('fit', [['fit', '对齐'], ['raw', '原大小']], o.fit ? 'fit' : 'raw')}` +
-  (o.gap ? `<span>底色</span>${seg('bg', [['white', '白'], ['black', '黑'], ['none', '透明']], o.bg)}` : '') +
-  '</div>';
+/** 四个选项：名称与可选值 */
+export const COLLAGE_CHOICES: Record<Co, { label: string; items: [string, string][] }> = {
+  layout: { label: '排列', items: [['v', '竖排'], ['h', '横排'], ['g', '两列']] },
+  gap: { label: '间距', items: [['0', '无'], ['8', '小'], ['24', '大']] },
+  fit: { label: '尺寸', items: [['fit', '对齐'], ['raw', '原大小']] },
+  bg: { label: '底色', items: [['white', '白'], ['black', '黑'], ['none', '透明']] },
+};
+const cur = (o: CollageOpts, co: Co): string => (co === 'fit' ? (o.fit ? 'fit' : 'raw') : String(o[co]));
+
+/** 排列 / 间距 / 尺寸 / 底色排成一行下拉按钮，点开是和右键菜单同样的弹层；没有间距时底色看不出来，不出 */
+export const collageOptsHTML = (o: CollageOpts, icon: Icon = () => ''): string =>
+  `<div class="co-tools">${(Object.keys(COLLAGE_CHOICES) as Co[])
+    .filter((co) => co !== 'bg' || o.gap)
+    .map((co) => {
+      const c = COLLAGE_CHOICES[co], v = cur(o, co);
+      return `<button type="button" class="btn sm co-chip" data-co="${co}" aria-haspopup="menu" aria-expanded="false"><span>${c.label}</span>${c.items.find(([k]) => k === v)?.[1] ?? ''}${icon('chevron')}</button>`;
+    })
+    .join('')}</div>`;
+
+/** 某个选项弹层里的几项，当前值打勾 */
+export const collageMenuHTML = (o: CollageOpts, co: Co, icon: Icon = () => ''): string =>
+  COLLAGE_CHOICES[co].items
+    .map(([v, l], i) => `<button type="button" role="menuitemradio" aria-checked="${v === cur(o, co)}" data-v="${v}" style="--i:${i}">${icon('check')}${l}</button>`)
+    .join('');
 
 const px = (n: number) => +n.toFixed(2);
 

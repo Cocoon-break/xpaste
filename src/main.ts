@@ -26,7 +26,7 @@ import {
 import type { AppError, Appearance, CollageOpts, Engines, FileEntry, PanelStyle, PlatformInfo, CopyResult, RecordDetail, RecordSummary, Settings } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
 import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
-import { bulkVerb, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
+import { bulkVerb, COLLAGE_CHOICES, collageMenuHTML, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
 import { COMPACT, compactGroups, compactHeadH, rowParts } from './compact';
 import { copyStatus, copyToast, needsAccessibility } from './copy-status';
 import {
@@ -126,7 +126,7 @@ const pinBtn = $<HTMLButtonElement>('#pinBtn'), copyBtn = $<HTMLButtonElement>('
 const trBtn = $<HTMLButtonElement>('#trBtn'), splitBtn = $<HTMLButtonElement>('#splitBtn'), pinScreenBtn = $<HTMLButtonElement>('#pinScreenBtn'), splitBack = $<HTMLButtonElement>('#splitBack');
 const delBtn = $<HTMLButtonElement>('#delBtn'), saveSnipBtn = $<HTMLButtonElement>('#saveSnipBtn'), editSnipBtn = $<HTMLButtonElement>('#editSnipBtn');
 const snipBar = $('#snipBar');
-const moreMenu = $('#moreMenu'), moreBtn = $('#moreBtn'), qChip = $('#qChip'), pausedPill = $('#pausedPill');
+const moreMenu = $('#moreMenu'), coMenu = $('#coMenu'), moreBtn = $('#moreBtn'), qChip = $('#qChip'), pausedPill = $('#pausedPill');
 const menu = $('#menu'), mOpen = $<HTMLButtonElement>('[data-m="open"]'), toastEl = $('#toast'), toastMsg = $('#toastMsg'), undoBtn = $<HTMLButtonElement>('#undoBtn'), toastAct = $<HTMLButtonElement>('#toastAct'), pauseBtn = $('#pauseBtn');
 const spBars = $('#spBars'), spTrack = $('#spTrack'), spBeam = $('#spBeam'), spTip = $('#spTip');
 const spMini = $('#spMini'), spPresets = $('#spPresets');
@@ -168,7 +168,7 @@ const S = {
   /** 当前可见条数，供 aria-setsize */
   count: 0,
 };
-const menuOpen = () => menu.dataset.open === 'true' || moreMenu.dataset.open === 'true';
+const menuOpen = () => menu.dataset.open === 'true' || moreMenu.dataset.open === 'true' || coMenu.dataset.open === 'true';
 
 // —— 随状态变化的文案 ——
 const undoHint = $('#undoHint'), escHintEl = $('#escHint');
@@ -910,7 +910,7 @@ function renderPreview(fade = false) {
     $('#selHint').textContent = `已选 ${rs.length} 张图片`;
     ptype.innerHTML = `<span class="tchip" data-type="image">${svg('image')}已选 ${rs.length} 张图片</span>`;
     pbody.style.opacity = pbody.style.filter = '';
-    pbody.innerHTML = `<div class="bulk">${collageOptsHTML(collageOpts)}<div class="co-stage" id="coStage"></div>
+    pbody.innerHTML = `<div class="bulk">${collageOptsHTML(collageOpts, svg)}<div class="co-stage" id="coStage"></div>
       <div class="co-foot"><span class="co-size" id="coSize">正在排版…</span><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${rs.length} 条</button><button class="btn primary" type="button" data-bulk="merge" id="coGo" disabled>拼接并${copyVerb(S.canPaste)}<kbd>Enter</kbd></button></div></div>`;
     pmeta.innerHTML = '';
     paintCollage(rs.map((x) => x.id));
@@ -1784,12 +1784,14 @@ function closeMenu(restore: boolean) {
   if (!menuOpen()) return;
   menu.dataset.open = 'false';
   moreMenu.dataset.open = 'false';
+  coMenu.dataset.open = 'false';
   moreBtn.setAttribute('aria-expanded', 'false');
+  pbody.querySelector('.co-chip[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
   S.menuFor = null;
   const back = restore && menuReturn && document.contains(menuReturn) ? menuReturn : null;
   // 焦点不能留在隐藏的菜单里，否则 Enter 还会触发旧动作
   if (back) back.focus({ preventScroll: true });
-  else if (menu.contains(document.activeElement) || moreMenu.contains(document.activeElement)) q.focus({ preventScroll: true });
+  else if (menu.contains(document.activeElement) || moreMenu.contains(document.activeElement) || coMenu.contains(document.activeElement)) q.focus({ preventScroll: true });
 }
 // 精简模式的“更多”菜单（M27 规则 10）：位置固定在按钮下方，由 CSS 定
 function openMore() {
@@ -1800,8 +1802,26 @@ function openMore() {
   moreBtn.setAttribute('aria-expanded', 'true');
   moreMenu.querySelector<HTMLElement>('button')!.focus({ preventScroll: true });
 }
+// 拼接选项的下拉（M09 规则 8）：弹层贴在按钮下方左对齐，下面放不下就放到上方
+function openCoMenu(chip: HTMLElement, viaKb: boolean) {
+  if (menuOpen()) closeMenu(false);
+  const co = chip.dataset.co as keyof typeof COLLAGE_CHOICES;
+  coMenu.dataset.co = co;
+  coMenu.setAttribute('aria-label', COLLAGE_CHOICES[co].label);
+  coMenu.innerHTML = collageMenuHTML(collageOpts, co, svg);
+  menuReturn = chip;
+  const wr = win.getBoundingClientRect(), r = chip.getBoundingClientRect(), mh = coMenu.offsetHeight;
+  const below = r.bottom - wr.top + 4, up = below + mh > wr.height - 8;
+  coMenu.style.left = `${Math.max(8, Math.min(r.left - wr.left, wr.width - coMenu.offsetWidth - 8))}px`;
+  coMenu.style.top = `${up ? Math.max(8, r.top - wr.top - mh - 4) : below}px`;
+  coMenu.style.transformOrigin = up ? 'left bottom' : 'left top';
+  coMenu.toggleAttribute('data-instant', viaKb);
+  chip.setAttribute('aria-expanded', 'true');
+  coMenu.dataset.open = 'true';
+  (coMenu.querySelector<HTMLElement>('[aria-checked="true"]') ?? coMenu.querySelector<HTMLElement>('button'))!.focus({ preventScroll: true });
+}
 function moveMenuFocus(d: 1 | -1) {
-  const m = moreMenu.dataset.open === 'true' ? moreMenu : menu;
+  const m = moreMenu.dataset.open === 'true' ? moreMenu : coMenu.dataset.open === 'true' ? coMenu : menu;
   const bs = [...m.querySelectorAll<HTMLElement>('button:not([hidden])')];
   const i = bs.indexOf(document.activeElement as HTMLElement);
   bs[(i + d + bs.length) % bs.length].focus();
@@ -3403,8 +3423,16 @@ menu.addEventListener('click', (e) => {
 });
 document.addEventListener('pointerdown', (e) => {
   const t = e.target as Node;
-  if (menuOpen() && !menu.contains(t) && !moreMenu.contains(t) && !moreBtn.contains(t)) closeMenu(false);
+  if (menuOpen() && !menu.contains(t) && !moreMenu.contains(t) && !moreBtn.contains(t) && !coMenu.contains(t) && !(t as Element).closest?.('.co-chip[aria-expanded="true"]')) closeMenu(false);
 }, true);
+// 选中一项：更新选项、重新排版并记住；鼠标点的焦点交还搜索框（回车即拼接），键盘选的回到同一个选项按钮
+coMenu.addEventListener('click', (e) => {
+  const v = (e.target as Element).closest<HTMLElement>('[data-v]')?.dataset.v, co = coMenu.dataset.co;
+  if (v === undefined || !co) return;
+  closeMenu(false);
+  setCollageOpt(co, v);
+  ((e.detail === 0 && pbody.querySelector<HTMLElement>(`.co-chip[data-co="${co}"]`)) || q).focus({ preventScroll: true });
+});
 moreBtn.addEventListener('click', () => (moreMenu.dataset.open === 'true' ? closeMenu(true) : openMore()));
 moreMenu.addEventListener('click', (e) => {
   const m = (e.target as Element).closest<HTMLElement>('[data-mm]')?.dataset.mm;
@@ -3443,11 +3471,11 @@ pbody.addEventListener('mouseout', qrFocus);
 
 pbody.addEventListener('click', (e) => {
   const t = e.target as Element;
-  // 批量预览的两个按钮：按钮随即消失，焦点交还搜索框
-  const co = t.closest<HTMLElement>('[data-co]');
+  // 拼接选项：点开下拉，再点一次收起
+  const co = t.closest<HTMLElement>('.co-chip');
   if (co) {
-    setCollageOpt(co.dataset.co!, co.dataset.v!);
-    q.focus({ preventScroll: true });
+    if (co.getAttribute('aria-expanded') === 'true') closeMenu(true);
+    else openCoMenu(co, e.detail === 0);
     return;
   }
   const bk = t.closest<HTMLElement>('[data-bulk]');

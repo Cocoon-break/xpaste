@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RecordSummary } from './api/types.ts';
-import { bulkVerb, collageOptsHTML, collagePreviewHTML, DEFAULT_COLLAGE, mixedReason, parseCollageOpts } from './collage-view.ts';
+import { bulkVerb, collageMenuHTML, collageOptsHTML, collagePreviewHTML, DEFAULT_COLLAGE, mixedReason, parseCollageOpts } from './collage-view.ts';
 
 const mk = (id: number, kind: RecordSummary['kind']): RecordSummary => ({
   id, kind, title: '', app: null, copiedAt: 0, uses: 0, pinned: false,
@@ -18,6 +18,16 @@ test('多选的动作按类型分', () => {
 test('无间距时不出底色', () => {
   assert.ok(!collageOptsHTML({ layout: 'v', gap: 0, fit: true, bg: 'white' }).includes('data-co="bg"'));
   assert.ok(collageOptsHTML({ layout: 'v', gap: 8, fit: true, bg: 'white' }).includes('data-co="bg"'));
+});
+test('选项排成一行下拉，按钮上是当前值', () => {
+  const h = collageOptsHTML({ layout: 'g', gap: 24, fit: false, bg: 'none' });
+  assert.equal(h.match(/co-chip"/g)?.length, 4);
+  assert.ok(h.includes('<span>排列</span>两列') && h.includes('<span>间距</span>大') && h.includes('<span>尺寸</span>原大小') && h.includes('<span>底色</span>透明'));
+});
+test('弹层里当前值打勾', () => {
+  const h = collageMenuHTML({ layout: 'v', gap: 8, fit: true, bg: 'white' }, 'gap');
+  assert.ok(h.includes('aria-checked="true" data-v="8"') && h.includes('aria-checked="false" data-v="0"'));
+  assert.equal(h.match(/role="menuitemradio"/g)?.length, 3);
 });
 test('预览按最大宽高等比缩放', () => {
   const h = collagePreviewHTML({ w: 1280, h: 2560, boxes: [{ x: 0, y: 0, w: 1280, h: 2560 }] }, ['a.png'], 330, 230);
