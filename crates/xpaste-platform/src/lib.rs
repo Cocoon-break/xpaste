@@ -270,14 +270,26 @@ fn read_u32(r: &mut impl std::io::Read) -> std::io::Result<u32> {
     Ok(u32::from_le_bytes(b))
 }
 
-/// 读 `write_qr_frames` 写的图；像素不够或尺寸不对时报错。按实际读到的字节分配内存，不信头里的大小。
+/// 一批最多几张图（长图最多 `QR_MAX_TILES` 块，留余量）
+const QR_CHILD_MAX_FRAMES: u32 = 64;
+/// 一张图最多多少像素
+const QR_CHILD_MAX_PIXELS: u64 = 50_000_000;
+
+/// 读 `write_qr_frames` 写的图；张数超过 `QR_CHILD_MAX_FRAMES`、单张超过 `QR_CHILD_MAX_PIXELS`、
+/// 像素不够或尺寸不对时报错。按实际读到的字节分配内存，不信头里的大小。
 pub fn read_qr_frames(r: &mut impl std::io::Read) -> std::io::Result<Vec<image::GrayImage>> {
     use std::io::{Error, ErrorKind, Read};
     let n = read_u32(r)?;
+    if n > QR_CHILD_MAX_FRAMES {
+        return Err(ErrorKind::InvalidData.into());
+    }
     let mut out = Vec::new();
     for _ in 0..n {
         let (w, h) = (read_u32(r)?, read_u32(r)?);
         let len = u64::from(w) * u64::from(h);
+        if len > QR_CHILD_MAX_PIXELS {
+            return Err(ErrorKind::InvalidData.into());
+        }
         let mut px = Vec::new();
         r.by_ref().take(len).read_to_end(&mut px)?;
         if px.len() as u64 != len {

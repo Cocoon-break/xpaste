@@ -985,12 +985,15 @@ pub fn ocr_available() -> bool {
     ocr_engine().is_some()
 }
 
-/// 找码子进程每张图最多等多久，超时就结束它
+/// 找码子进程启动的余量（含杀毒软件扫描本程序），另加每张图（块）`QR_CHILD_WAIT`
+const QR_CHILD_START: Duration = Duration::from_secs(3);
+/// 找码子进程每张图（块）最多等多久；整批超过 `QR_CHILD_START` 加每张的总和就结束子进程
 const QR_CHILD_WAIT: Duration = Duration::from_secs(5);
 
 /// 二维码识别（rqrr）放在子进程里跑（M22 规则 13）：发布版 `panic = "abort"`，rqrr 在本进程崩溃会带走整个应用。
 /// 以 `QR_CHILD_ARG` 启动本程序（`main` 最先识别它，不起界面与单实例），标准输入按 `write_qr_frames` 写入整批图，
-/// 标准输出读回 JSON；退出码非 0、崩溃、超时或输出不对都只算这批图识别失败。日志只记退出状态。
+/// 标准输出读回 JSON；整批（含启动）限时 `QR_CHILD_START` 加每张 `QR_CHILD_WAIT`，
+/// 退出码非 0、崩溃、超时或输出不对都只算这批图识别失败。日志只记退出状态。
 /// 阻塞，只在工作线程调用；结果与输入一一对应，码未排序。
 pub(crate) fn decode_qr_in_child(
     imgs: Vec<image::GrayImage>,
@@ -1028,7 +1031,7 @@ pub(crate) fn decode_qr_in_child(
         let mut out = Vec::new();
         stdout.read_to_end(&mut out).map(|_| out)
     });
-    let deadline = Instant::now() + QR_CHILD_WAIT * n.max(1) as u32;
+    let deadline = Instant::now() + QR_CHILD_START + QR_CHILD_WAIT * n as u32;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
@@ -1043,7 +1046,7 @@ pub(crate) fn decode_qr_in_child(
     let _ = writer.join();
     let out = reader.join().ok().and_then(Result::ok);
     match (status, out) {
-        (None, _) => Err(fail("超时，已结束".into())),
+        (None, _) => Err(fail(format!("整批 {n} 张超时（含启动），已结束"))),
         (Some(s), Some(out)) if s.success() => {
             match serde_json::from_slice::<Vec<Vec<xpaste_core::QrCode>>>(&out) {
                 Ok(codes) if codes.len() == n => Ok(codes),

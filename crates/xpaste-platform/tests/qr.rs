@@ -122,7 +122,7 @@ fn child_round_trip() {
     assert!(codes[1].is_empty() && codes[2].is_empty());
 }
 
-/// 截断或尺寸写大的输入报错，不按头里的尺寸分配内存。
+/// 截断、尺寸写大或张数过多的输入报错，不按头里的尺寸分配内存。
 #[test]
 fn child_rejects_truncated_input() {
     let mut input = Vec::new();
@@ -135,6 +135,8 @@ fn child_rejects_truncated_input() {
         .collect::<Vec<_>>();
     assert!(xpaste_platform::read_qr_frames(&mut huge.as_slice()).is_err());
     assert!(xpaste_platform::qr_child(&mut huge.as_slice(), &mut Vec::new()).is_err());
+    // 张数超过 64 直接拒绝
+    assert!(xpaste_platform::read_qr_frames(&mut 65u32.to_le_bytes().as_slice()).is_err());
 }
 
 #[cfg(target_os = "macos")]
