@@ -159,3 +159,165 @@ fn vision_matches_rqrr_on_fixture() {
         );
     }
 }
+
+/// 整批限时：启动余量 3 秒加每张 5 秒（M22 规则 13）。
+#[test]
+fn child_timeout_is_start_plus_per_tile() {
+    use std::time::Duration;
+    assert_eq!(xpaste_platform::qr_child_timeout(0), Duration::from_secs(3));
+    assert_eq!(xpaste_platform::qr_child_timeout(1), Duration::from_secs(8));
+    assert_eq!(
+        xpaste_platform::qr_child_timeout(12),
+        Duration::from_secs(63)
+    );
+    // 不会溢出
+    assert!(xpaste_platform::qr_child_timeout(usize::MAX) > Duration::from_secs(1 << 30));
+}
+
+/// 下面用 /bin/sh（Windows 用 cmd / powershell）冒充找码子进程，模拟真机上难以造出来的各种失败：
+/// 父进程只得到一个错误，不 panic、不卡过限时、不留僵尸进程（M22 规则 13）。
+#[cfg(unix)]
+mod child_failures {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    fn one() -> Vec<image::GrayImage> {
+        vec![image::GrayImage::new(10, 10)]
+    }
+
+    fn run(
+        script: &str,
+        imgs: Vec<image::GrayImage>,
+        timeout: Duration,
+    ) -> Result<Vec<Vec<xpaste_core::QrCode>>, xpaste_platform::OcrError> {
+        xpaste_platform::run_qr_child(sh(script), imgs, timeout)
+    }
+
+    #[test]
+    fn valid_output_is_returned() {
+        let codes = run(
+            "cat >/dev/null; printf '[[]]'",
+            one(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(codes, vec![Vec::<xpaste_core::QrCode>::new()]);
+    }
+
+    #[test]
+    fn non_zero_exit_is_error() {
+        assert!(
+            run(
+                "cat >/dev/null; printf '[[]]'; exit 3",
+                one(),
+                Duration::from_secs(10)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn crash_by_signal_is_error() {
+        assert!(run("cat >/dev/null; kill -9 $$", one(), Duration::from_secs(10)).is_err());
+    }
+
+    #[test]
+    fn garbage_truncated_or_wrong_count_is_error() {
+        for out in ["garbage", "[[]", "", "[]", "[[],[]]"] {
+            let script = format!("cat >/dev/null; printf '{out}'");
+            assert!(
+                run(&script, one(), Duration::from_secs(10)).is_err(),
+                "{out}"
+            );
+        }
+    }
+
+    /// 卡住的子进程到点被结束并回收：按时返回，进程号已不存在（僵尸进程 kill -0 仍会成功）。
+    #[test]
+    fn hang_is_killed_at_timeout_and_reaped() {
+        let pid_file = std::env::temp_dir().join(format!("xpaste-qr-hang-{}", std::process::id()));
+        let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let t0 = Instant::now();
+        assert!(run(&script, one(), Duration::from_millis(500)).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        std::fs::remove_file(&pid_file).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!alive.success(), "子进程 {pid} 没有被回收");
+    }
+
+    /// 子进程没读完就关掉输入，父进程还在写大块数据（broken pipe）：只是失败，不 panic。
+    #[test]
+    fn child_closing_stdin_early_is_error() {
+        let big = vec![image::GrayImage::new(3000, 3000)];
+        assert!(
+            run(
+                "head -c 4 >/dev/null; exit 0",
+                big.clone(),
+                Duration::from_secs(10)
+            )
+            .is_err()
+        );
+        assert!(run("exec 0<&-; exit 3", big, Duration::from_secs(10)).is_err());
+    }
+
+    /// 输出超过上限：只收上限那么多，读掉剩下的，及时报错（不等到超时）。
+    #[test]
+    fn huge_output_is_bounded() {
+        let n = xpaste_platform::QR_CHILD_MAX_OUTPUT * 3;
+        let script = format!("cat >/dev/null; head -c {n} /dev/zero");
+        let t0 = Instant::now();
+        assert!(run(&script, one(), Duration::from_secs(20)).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn missing_program_is_error() {
+        let cmd = Command::new("/nonexistent/xpaste-qr-child");
+        assert!(xpaste_platform::run_qr_child(cmd, one(), Duration::from_secs(1)).is_err());
+    }
+}
+
+/// Windows CI 上的同类检查：cmd / powershell 冒充子进程。
+#[cfg(windows)]
+mod child_failures_windows {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    fn cmd(args: &[&str]) -> Command {
+        let mut c = Command::new(args[0]);
+        c.args(&args[1..]);
+        c
+    }
+
+    fn one() -> Vec<image::GrayImage> {
+        vec![image::GrayImage::new(10, 10)]
+    }
+
+    #[test]
+    fn non_zero_exit_and_garbage_are_errors() {
+        let t = Duration::from_secs(20);
+        assert!(xpaste_platform::run_qr_child(cmd(&["cmd", "/C", "exit 3"]), one(), t).is_err());
+        assert!(
+            xpaste_platform::run_qr_child(cmd(&["cmd", "/C", "echo garbage"]), one(), t).is_err()
+        );
+    }
+
+    #[test]
+    fn hang_is_killed_at_timeout() {
+        let c = cmd(&["powershell", "-NoProfile", "-Command", "Start-Sleep 30"]);
+        let t0 = Instant::now();
+        assert!(xpaste_platform::run_qr_child(c, one(), Duration::from_secs(2)).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    }
+}

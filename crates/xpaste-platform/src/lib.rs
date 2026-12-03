@@ -323,6 +323,91 @@ pub fn qr_child_main() -> i32 {
     }
 }
 
+/// 找码子进程启动的余量（含杀毒软件扫描本程序），另加每张图（块）`QR_CHILD_WAIT`
+const QR_CHILD_START: std::time::Duration = std::time::Duration::from_secs(3);
+/// 找码子进程每张图（块）最多等多久
+const QR_CHILD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// 子进程输出最多收多少字节；正常一批的 JSON 远小于此，超了算输出不对（M22 规则 13）
+pub const QR_CHILD_MAX_OUTPUT: u64 = 4 << 20;
+
+/// 一批 `n` 张图（块）的找码子进程总限时（含启动）：`QR_CHILD_START` 加每张 `QR_CHILD_WAIT`（M22 规则 13）。
+pub fn qr_child_timeout(n: usize) -> std::time::Duration {
+    QR_CHILD_WAIT
+        .saturating_mul(u32::try_from(n).unwrap_or(u32::MAX))
+        .saturating_add(QR_CHILD_START)
+}
+
+/// 跑一次找码子进程（M22 规则 13）：`cmd` 的标准输入按 `write_qr_frames` 写入整批图，标准输出读回 JSON。
+/// 读写各放一个线程，本线程按 `timeout` 等它退出，到点结束并回收（不留僵尸进程）。
+/// 退出码非 0、被信号结束或崩溃、超时、输出超过 `QR_CHILD_MAX_OUTPUT`、不是 JSON 或张数对不上都只算这批图识别失败；
+/// 子进程提前关掉输入（写端 broken pipe）只是写失败，不 panic。日志只记退出状态与字节数。
+/// Windows 用它跑本程序（`windows::decode_qr_in_child`）；两端都编译，macOS 上用 /bin/sh 单测各种失败。
+pub fn run_qr_child(
+    mut cmd: std::process::Command,
+    imgs: Vec<image::GrayImage>,
+    timeout: std::time::Duration,
+) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let fail = |what: String| {
+        log::warn!("二维码子进程{what}");
+        OcrError::Engine("qr child".into())
+    };
+    let n = imgs.len();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| fail(format!("启动失败：{:?}", e.kind())))?;
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(fail("没有管道".into()));
+    };
+    // 子进程卡住时本线程照样能按时结束它
+    let writer = std::thread::spawn(move || write_qr_frames(&mut stdin, &imgs));
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        stdout
+            .by_ref()
+            .take(QR_CHILD_MAX_OUTPUT + 1)
+            .read_to_end(&mut out)?;
+        // 超出上限的部分读掉丢弃：不读的话子进程写满管道会卡到超时
+        std::io::copy(&mut stdout, &mut std::io::sink())?;
+        Ok::<_, std::io::Error>(out)
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // 超时不等读写线程：管道关掉后它们自己结束（子进程留下的孙进程占着管道时 join 会一直等）
+    let Some(status) = status else {
+        return Err(fail(format!("整批 {n} 张超时（含启动），已结束")));
+    };
+    let _ = writer.join();
+    let out = reader.join().ok().and_then(Result::ok);
+    match out {
+        Some(out) if status.success() && out.len() as u64 <= QR_CHILD_MAX_OUTPUT => {
+            match serde_json::from_slice::<Vec<Vec<xpaste_core::QrCode>>>(&out) {
+                Ok(codes) if codes.len() == n => Ok(codes),
+                _ => Err(fail(format!("输出不对：{} 字节", out.len()))),
+            }
+        }
+        Some(out) if status.success() => Err(fail(format!("输出超过 {} 字节", out.len() - 1))),
+        _ => Err(fail(format!("退出：{status}"))),
+    }
+}
+
 /// 行文本与置信度拼成结果；没有行时置信度为 0。
 fn ocr_text(lines: Vec<(String, f32)>) -> OcrText {
     let confidence = if lines.is_empty() {
