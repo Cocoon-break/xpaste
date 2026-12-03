@@ -43,9 +43,19 @@ pub enum AppError {
     Tauri(#[from] tauri::Error),
     #[error(transparent)]
     Opener(#[from] tauri_plugin_opener::Error),
-    /// 截图与贴图读写文件；`io::Error` 的消息不含路径
-    #[error(transparent)]
+    /// 截图、贴图、分割读写文件；消息给用户看（`io_text`），`io::Error` 的消息不含路径
+    #[error("{}", io_text(.0))]
     Io(#[from] std::io::Error),
+}
+
+/// 读写文件失败时给用户看的话：磁盘满、没有权限单独说，其余带上系统给的原因。
+fn io_text(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::StorageFull | K::QuotaExceeded => "磁盘空间不足，文件没能写进去".into(),
+        K::PermissionDenied | K::ReadOnlyFilesystem => "没有权限写入这个位置".into(),
+        _ => format!("读写文件失败：{e}"),
+    }
 }
 
 impl AppError {
@@ -112,6 +122,22 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AppError::ClipboardWrite).unwrap()["message"],
             "写入剪切板失败，请重试"
+        );
+    }
+
+    /// 磁盘满、没有权限等读写失败给用户看中文原因
+    #[test]
+    fn io_errors_have_user_facing_text() {
+        use std::io::{Error, ErrorKind};
+        let msg =
+            |k| serde_json::to_value(AppError::from(Error::from(k))).unwrap()["message"].clone();
+        assert_eq!(msg(ErrorKind::StorageFull), "磁盘空间不足，文件没能写进去");
+        assert_eq!(msg(ErrorKind::PermissionDenied), "没有权限写入这个位置");
+        assert!(
+            msg(ErrorKind::NotFound)
+                .as_str()
+                .unwrap()
+                .starts_with("读写文件失败：")
         );
     }
 

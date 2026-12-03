@@ -1152,13 +1152,23 @@ pub fn clear_pins(dir: &Path) -> std::io::Result<()> {
     clear_dir(dir)
 }
 
-/// 删掉 `dir` 后重建为空目录（`pins/`、`split/` 这类只在本次运行内有效的目录）。
+/// 清空 `dir`（`pins/`、`split/` 这类只在本次运行内有效的目录），没有就建。逐项删：有删不掉的
+/// （Windows 上被别的应用打开着的分割文件）跳过、接着删别的，最后返回第一个错误，由调用方记日志后照常启动（M08 规则 6）。
 pub fn clear_dir(dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    std::fs::create_dir_all(dir)?;
+    let mut first = None;
+    for e in std::fs::read_dir(dir)?.flatten() {
+        // file_type 不跟随符号链接：指向目录的链接只删链接本身
+        let r = if e.file_type().is_ok_and(|t| t.is_dir()) {
+            std::fs::remove_dir_all(e.path())
+        } else {
+            std::fs::remove_file(e.path())
+        };
+        if let Err(err) = r {
+            first.get_or_insert(err);
+        }
     }
-    std::fs::create_dir_all(dir)
+    first.map_or(Ok(()), Err)
 }
 
 const PIN_PREFIX: &str = "pin-";
@@ -1629,17 +1639,35 @@ fn open_pin(
         (o, size),
         native_per_logical(scale, POINTS),
         1.0,
-    )?;
+    )
+    .inspect_err(|_| drop(std::fs::remove_file(&path)))?;
     Ok(n)
 }
 
-/// 建 `pins/` 目录并写入图片字节。
+/// 建 `pins/` 目录并写入图片字节；写不进（磁盘满、没有权限）时不留半张图，错误给用户看（`AppError::Io`）。
 fn write_pin_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    write_pin_file_via(path, bytes, |p, b| std::fs::write(p, b))
+}
+
+fn write_pin_file_via(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(), AppError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, bytes)?;
+    write_whole(path, bytes, write)?;
     Ok(())
+}
+
+/// 用 `write` 写整个文件；失败时删掉写了一半的文件。`write` 注入以便单测磁盘满之类写到一半的失败。
+pub(crate) fn write_whole(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write(path, bytes).inspect_err(|_| drop(std::fs::remove_file(path)))
 }
 
 /// 工作区 `work` 内按 `img_logical`（逻辑尺寸）摆一张图：超过工作区 60% 时等比缩小，居中；返回 `(x, y, w, h)`。
@@ -1706,7 +1734,8 @@ pub fn pin_record_image(
     let n = PIN_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = pin_path(app, n);
     write_pin_file(&path, &png)?;
-    // 面板先收起再上屏（M23 规则 9）；100% 尺寸是 full，窗口按适配后的尺寸打开，页面据此得初始缩放
+    // 图片写不进时到这里已经返回：面板不收起、不开窗口。面板先收起再上屏（M23 规则 9）；
+    // 100% 尺寸是 full，窗口按适配后的尺寸打开，页面据此得初始缩放
     before_open();
     open_pin_window(
         app,
@@ -1716,7 +1745,8 @@ pub fn pin_record_image(
         ((x * k, y * k), (w * k, h * k)),
         k,
         1.0,
-    )?;
+    )
+    .inspect_err(|_| drop(std::fs::remove_file(&path)))?;
     log::info!("shot 历史贴图 {n} {iw}x{ih}");
     Ok(n)
 }
@@ -1724,7 +1754,8 @@ pub fn pin_record_image(
 /// 截图贴图与历史钉图（以及重启恢复）共用：建窗口 `pin-<n>`、摆位置、记 `PIN_STATE`、显示并刷新托盘。
 /// `w0`/`h0`（逻辑）是 100% 尺寸，`(o, size)`（原生单位的窗口左上角与尺寸，同 `pin_bounds`）是窗口此刻的尺寸，`per_logical` 是该屏原生单位与逻辑像素的倍数
 /// （`native_per_logical`）；页面的初始缩放 = `pin_zoom`（截图贴图为 1，缩小适配的历史贴图小于 1，重启恢复的缩放贴图同理）。
-/// `alpha` 为初始透明度；失败时删掉 `path`。
+/// `alpha` 为初始透明度。失败时不删图片：新钉的由调用方删（`open_pin`、`pin_record_image`），
+/// 重启恢复开不出来的要留到下次再试（`pins::restore`）。
 pub(crate) fn open_pin_window(
     app: &AppHandle,
     n: u64,
@@ -1766,11 +1797,9 @@ pub(crate) fn open_pin_window(
         .skip_taskbar(true)
         .always_on_top(true)
         .accept_first_mouse(true)
-        .build()
-        .inspect_err(|_| drop(std::fs::remove_file(path)))?;
+        .build()?;
     if let Err(e) = place(&w, o, size) {
         let _ = w.destroy();
-        let _ = std::fs::remove_file(path);
         return Err(e.into());
     }
     // 隐藏期间新钉的贴图照常显示，并把其他贴图一起显示出来（M23 规则 9）
@@ -2379,6 +2408,54 @@ mod tests {
         assert!(dir.is_dir());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// 启动清空时有删不掉的（Windows 上被别的应用打开着的分割文件，这里用只读目录模拟）：
+    /// 其余照删，目录还在，报错交给调用方记日志后继续启动（M08 规则 6）
+    #[cfg(unix)]
+    #[test]
+    fn clear_dir_skips_entries_it_cannot_delete() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xpaste-clear-locked-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let locked = dir.join("7-1");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("1.png"), b"a").unwrap();
+        std::fs::create_dir_all(dir.join("8-2")).unwrap();
+        std::fs::write(dir.join("8-2").join("1.png"), b"b").unwrap();
+        std::fs::write(dir.join("loose.png"), b"c").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = clear_dir(&dir);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.is_err());
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["7-1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 历史钉图写 pins/<n>.png 写到一半失败（磁盘满）：不留半张图，错误是给用户看的中文；
+    /// 目录建不出来（上一级是个文件）同样报错（M23 规则 9）
+    #[test]
+    fn pin_file_write_failure_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("xpaste-pin-write-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let path = dir.join("pins").join("3.png");
+        let e = write_pin_file_via(&path, b"0123456789", |p, b| {
+            std::fs::write(p, &b[..4])?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), "磁盘空间不足，文件没能写进去");
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir.join("pins")).unwrap();
+        std::fs::write(dir.join("pins"), b"not a dir").unwrap();
+        assert!(write_pin_file(&path, b"png").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
