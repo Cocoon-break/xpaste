@@ -11,7 +11,7 @@ macOS 和 Windows 上免费、开源、纯本地的剪切板历史。<br>截图�
 [![Release](https://img.shields.io/github/v/release/Cocoon-break/xpaste)](https://github.com/Cocoon-break/xpaste/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[官网](https://cocoon-break.github.io/xpaste/) · [下载](#下载) · [使用说明](docs/使用说明.md) · [参与开发](CONTRIBUTING.md)
+[官网](https://xpaste.pctools.top/) · [下载](#下载) · [使用说明](docs/使用说明.md) · [参与开发](CONTRIBUTING.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/demo-dark.webp">
