@@ -949,6 +949,14 @@ pub fn pro_buy(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 用浏览器打开官网的 Pro 介绍页；没有站点地址时界面不显示入口
+#[tauri::command(async)]
+pub fn pro_site(app: AppHandle) -> Result<(), AppError> {
+    let url = license::pro_url().ok_or_else(license::no_site)?;
+    app.opener().open_url(url, None::<&str>)?;
+    Ok(())
+}
+
 /// 用浏览器打开续费页（购买页带上存着的授权码）。授权码只在后端拼进地址，不经过页面；订阅到期被拒后授权码还留着
 #[tauri::command(async)]
 pub fn pro_renew(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {

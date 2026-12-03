@@ -621,6 +621,7 @@ pub fn run() {
             commands::line::pro_unbind,
             commands::line::pro_deactivate,
             commands::line::pro_buy,
+            commands::line::pro_site,
             commands::line::pro_renew,
             commands::line::pro_take_link,
             commands::belt::belt_state,
