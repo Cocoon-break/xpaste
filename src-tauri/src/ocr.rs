@@ -326,32 +326,36 @@ fn recognize(state: &AppState, id: i64) -> (u8, Option<String>, bool) {
     (worst, None, ran)
 }
 
-/// 找记录里所有图片的二维码并合并；过大的图跳过，单张失败只记类别。第二项为是否真的解码过图片（回填据此歇口气）。
+/// 找预览里那张图的二维码（M22 规则 13）：位图记录找 `images/<id>.png`，来自文件的图片记录找预览显示的文件；
+/// 文件记录不找（预览里没有码的区块，多张图的坐标也合不到一起）。长图分块找（`detect_qr_tiled`）。
+/// 过大的图跳过，失败只记类别。第二项为是否真的解码过图片（回填据此歇口气）。
 fn find_codes(state: &AppState, id: i64) -> (Vec<QrCode>, bool) {
-    let mut scanned = false;
-    let per_image = sources(state, id)
-        .iter()
-        .filter(|p| !too_big(p))
-        .inspect(|_| scanned = true)
-        .filter_map(|p| {
-            let bytes = std::fs::read(p).ok()?;
-            xpaste_platform::detect_qr(&bytes, OCR_SIDE)
-                .map_err(|_| log::info!("ocr id={id} 二维码识别失败"))
-                .ok()
-        })
-        .collect();
-    (merge_codes(per_image), scanned)
-}
-
-/// 多张图的二维码合并：内容相同的只留第一个，最多 `MAX_CODES` 个。
-fn merge_codes(per_image: Vec<Vec<QrCode>>) -> Vec<QrCode> {
-    let mut out: Vec<QrCode> = Vec::new();
-    for c in per_image.into_iter().flatten() {
-        if out.len() < MAX_CODES && !out.iter().any(|o| o.text == c.text) {
-            out.push(c);
+    let Some(path) = qr_source(state, id).filter(|p| !too_big(p)) else {
+        return (Vec::new(), false);
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return (Vec::new(), false);
+    };
+    match xpaste_platform::detect_qr_tiled(&bytes, OCR_SIDE) {
+        Ok(mut codes) => {
+            codes.truncate(MAX_CODES);
+            (codes, true)
+        }
+        Err(_) => {
+            log::info!("ocr id={id} 二维码识别失败");
+            (Vec::new(), true)
         }
     }
-    out
+}
+
+/// 预览里显示的那张图：位图，或来自文件的图片记录的第一个文件（同 `get_record`）。
+fn qr_source(state: &AppState, id: i64) -> Option<PathBuf> {
+    let bitmap = state.data_dir.join("images").join(format!("{id}.png"));
+    if bitmap.exists() {
+        return Some(bitmap);
+    }
+    let d = state.store().detail(id).ok()??;
+    crate::assets::preview_image_file(d.summary.kind, &d.files).map(|f| PathBuf::from(&f.path))
 }
 
 fn too_big(path: &Path) -> bool {
@@ -393,23 +397,6 @@ fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn merge_codes_dedups_by_text_and_caps() {
-        let c = |t: &str| QrCode {
-            text: t.into(),
-            x: 0.0,
-            y: 0.0,
-            w: 0.1,
-            h: 0.1,
-        };
-        let many: Vec<_> = (0..30).map(|i| c(&format!("t{i}"))).collect();
-        assert_eq!(
-            merge_codes(vec![vec![c("a"), c("b")], vec![c("a")]]).len(),
-            2
-        );
-        assert_eq!(merge_codes(vec![many]).len(), 20);
-    }
 
     #[test]
     fn fold_state_prefers_failed_then_unsupported_then_skipped() {

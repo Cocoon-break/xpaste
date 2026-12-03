@@ -986,8 +986,8 @@ pub fn ocr_available() -> bool {
 }
 
 /// 二维码识别（rqrr，纯 Rust）。阻塞，只在工作线程调用；返回的码未排序。
-pub fn detect_qr(png: &[u8], max_side_px: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
-    Ok(crate::decode_qr_rqrr(&crate::load_rgba(png, max_side_px)?))
+pub fn detect_qr_rgba(img: &image::RgbaImage) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    crate::decode_qr_rqrr(img)
 }
 
 /// `Windows.Media.Ocr`。阻塞（`RecognizeAsync` 在本线程 `join`），只在工作线程调用。

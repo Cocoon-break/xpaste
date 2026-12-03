@@ -743,8 +743,7 @@ pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, Oc
 
 /// Vision `VNDetectBarcodesRequest`（只认 QR）。`boundingBox` 是左下原点的比例，这里换成左上原点。
 /// 阻塞，只在工作线程调用；返回的码未排序（M22）。
-pub fn detect_qr(png: &[u8], max_side_px: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
-    let img = crate::load_rgba(png, max_side_px)?;
+pub fn detect_qr_rgba(img: &image::RgbaImage) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
     let engine = |what: &str| OcrError::Engine(what.into());
     autoreleasepool(|_| {
         let (w, h) = (img.width() as usize, img.height() as usize);

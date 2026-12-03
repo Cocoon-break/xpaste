@@ -28,9 +28,8 @@ pub fn get_record(
     let Some(mut d) = state.store().detail(id)?.map(crate::assets::detail_dto) else {
         return Ok(None);
     };
-    if d.summary.kind == Kind::Image
-        && d.image.is_none()
-        && let Some(f) = d.files.first().filter(|f| f.exists)
+    if d.image.is_none()
+        && let Some(f) = crate::assets::preview_image_file(d.summary.kind, &d.files)
     {
         let path = std::path::Path::new(&f.path);
         app.asset_protocol_scope().allow_file(path)?;

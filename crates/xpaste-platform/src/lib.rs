@@ -89,17 +89,127 @@ pub fn ocr_png(path: &Path, max_side_px: u32) -> Result<Option<OcrText>, OcrErro
 /// 解码图片字节（按内容识别格式，按 EXIF 方向摆正：识别结果与二维码框对得上预览）并把长边缩到 `max_side` 以内（不放大），RGBA8。
 fn load_rgba(bytes: &[u8], max_side: u32) -> Result<image::RgbaImage, OcrError> {
     let img = xpaste_core::orient::load_oriented(bytes).map_err(|_| OcrError::Decode)?;
-    let img = if img.width().max(img.height()) > max_side {
-        img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
-    } else {
-        img
-    };
-    Ok(img.to_rgba8())
+    Ok(shrink(img, max_side, max_side))
 }
 
-/// 纯 Rust 二维码解码（rqrr）：Windows 的 `detect_qr` 用它，macOS 也编译以便单测。
+/// 等比缩到 `max_w`×`max_h` 以内（不放大），RGBA8。
+fn shrink(img: image::DynamicImage, max_w: u32, max_h: u32) -> image::RgbaImage {
+    if img.width() > max_w || img.height() > max_h {
+        img.resize(max_w, max_h, image::imageops::FilterType::Triangle)
+            .to_rgba8()
+    } else {
+        img.to_rgba8()
+    }
+}
+
+/// 识别选区或图片 PNG 里的二维码：长边缩到 `max_side` 以内整张找（截图找码用）。阻塞，只在工作线程调用；返回的码未排序（M22）。
+pub fn detect_qr(png: &[u8], max_side_px: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    detect_qr_rgba(&load_rgba(png, max_side_px)?)
+}
+
+/// 长图：长边超过短边 2 倍
+fn qr_long(w: u32, h: u32) -> bool {
+    w.max(h) > w.min(h).saturating_mul(2)
+}
+
+/// 一张长图最多分几块找码
+const QR_MAX_TILES: u32 = 12;
+
+/// 长图分块找码的块（`[x, y, 宽, 高]`，像素），不是长图时为整张一块。块沿长边排、宽（或高）同短边，
+/// 长约为短边的 1.5 倍、相邻重叠至少 1/4（码落在接缝上也有一块整个包住它）；块数超过 `QR_MAX_TILES` 时加长每块。
+pub fn qr_tiles(w: u32, h: u32) -> Vec<[u32; 4]> {
+    if w == 0 || h == 0 || !qr_long(w, h) {
+        return vec![[0, 0, w, h]];
+    }
+    let (short, long) = (w.min(h), w.max(h));
+    // 块长 ≥ 长边 / 9 时，步长取块长 3/4 最多 12 块
+    let tile = (short + short / 2).max(long.div_ceil(9)).min(long);
+    let step = (tile * 3 / 4).max(1);
+    let n = ((long - tile).div_ceil(step) + 1).min(QR_MAX_TILES);
+    (0..n)
+        .map(|i| {
+            let p = if n == 1 {
+                0
+            } else {
+                (u64::from(long - tile) * u64::from(i) / u64::from(n - 1)) as u32
+            };
+            if w > h {
+                [p, 0, tile, h]
+            } else {
+                [0, p, w, tile]
+            }
+        })
+        .collect()
+}
+
+/// 块内相对块宽高的码位置换成相对整张图（`whole` 为整张宽高）。
+fn tile_to_whole(c: xpaste_core::QrCode, t: [u32; 4], whole: (u32, u32)) -> xpaste_core::QrCode {
+    let (tx, ty, tw, th) = (t[0] as f32, t[1] as f32, t[2] as f32, t[3] as f32);
+    let (w, h) = (whole.0 as f32, whole.1 as f32);
+    xpaste_core::QrCode {
+        x: (tx + c.x * tw) / w,
+        y: (ty + c.y * th) / h,
+        w: c.w * tw / w,
+        h: c.h * th / h,
+        text: c.text,
+    }
+}
+
+/// 图片记录找二维码（文字识别线程用，M22 规则 13）。普通图片长边缩到 `max_side` 以内整张找；
+/// 长图（长边超过短边 2 倍，如长截图）改为短边缩到 `max_side` 以内、按 `qr_tiles` 分块逐块找，
+/// 免得整张按长边缩小后码的小格只剩一两个像素；坐标换回整张图的 0–1 比例，内容相同的只留第一个。
+/// 阻塞，只在工作线程调用；返回的码未排序。
+pub fn detect_qr_tiled(bytes: &[u8], max_side: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    let img = xpaste_core::orient::load_oriented(bytes).map_err(|_| OcrError::Decode)?;
+    let img = if qr_long(img.width(), img.height()) {
+        let k = f64::from(max_side) / f64::from(img.width().min(img.height()));
+        let fit = |v: u32| ((f64::from(v) * k).round() as u32).max(1);
+        if k < 1.0 {
+            let (w, h) = (fit(img.width()), fit(img.height()));
+            shrink(img, w, h)
+        } else {
+            img.to_rgba8()
+        }
+    } else {
+        shrink(img, max_side, max_side)
+    };
+    let whole = img.dimensions();
+    let tiles = qr_tiles(whole.0, whole.1);
+    let found = if tiles.len() == 1 {
+        detect_qr_rgba(&img)?
+    } else {
+        let mut v = Vec::new();
+        for t in tiles {
+            let part = image::imageops::crop_imm(&img, t[0], t[1], t[2], t[3]).to_image();
+            v.extend(
+                detect_qr_rgba(&part)?
+                    .into_iter()
+                    .map(|c| tile_to_whole(c, t, whole)),
+            );
+        }
+        v
+    };
+    let mut out: Vec<xpaste_core::QrCode> = Vec::new();
+    for c in found {
+        if !out.iter().any(|o| o.text == c.text) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// 纯 Rust 二维码解码（rqrr）：Windows 的 `detect_qr_rgba` 用它，macOS 也编译以便单测。
 /// 坐标为 `grid.bounds` 四个角点的外接矩形，换算成相对图片宽高的 0–1 比例（M22）。
-pub fn decode_qr_rqrr(img: &image::RgbaImage) -> Vec<xpaste_core::QrCode> {
+/// rqrr 解的是任意来源的图片：panic 接住当作这张图识别失败，不带走调用它的长驻线程。
+/// 注意发布版 `panic = "abort"`，接不住，整个应用会退出；这里只保护开发与测试构建。
+pub fn decode_qr_rqrr(img: &image::RgbaImage) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rqrr_codes(img))).map_err(|_| {
+        log::warn!("二维码解码 panic {}x{}", img.width(), img.height());
+        OcrError::Engine("rqrr panic".into())
+    })
+}
+
+fn rqrr_codes(img: &image::RgbaImage) -> Vec<xpaste_core::QrCode> {
     let (w, h) = (img.width() as f32, img.height() as f32);
     let gray = image::DynamicImage::ImageRgba8(img.clone()).to_luma8();
     rqrr::PreparedImage::prepare(gray)
@@ -253,6 +363,59 @@ mod tests {
             1000
         ));
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn qr_tiles_single_tile_unless_long() {
+        assert_eq!(super::qr_tiles(1000, 1500), vec![[0, 0, 1000, 1500]]);
+        assert_eq!(super::qr_tiles(2000, 1000), vec![[0, 0, 2000, 1000]]);
+        assert_eq!(super::qr_tiles(0, 50), vec![[0, 0, 0, 50]]);
+    }
+
+    /// 相邻块至少重叠 1/4，首块从 0 开始、末块到边
+    fn assert_covers(t: &[[u32; 4]], long: u32, axis: usize) {
+        let len = t[0][axis + 2];
+        assert!(t.len() > 1 && t.len() <= 12, "{}", t.len());
+        assert_eq!(t[0][axis], 0);
+        assert_eq!(t.last().unwrap()[axis] + len, long);
+        for p in t.windows(2) {
+            assert!((p[1][axis] - p[0][axis]) * 4 <= len * 3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn qr_tiles_cover_long_images_with_overlap() {
+        let tall = super::qr_tiles(1080, 7900);
+        assert!(
+            tall.iter()
+                .all(|r| r[0] == 0 && r[2] == 1080 && r[3] == 1620)
+        );
+        assert_covers(&tall, 7900, 1);
+        let wide = super::qr_tiles(7900, 1080);
+        assert!(
+            wide.iter()
+                .all(|r| r[1] == 0 && r[3] == 1080 && r[2] == 1620)
+        );
+        assert_covers(&wide, 7900, 0);
+        // 极窄的图块数到上限：块加长，仍重叠
+        let thin = super::qr_tiles(100, 8000);
+        assert!(thin[0][3] > 150);
+        assert_covers(&thin, 8000, 1);
+    }
+
+    #[test]
+    fn tile_code_maps_back_to_whole_image() {
+        let c = xpaste_core::QrCode {
+            text: "a".into(),
+            x: 0.5,
+            y: 0.25,
+            w: 0.1,
+            h: 0.2,
+        };
+        let m = super::tile_to_whole(c, [0, 1000, 1000, 2000], (1000, 4000));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(near(m.x, 0.5) && near(m.y, 0.375), "{m:?}");
+        assert!(near(m.w, 0.1) && near(m.h, 0.1), "{m:?}");
     }
 
     #[test]
