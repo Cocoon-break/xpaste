@@ -23,7 +23,7 @@ import {
   onShotNeedPermission,
   onTranslateDelta,
 } from './api/events';
-import { lineDragDrop, lineDragHover, lineHangFromPanel, lineHide, lineSideHint, onLineChanged, onLineHangSelected, onProLink, proActivate, proBuy, proDeactivate, proStatus, proTakeLink, proUnbind, type LineView } from './api/line';
+import { lineDragDrop, lineDragHover, lineHangFromPanel, lineHide, lineSideHint, onLineChanged, onLineHangSelected, onProLink, proActivate, proBuy, proDeactivate, proRenew, proStatus, proTakeLink, proUnbind, type LineView } from './api/line';
 import { beltPut, onBeltPutSelected } from './api/belt';
 import { mixerDefaults, mixerPut, onMixerPutSelected } from './api/mixer';
 import { memeLibraryStats, memeOpen, memeOpenScene, memeTaskOpen, memeTasks, memeTestImage, onMemeBack, onMemeReveal, onMemeTasks, type TaskView } from './api/meme';
@@ -2468,7 +2468,7 @@ lineSideEl.addEventListener('change', (e) => {
 // 设置“Pro”：概览（授权卡片 + 功能清单）和授权、各功能的子页。切到别的标签再回来停在原来的子页，重新打开设置回到概览。
 // focus：undefined 时进子页聚焦“‹ Pro”、回概览聚焦刚才那一行；null 不动焦点（由调用方聚焦具体控件）
 const proPages = [...document.querySelectorAll<HTMLElement>('#st-pro .pro-page')];
-const proLicEl = $('#proLic'), proLicBuy = $<HTMLButtonElement>('#proLicBuy'), proLicCode = $<HTMLButtonElement>('#proLicCode'), proLicManage = $<HTMLButtonElement>('#proLicManage');
+const proLicEl = $('#proLic'), proLicBuy = $<HTMLButtonElement>('#proLicBuy'), proLicRenew = $<HTMLButtonElement>('#proLicRenew'), proLicCode = $<HTMLButtonElement>('#proLicCode'), proLicManage = $<HTMLButtonElement>('#proLicManage');
 const lineOnQuick = $<HTMLInputElement>('#lineOnQuick'), beltOnQuick = $<HTMLInputElement>('#beltOnQuick');
 // 搅拌机：总开关、快捷键与配方列表都是草稿，保存时写回。自带配方的默认值第一次打开设置时取
 const mixerOnIn = $<HTMLInputElement>('#mixerOn'), mixerOnQuick = $<HTMLInputElement>('#mixerOnQuick');
@@ -2535,6 +2535,7 @@ function paintProHome() {
   $('#proLicTitle').textContent = c.title;
   $('#proLicSub').textContent = c.sub;
   proLicBuy.hidden = !c.buy;
+  proLicRenew.hidden = !c.renew;
   proLicCode.hidden = !c.code;
   proLicManage.hidden = !c.manage;
   lineOnQuick.checked = draftLineEnabled;
@@ -2749,6 +2750,11 @@ proLicManage.addEventListener('click', () => proGo('proLicPage'));
 proLicBuy.addEventListener('click', () => void proBuy().catch((err: AppError) => {
   proGo('proLicPage', null);
   paintProErr(err.message);
+}));
+// 续费：后端带上存着的授权码打开购买页。出错写在授权页：已授权时输入框藏着，写在停用按钮下面
+proLicRenew.addEventListener('click', () => void proRenew().catch((err: AppError) => {
+  proGo('proLicPage', null);
+  (S.line.pro.state === 'licensed' ? paintProOffErr : paintProErr)(err.message);
 }));
 // 在输入框里按 Enter 是激活，不是保存设置
 proCodeIn.addEventListener('keydown', (e) => {

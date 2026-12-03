@@ -68,6 +68,8 @@ pub enum Pro {
         email: String,
         /// 买断授权适用的大版本；订阅没有
         major: Option<u32>,
+        /// 订阅付费到哪天，Unix 秒；买断的、授权服务还没发这一项的旧凭证为 None
+        until: Option<i64>,
     },
     /// 试用已结束；存着的授权用不了时 `reason` 是原因（凭证过期要联网续期、被授权服务拒绝、只适用于旧的大版本），
     /// 没有激活过为 None

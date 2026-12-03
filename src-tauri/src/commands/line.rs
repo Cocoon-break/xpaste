@@ -949,6 +949,22 @@ pub fn pro_buy(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 用浏览器打开续费页（购买页带上存着的授权码）。授权码只在后端拼进地址，不经过页面；订阅到期被拒后授权码还留着
+#[tauri::command(async)]
+pub fn pro_renew(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    let code = state
+        .line()
+        .code()
+        .ok_or_else(|| AppError::License("没有存着的授权码".into()))?;
+    let url = license::site()
+        .and_then(|s| license::renew_url(&s, &code))
+        .ok_or_else(license::no_site)?;
+    // 打不开时的系统错误里可能带着地址，不往页面传
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| AppError::License("没能打开浏览器".into()))
+}
+
 /// 取走 `xpaste://activate?code=…` 带来的授权码（只给一次），没有为 null
 #[tauri::command]
 pub fn pro_take_link() -> Option<String> {

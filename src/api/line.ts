@@ -40,11 +40,11 @@ export interface NoteDto extends Note {
 }
 
 /** Pro 状态：试用剩余天数（不足一天按一天）、授权邮箱与适用的大版本（订阅没有，为 null）；
- *  试用结束时 `reason` 是存着的授权用不了的原因（要联网续期、被授权服务拒绝、只适用于旧的大版本），没激活过为 null */
+ *  `until` 是订阅付费到哪天（Unix 秒），买断的和旧凭证为 null；试用结束时 `reason` 是存着的授权用不了的原因（要联网续期、被授权服务拒绝、只适用于旧的大版本），没激活过为 null */
 export type Pro =
   | { state: 'unavailable' }
   | { state: 'trial'; daysLeft: number }
-  | { state: 'licensed'; email: string; major: number | null }
+  | { state: 'licensed'; email: string; major: number | null; until: number | null }
   | { state: 'expired'; reason: string | null };
 
 export interface LineView {
@@ -129,6 +129,8 @@ export const proUnbind = (code: string, deviceId: number) => invoke<void>('pro_u
 export const proDeactivate = () => invoke<Pro>('pro_deactivate');
 /** 用浏览器打开购买页 */
 export const proBuy = () => invoke<void>('pro_buy');
+/** 用浏览器打开续费页：后端把存着的授权码拼进地址，页面拿不到授权码 */
+export const proRenew = () => invoke<void>('pro_renew');
 /** 取走 `xpaste://activate?code=…` 带来的授权码（只给一次），没有为 null */
 export const proTakeLink = () => invoke<string | null>('pro_take_link');
 
