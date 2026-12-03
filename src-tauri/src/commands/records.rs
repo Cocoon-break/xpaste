@@ -34,12 +34,8 @@ pub fn get_record(
     {
         let path = std::path::Path::new(&f.path);
         app.asset_protocol_scope().allow_file(path)?;
-        // 补全线程只给位图写尺寸，文件引用读文件头；HEIC 等读不出时为 0
-        let (w, h) = image::ImageReader::open(path)
-            .and_then(|r| r.with_guessed_format())
-            .ok()
-            .and_then(|r| r.into_dimensions().ok())
-            .unwrap_or((0, 0));
+        // 补全线程只给位图写尺寸，文件引用读文件头（按 EXIF 方向摆正）；HEIC 等读不出时为 0
+        let (w, h) = xpaste_core::orient::oriented_dimensions(path).unwrap_or((0, 0));
         d.image = Some(ImageInfo {
             src: crate::assets::asset_url(path),
             w,
@@ -343,7 +339,7 @@ fn live_images(state: &AppState, ids: &[i64]) -> Result<Vec<PathBuf>, AppError> 
     ids.iter().map(|&id| live_image(state, id)).collect()
 }
 
-/// 读各图尺寸（只读文件头，不解码）并排版；有边长为 0 的图报损坏，超出上限报太大。
+/// 读各图尺寸（只读文件头，不解码；按 EXIF 方向摆正，同预览）并排版；有边长为 0 的图报损坏，超出上限报太大。
 fn collage_layout(
     state: &AppState,
     ids: &[i64],
@@ -356,10 +352,7 @@ fn collage_layout(
     let sizes = paths
         .iter()
         .map(|p| {
-            image::ImageReader::open(p)
-                .and_then(|r| r.with_guessed_format())
-                .ok()
-                .and_then(|r| r.into_dimensions().ok())
+            xpaste_core::orient::oriented_dimensions(p)
                 .filter(|&(w, h)| w > 0 && h > 0)
                 .ok_or_else(|| AppError::Invalid("有图片已损坏，读不出尺寸".into()))
         })
@@ -423,8 +416,9 @@ pub struct SplitPlan {
     pub bands: Vec<(u32, u32)>,
 }
 
+/// 解码并按 EXIF 方向摆正（同预览里看到的方向）。
 fn open_rgba(path: &Path) -> Result<image::RgbaImage, AppError> {
-    image::open(path)
+    xpaste_core::orient::open_oriented(path)
         .map(|i| i.to_rgba8())
         .map_err(|_| AppError::Invalid("图片已损坏，读不出内容".into()))
 }
@@ -551,7 +545,7 @@ pub async fn split_save(
 
 fn compose_png(paths: &[PathBuf], opts: &CollageOpts) -> Result<Vec<u8>, AppError> {
     let open = |p: &Path| {
-        image::open(p)
+        xpaste_core::orient::open_oriented(p)
             .map(|i| i.to_rgba8())
             .map_err(|_| AppError::Invalid("有图片已损坏，读不出内容".into()))
     };

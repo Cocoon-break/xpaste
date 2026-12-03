@@ -1673,10 +1673,8 @@ pub fn pin_record_image(
     src: &Path,
     before_open: impl FnOnce(),
 ) -> Result<u64, AppError> {
-    let (iw, ih) = image::ImageReader::open(src)
-        .and_then(|r| r.with_guessed_format())
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
+    // 尺寸与像素都按 EXIF 方向摆正，同面板预览（照片类 JPEG 常带方向）
+    let (iw, ih) = xpaste_core::orient::oriented_dimensions(src)
         .filter(|&(w, h)| w > 0 && h > 0)
         .ok_or_else(|| AppError::Invalid("图片已损坏，读不出尺寸".into()))?;
     let bytes = std::fs::read(src).map_err(|_| AppError::FileMissing)?;
@@ -1685,7 +1683,7 @@ pub fn pin_record_image(
         bytes
     } else {
         let mut out = Vec::new();
-        image::load_from_memory(&bytes)
+        xpaste_core::orient::load_oriented(&bytes)
             .and_then(|i| i.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png))
             .map_err(|_| AppError::Invalid("图片已损坏，读不出内容".into()))?;
         out

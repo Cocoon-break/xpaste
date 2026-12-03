@@ -86,9 +86,9 @@ pub fn ocr_png(path: &Path, max_side_px: u32) -> Result<Option<OcrText>, OcrErro
     ocr_png_bytes(&bytes, max_side_px)
 }
 
-/// 解码图片字节（按内容识别格式）并把长边缩到 `max_side` 以内（不放大），RGBA8。
+/// 解码图片字节（按内容识别格式，按 EXIF 方向摆正：识别结果与二维码框对得上预览）并把长边缩到 `max_side` 以内（不放大），RGBA8。
 fn load_rgba(bytes: &[u8], max_side: u32) -> Result<image::RgbaImage, OcrError> {
-    let img = image::load_from_memory(bytes).map_err(|_| OcrError::Decode)?;
+    let img = xpaste_core::orient::load_oriented(bytes).map_err(|_| OcrError::Decode)?;
     let img = if img.width().max(img.height()) > max_side {
         img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
     } else {
