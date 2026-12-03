@@ -567,6 +567,9 @@ async function exportPng(sel: Rect, maxSide = Infinity): Promise<Blob> {
   const k = Math.min(1, maxSide / Math.max(sw, sh));
   const dw = Math.max(1, Math.round(sw * k)), dh = Math.max(1, Math.round(sh * k));
   const out = mk(dw, dh), oc = out.getContext('2d')!;
+  // 缩小时用高质量插值，码的小格不至于糊掉或丢掉
+  oc.imageSmoothingEnabled = true;
+  oc.imageSmoothingQuality = 'high';
   oc.drawImage(frozen, sx, sy, sw, sh, 0, 0, dw, dh);
   oc.drawImage(ink, sx, sy, sw, sh, 0, 0, dw, dh);
   const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/png'));

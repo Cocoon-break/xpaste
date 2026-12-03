@@ -884,6 +884,8 @@ pinScreenBtn.addEventListener('click', () => S.sel !== null && pinScreen(S.sel))
 splitBtn.addEventListener('click', () => S.sel !== null && enterSplit(S.sel));
 splitBack.addEventListener('click', exitSplit);
 function renderPreview(fade = false) {
+  // 预览重画会换掉拼接选项按钮：开着的选项弹层没了锚点，先收起
+  if (coMenu.dataset.open === 'true') closeMenu(false);
   const r = S.sel === null ? undefined : S.records.get(S.sel);
   // 分割中选中的记录没变就不动；变了（切记录、多选、被删）即退出
   if (split) {
