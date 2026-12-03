@@ -106,6 +106,7 @@ mod tests {
                 lines: None,
                 url: None,
                 file_count: None,
+                meme: None,
                 qr_count: 0,
             },
             text: None,

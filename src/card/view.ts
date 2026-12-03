@@ -14,6 +14,8 @@ export type CardState =
     engine: string;
     text: string;
     noAccess: boolean;
+    /** Windows：前台是管理员窗口，翻译的是剪切板里的文字 */
+    elevated?: boolean;
     other: Engine | null;
     error?: string;
     errorKind?: string;
@@ -66,7 +68,8 @@ export function cardInner(s: Exclude<CardState, { kind: 'blocked' }>, wide?: boo
   // 缺语言包时多半是认错了原文语言：给几种语言，点了按它重翻
   const alt = s.kind === 'fail' && s.errorKind === 'translatePack' && s.alt?.length
     ? `<div class="c-alt">认错了语言？原文是${s.alt.map((c) => btn('from', LANG_LABEL[c] ?? c, ` data-lang="${c}"`)).join('')}</div>` : '';
-  const note = s.noAccess ? `<div class="c-note"><span>没有辅助功能权限，翻译的是剪切板里的文字</span>${btn('access', '前往授权')}</div>` : '';
+  const note = s.noAccess ? `<div class="c-note"><span>没有辅助功能权限，翻译的是剪切板里的文字</span>${btn('access', '前往授权')}</div>`
+    : s.elevated ? '<div class="c-note"><span>这个窗口以管理员身份运行，取不到选中的文字，翻译的是剪切板里的文字</span></div>' : '';
   let foot: string;
   if (s.copied) foot = '<div class="c-foot"><span class="c-ok" role="status">已复制译文</span></div>';
   else {

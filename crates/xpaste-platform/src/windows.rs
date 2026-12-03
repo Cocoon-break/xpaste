@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,9 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetThreadId, OpenProcess,
@@ -65,25 +68,27 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LBUTTON, VK_LWIN, VK_MENU,
-    VK_RBUTTON, VK_RWIN, VK_SHIFT,
+    VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{
     GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName,
 };
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SHDefExtractIconW,
-    SIIGBF_THUMBNAILONLY, ShellLink,
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
+    IShellItemImageFactory, IShellLinkW, SHAppBarMessage, SHCreateItemFromParsingName,
+    SHDefExtractIconW, SIIGBF_THUMBNAILONLY, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW,
     EVENT_SYSTEM_FOREGROUND, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetIconInfo, GetMessageW, GetWindowLongW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, HC_ACTION, HICON, HWND_MESSAGE, ICONINFO, InternalGetWindowText,
-    IsIconic, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
-    MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLIPBOARDUPDATE, WM_QUIT, WM_USER,
+    GetWindowThreadProcessId, HC_ACTION, HICON, HOOKPROC, HWND_MESSAGE, ICONINFO,
+    InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+    PostThreadMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetForegroundWindow,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWS_HOOK_ID, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_CLIPBOARDUPDATE, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
     WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -100,11 +105,11 @@ use crate::winfmt::{
     Foreground, SCROLL_MARK, VideoProps, bgra_to_opaque_rgba, bgra_to_png, bgra_to_png_within,
     bitmap_from_flavors, cf_html_fragment, file_description_query, foreground_target,
     formats_to_read, is_desktop_class, is_shell_tray_class, is_user_input, join_ocr_words,
-    parse_hdrop, png_to_dib, standard_format_id, standard_format_name, video_meta_from_props,
-    write_bytes,
+    parse_hdrop, png_to_dib, rotate_rect, standard_format_id, standard_format_name,
+    video_meta_from_props, words_to_line, write_bytes,
 };
 use crate::{
-    Frame, OcrError, OcrText, PIN_TITLE_PREFIX, PackStatus, PasteBlock, PlatformError,
+    Frame, OcrError, OcrLine, OcrText, PIN_TITLE_PREFIX, PackStatus, PasteBlock, PlatformError,
     SysTranslateError, WinRect,
 };
 
@@ -192,14 +197,27 @@ fn listen() -> windows::core::Result<()> {
     Ok(())
 }
 
+thread_local! {
+    /// 监听线程上最后处理过的剪切板序号
+    static HANDLED: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_CLIPBOARDUPDATE {
+        // Office、远程桌面等一次复制分几轮写，连发几次通知：等一下再读序号，排着的几条读到的是同一个，只处理一次
+        // （不然使用次数虚高、传送带收两件、昂贵的读取跑几遍）
+        thread::sleep(Duration::from_millis(40));
         let seq = change_count();
+        if HANDLED.with(|h| h.replace(seq)) == seq {
+            return LRESULT(0);
+        }
         ON_CHANGE.with(|c| {
             if let Some(f) = c.get() {
                 f(seq);
             }
         });
+        // 读的时候来源应用才渲染出延迟的格式，序号又加了一：这一下不是新的复制，跟着来的通知不再处理
+        HANDLED.with(|h| h.set(change_count()));
         return LRESULT(0);
     }
     // SAFETY: 原样转发给系统默认窗口过程
@@ -211,13 +229,15 @@ struct ClipboardGuard;
 
 impl ClipboardGuard {
     fn open() -> Result<Self, PlatformError> {
-        for attempt in 0..5 {
+        // 复制的那一刻系统的剪切板历史（Win+V）、远程桌面、别的剪切板工具都在开剪切板：逐次加长间隔，
+        // 最多约 0.7 s（原来 5 × 20 ms 常常错过，这次复制就丢了）
+        for attempt in 0..8u64 {
             // SAFETY: 不关联窗口打开剪切板，成功后由 Drop 关闭
             if unsafe { OpenClipboard(None) }.is_ok() {
                 return Ok(Self);
             }
-            if attempt < 4 {
-                thread::sleep(Duration::from_millis(20));
+            if attempt < 7 {
+                thread::sleep(Duration::from_millis(20 * (attempt + 1)));
             }
         }
         Err(PlatformError::Clipboard("剪切板被其他程序占用".into()))
@@ -253,6 +273,11 @@ fn with_global<R>(_guard: &ClipboardGuard, format: u32, f: impl FnOnce(&[u8]) ->
     }
 }
 
+/// 文件还在、且不在系统临时目录里（别的应用随手放、很快会删的）
+fn usable_file(p: &std::path::Path) -> bool {
+    !p.starts_with(std::env::temp_dir()) && p.exists()
+}
+
 /// `skip_sensitive` 为真时，敏感内容只返回标记、不读取内容；为假时照常读取，仍标记 `sensitive`。
 ///
 /// 读取全部格式（`winfmt::formats_to_read` 筛过的）会触发来源应用的延迟渲染；
@@ -268,6 +293,8 @@ pub fn read_snapshot(skip_sensitive: bool) -> Result<Option<Snapshot>, PlatformE
             RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
         )
     };
+    // SAFETY: 参数为静态宽字符串。KeePass 一类老的密码工具只放这个标记
+    let viewer_ignore = unsafe { RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")) };
     let mut formats = Vec::new();
     let mut format = 0;
     loop {
@@ -282,6 +309,7 @@ pub fn read_snapshot(skip_sensitive: bool) -> Result<Option<Snapshot>, PlatformE
         return Ok(None);
     }
     let sensitive = formats.contains(&exclude)
+        || formats.contains(&viewer_ignore)
         || (formats.contains(&history)
             && with_global(&guard, history, crate::decode::dword_is_zero) == Some(true));
     if sensitive && skip_sensitive {
@@ -329,6 +357,18 @@ pub fn read_snapshot(skip_sensitive: bool) -> Result<Option<Snapshot>, PlatformE
             file_paths.push(p);
         }
     }
+    // Firefox“复制图片”、聊天软件复制图片时同时给位图和一个临时文件路径：临时文件很快被删，按文件记就预览、粘贴不了。
+    // 有位图且路径都不可用（不存在，或在系统临时目录里）时丢掉路径按位图记（同 macOS，M02 规则 4 补充）。
+    // 没有位图就不碰文件：网络盘上的路径查一次可能很慢
+    if !file_paths.is_empty()
+        && flavors
+            .iter()
+            .any(|f| matches!(f.format.as_str(), "PNG" | "CF_DIB" | "CF_DIBV5"))
+        && !file_paths.iter().any(|p| usable_file(p))
+    {
+        file_paths.clear();
+        flavors.retain(|f| !matches!(f.format.as_str(), "CF_HDROP" | "FileNameW" | "FileName"));
+    }
     let bitmap = file_paths
         .is_empty()
         .then(|| bitmap_from_flavors(&flavors))
@@ -370,6 +410,11 @@ pub fn frontmost_app() -> Option<AppInfo> {
     owner
         .and_then(app_of_window)
         .or_else(|| app_of_window(unsafe { GetForegroundWindow() }))
+}
+
+/// 窗口所属应用的名称（同 `frontmost_app().name` 的口径）；窗口失效、取不到时为 None
+pub fn window_app_name(hwnd: isize) -> Option<String> {
+    app_of_window(HWND(hwnd as *mut _)).map(|a| a.name)
 }
 
 fn app_of_window(hwnd: HWND) -> Option<AppInfo> {
@@ -464,12 +509,28 @@ pub fn write(flavors: &[Flavor]) -> Result<u64, PlatformError> {
     if flavors.iter().all(|f| f.format.is_empty()) {
         return Err(PlatformError::Clipboard("没有可写入的格式".into()));
     }
+    // 有 PNG 的记录不存位图（`formats_to_read`）：写回时补一份，只认位图的老应用照样能贴
+    let dib = (!flavors
+        .iter()
+        .any(|f| matches!(f.format.as_str(), "CF_DIB" | "CF_DIBV5")))
+    .then(|| flavors.iter().find(|f| f.format == "PNG"))
+    .flatten()
+    .and_then(|f| crate::winfmt::png_to_dib(&f.data))
+    .map(|data| Flavor {
+        item: 0,
+        format: "CF_DIB".into(),
+        data,
+    });
+    let flavors: Vec<&Flavor> = flavors.iter().chain(dib.as_ref()).collect();
     let guard = ClipboardGuard::open()?;
     // SAFETY: 剪切板已打开
     unsafe { EmptyClipboard() }
         .map_err(|e| PlatformError::Clipboard(format!("清空剪切板失败：{e}")))?;
     let mut written = 0;
-    for f in flavors.iter().filter(|f| !f.format.is_empty()) {
+    for f in flavors
+        .iter()
+        .filter(|f| !f.format.is_empty() && f.format != crate::winfmt::DROP_EFFECT)
+    {
         let id = standard_format_id(&f.format).unwrap_or_else(|| {
             let wide: Vec<u16> = f.format.encode_utf16().chain([0]).collect();
             // SAFETY: wide 以 NUL 结尾，调用期间有效
@@ -692,34 +753,187 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
-/// 一次改窗口的位置和大小（物理像素），不激活、不动层级（贴图缩放、遮罩摆放，M23 规则 9）。
-/// `x`、`y` 是窗口外框左上角（同 tao 的 set_outer_position），`cx`、`cy` 是客户区大小（同 tao 的
-/// set_inner_size）：没关阴影的无边框窗口（贴图）外框比客户区多出看不见的阴影边，按当前外框与客户区之差补上，
-/// 否则贴图每次都比图片小几像素、以光标为锚的缩放也对不准。
-/// 分两步（先挪再改尺寸）时贴图滚轮缩放每一步都会跳一下。挪到 DPI 不同的屏时系统发 WM_DPICHANGED，
-/// tao 会按新 DPI 把窗口尺寸再缩放一遍，阴影边宽度也随 DPI 变；这时重新量差值、按同一矩形再设一次
-/// （同屏缩放不走第二次）。只在窗口所属线程（主线程）调用；hwnd 失效时什么也不做。
+/// 窗口客户区在屏幕上的矩形 (x, y, w, h)，物理像素（同 `pointer_position`）。只读查询，不发消息，任何线程都能调；hwnd 失效时为 None。
+pub fn client_screen_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let h = HWND(hwnd as *mut _);
+    let mut r = RECT::default();
+    let mut p = POINT::default();
+    // SAFETY: r、p 是本地变量；hwnd 失效时调用失败
+    unsafe {
+        GetClientRect(h, &mut r).ok()?;
+        ClientToScreen(h, &mut p).ok().ok()?;
+    }
+    Some((p.x, p.y, r.right - r.left, r.bottom - r.top))
+}
+
+/// 窗口此刻的缩放（DPI / 96），页面的 devicePixelRatio 跟着它。只读查询，任何线程都能调；hwnd 失效时为 None。
+pub fn window_scale(hwnd: isize) -> Option<f64> {
+    // SAFETY: 只读查询；hwnd 失效时返回 0
+    let dpi = unsafe { GetDpiForWindow(HWND(hwnd as *mut _)) };
+    (dpi > 0).then(|| f64::from(dpi) / 96.0)
+}
+
+/// 把已经显示着的窗口提到同一层（置顶窗口在置顶的那些里）最上面，不激活、不动位置尺寸。
+/// `ShowWindow(SW_SHOWNOACTIVATE)` 不改已显示窗口的上下顺序。hwnd 失效时什么也不做。
+pub fn raise_no_activate(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    // SAFETY: hwnd 失效时调用失败而不会崩溃
+    unsafe {
+        let _ = SetWindowPos(
+            HWND(hwnd as *mut _),
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// 把窗口的客户区一次摆到屏幕上 (x, y)、大小 `cx`×`cy`（物理像素，同 `pointer_position`），不分两步（先挪再改尺寸时
+/// 贴图滚轮缩放、贴着屏幕右边改宽都会跳一下），不激活、不动层级（M23 规则 9）。没关阴影的无边框窗口（贴图、表情包、改字，tao 默认）
+/// 外框比客户区大一圈看不见的阴影边，按此刻外框与客户区四边之差补上，否则窗口小一圈、内容也偏开阴影边那么宽；
+/// 关了阴影的窗口外框即客户区。挪到 DPI 不同的屏时系统发 WM_DPICHANGED，tao 会按新 DPI 把窗口尺寸再缩放一遍，
+/// 阴影边宽度也随 DPI 变：这时重新量、按同一矩形再设一次（同屏不走第二次）。只在窗口所属线程（主线程）调用；hwnd 失效时什么也不做。
 pub fn set_window_rect(hwnd: isize, x: i32, y: i32, cx: i32, cy: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
     };
-    let hwnd = HWND(hwnd as *mut _);
-    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-    // SAFETY: hwnd 失效时调用失败而不会崩溃；失败时窗口保持原样，不是要上报的错误
-    let set = || unsafe {
-        let (mut win, mut cli) = (RECT::default(), RECT::default());
-        let rect = |r: RECT| [r.left, r.top, r.right, r.bottom];
-        let win = GetWindowRect(hwnd, &mut win).is_ok().then(|| rect(win));
-        let cli = GetClientRect(hwnd, &mut cli).is_ok().then(|| rect(cli));
-        let (w, h) = crate::winfmt::window_size_for_client(win, cli, cx, cy);
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, flags);
+    let h = HWND(hwnd as *mut _);
+    let set = || {
+        let mut win = RECT::default();
+        // SAFETY: win 是本地变量；hwnd 失效时调用失败
+        let win = unsafe { GetWindowRect(h, &mut win) }
+            .is_ok()
+            .then_some([win.left, win.top, win.right, win.bottom]);
+        let cli = client_screen_rect(hwnd).map(|(l, t, w, h)| [l, t, l + w, t + h]);
+        let (x, y, w, h2) = crate::winfmt::window_rect_for_client(win, cli, x, y, cx, cy);
+        // SAFETY: hwnd 失效时调用失败而不会崩溃；失败时窗口保持原样，不是要上报的错误
+        unsafe {
+            let _ = SetWindowPos(h, None, x, y, w, h2, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     };
-    // SAFETY: 只读查询
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    // SAFETY: 只读查询；hwnd 失效时返回 0
+    let dpi = unsafe { GetDpiForWindow(h) };
     set();
-    if unsafe { GetDpiForWindow(hwnd) } != dpi {
+    if unsafe { GetDpiForWindow(h) } != dpi {
         set();
     }
+}
+
+/// 浮层窗口（晾衣绳、传送带、搅拌机）不进 Alt+Tab：扩展样式补上 WS_EX_TOOLWINDOW、去掉 WS_EX_APPWINDOW；
+/// 点它不激活（WS_EX_NOACTIVATE，同 macOS 不激活的面板）：点便签、卡片不抢走用户应用的前台和键盘，要键盘时由
+/// `SetForegroundWindow` 明确去拿（M31 技术注意、M32）。tao 每次改窗口状态（显示、点穿）
+/// 都按自己的标记整个重写扩展样式，所以另挂一个窗口子类，在 WM_STYLECHANGING 里每次改回来。窗口还没显示时、在它所在的线程（主线程）调用。
+pub fn tool_window(hwnd: isize) {
+    set_tool_style(hwnd, THROUGH_UNSET);
+}
+
+/// 子类的参考数据：点击穿透没经 `click_through` 设过（不动 tao 设的）、穿透、接收
+const THROUGH_UNSET: usize = 0;
+const THROUGH_ON: usize = 1;
+const THROUGH_OFF: usize = 2;
+const SEE_THROUGH: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+
+/// 浮层窗口的扩展样式：带 WS_EX_TOOLWINDOW、WS_EX_NOACTIVATE，不带 WS_EX_APPWINDOW，点击穿透按 `through`（同 tao：分层 + 透明两位一起）
+fn tool_ex_style(ex: u32, through: usize) -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_NOACTIVATE};
+    let ex = (ex | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) & !WS_EX_APPWINDOW.0;
+    match through {
+        THROUGH_ON => ex | SEE_THROUGH,
+        THROUGH_OFF => ex & !SEE_THROUGH,
+        _ => ex,
+    }
+}
+
+/// 浮层窗口的点击穿透，不经 tao 的 `set_ignore_cursor_events`：浮层经 `show_no_activate` 上屏，tao 的可见标记仍是隐藏，
+/// 它改任何窗口标记都会先 `ShowWindow(SW_HIDE)`，光标一碰到便签、按钮窗口就没了，点击落到下面的应用。
+/// 记在子类里，之后 tao 重写扩展样式（显示、隐藏）时也保持。在窗口所在的线程（主线程）调用，同时带上 `tool_window` 的样式。
+pub fn click_through(hwnd: isize, on: bool) {
+    set_tool_style(hwnd, if on { THROUGH_ON } else { THROUGH_OFF });
+}
+
+fn set_tool_style(hwnd: isize, through: usize) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::WindowsAndMessaging::SetWindowLongW;
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: hwnd 失效时调用失败而不会崩溃；子类回调是静态函数，随窗口销毁；同一子类再挂一次只换参考数据
+    unsafe {
+        let _ = SetWindowSubclass(h, Some(keep_tool_window), 1, through);
+        let ex = tool_ex_style(GetWindowLongW(h, GWL_EXSTYLE) as u32, through);
+        SetWindowLongW(h, GWL_EXSTYLE, ex as i32);
+    }
+}
+
+/// 窗口不进 Alt+Tab（面板、划词卡片、截图遮罩、贴图、长截图边框）：同 `tool_window`，但不加 WS_EX_NOACTIVATE，
+/// 这些窗口要拿前台和键盘。tao 给没有父窗口的窗口都加 WS_EX_APPWINDOW，`skip_taskbar` 只删任务栏按钮，Alt+Tab 里照样有。
+/// 窗口所在的线程（主线程）调用。
+pub fn hide_from_alt_tab(hwnd: isize) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongW, WS_EX_APPWINDOW};
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: hwnd 失效时调用失败而不会崩溃；子类回调是静态函数，随窗口销毁
+    unsafe {
+        let _ = SetWindowSubclass(h, Some(keep_off_alt_tab), 2, 0);
+        let ex = (GetWindowLongW(h, GWL_EXSTYLE) as u32 | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        SetWindowLongW(h, GWL_EXSTYLE, ex as i32);
+    }
+}
+
+unsafe extern "system" fn keep_off_alt_tab(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING, WS_EX_APPWINDOW};
+    if msg == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
+        // SAFETY: WM_STYLECHANGING 的 lparam 指向系统给的 STYLESTRUCT，回调返回前有效
+        let s = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
+        s.styleNew = (s.styleNew | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+    }
+    // SAFETY: 参数原样交给下一个处理者
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+unsafe extern "system" fn keep_tool_window(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    through: usize,
+) -> LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING};
+    if msg == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
+        // SAFETY: WM_STYLECHANGING 的 lparam 指向系统给的 STYLESTRUCT，回调返回前有效
+        let s = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
+        s.styleNew = tool_ex_style(s.styleNew, through);
+    }
+    // SAFETY: 参数原样交给下一个处理者
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// 前台是全屏应用（全屏的视频、游戏、演示，或开着演示设置）：按系统决定要不要弹通知时的判断，不分哪块屏。读不到算不是。
+pub fn fullscreen_app() -> bool {
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+    // SAFETY: 只读查询
+    matches!(
+        unsafe { SHQueryUserNotificationState() },
+        Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
+    )
 }
 
 /// 把 `target` 切回前台（最多等 100 ms），再发 Ctrl+V。
@@ -739,6 +953,18 @@ pub fn paste(target: Option<isize>) -> Result<(), PlatformError> {
             }
         }
     }
+    // SendInput 和此刻按着的键叠在一起：Shift+Enter（粘贴为纯文本）时 Shift 还没松，目标收到的是 Ctrl+Shift+V，
+    // 有的应用里不是粘贴。等 Shift、Alt、Win 松开（按着的 Ctrl 不碍事），最多 300 ms，等不到照常发
+    crate::wait_until(
+        || {
+            // SAFETY: 纯查询；最高位为 1 表示按着
+            [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+                .iter()
+                .all(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } >= 0)
+        },
+        10,
+        300,
+    );
     let v = VIRTUAL_KEY(u16::from(b'V'));
     send_ctrl(key(v, false), key(v, true))
 }
@@ -833,6 +1059,18 @@ fn classify_foreground(hwnd: HWND) -> Foreground {
 
 /// 粘贴目标窗口：前台窗口无效或是任务栏 / 托盘溢出窗口时返回 `None`，应用层随之只复制不粘贴
 /// （从托盘打开面板就是这种情况）；本进程窗口（如刚点过的贴图）在前台时取最后一个外部前台窗口（`foreground_target`）。
+/// 系统设置的双击间隔（毫秒）。
+pub fn double_click_ms() -> u64 {
+    // SAFETY: 只读查询
+    u64::from(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() })
+}
+
+/// `hwnd` 此刻就是前台窗口（拿着键盘）。只读查询。
+pub fn is_foreground(hwnd: isize) -> bool {
+    // SAFETY: 只读查询
+    unsafe { GetForegroundWindow() }.0 as isize == hwnd
+}
+
 pub fn foreground_window() -> Option<isize> {
     // SAFETY: 只读查询
     let fg = classify_foreground(unsafe { GetForegroundWindow() });
@@ -963,16 +1201,18 @@ pub fn video_poster(path: &Path, max_px: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// 依次试用户语言、简体中文、美式英语；系统没有对应 OCR 语言包时 None。
+/// 依次试简体、繁体中文、用户语言、美式英语；系统没有对应 OCR 语言包时 None。
+/// 中文先于用户语言：英文界面的系统上用英文引擎识别中文截图只出乱码，还进了搜索；中文引擎也认得英文
 fn ocr_engine() -> Option<OcrEngine> {
-    OcrEngine::TryCreateFromUserProfileLanguages()
-        .ok()
-        .or_else(|| {
-            ["zh-Hans-CN", "en-US"].into_iter().find_map(|tag| {
-                let lang = Language::CreateLanguage(&HSTRING::from(tag)).ok()?;
-                OcrEngine::TryCreateFromLanguage(&lang).ok()
-            })
-        })
+    let by_tag = |tag: &str| {
+        let lang = Language::CreateLanguage(&HSTRING::from(tag)).ok()?;
+        OcrEngine::TryCreateFromLanguage(&lang).ok()
+    };
+    ["zh-Hans-CN", "zh-Hant-TW"]
+        .into_iter()
+        .find_map(by_tag)
+        .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
+        .or_else(|| by_tag("en-US"))
 }
 
 pub fn ocr_available() -> bool {
@@ -1045,6 +1285,80 @@ pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, Oc
         .collect::<Result<Vec<_>, Error>>()
         .map_err(err)?;
     Ok(Some(crate::ocr_text(lines)))
+}
+
+/// 带四角与逐字位置的识别。只用中文引擎（简体、繁体台湾、繁体香港），都没有时 `Ok(None)`。
+/// 行框取各词框之并，再按 `TextAngle` 转回图上；识别用的放大图只影响精度，坐标除回原图像素。
+/// 阻塞，只在工作线程调用。
+pub fn ocr_lines(png: &[u8], max_side_px: u32) -> Result<Option<Vec<OcrLine>>, OcrError> {
+    let _com = ComGuard::init();
+    let max = OcrEngine::MaxImageDimension().map_or(max_side_px, |m| m.min(max_side_px));
+    let (mut img, (ow, oh)) = crate::load_scaled(png, max)?;
+    let Some(engine) = ["zh-Hans-CN", "zh-Hant-TW", "zh-Hant-HK"]
+        .into_iter()
+        .find_map(|tag| {
+            let lang = Language::CreateLanguage(&HSTRING::from(tag)).ok()?;
+            OcrEngine::TryCreateFromLanguage(&lang).ok()
+        })
+    else {
+        return Ok(None);
+    };
+    let err = |e: Error| OcrError::Engine(e.message());
+    let (w, h) = img.dimensions();
+    for px in img.pixels_mut() {
+        px.0.swap(0, 2); // RGBA → BGRA
+    }
+    let writer = DataWriter::new().map_err(err)?;
+    writer.WriteBytes(img.as_raw()).map_err(err)?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &writer.DetachBuffer().map_err(err)?,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+    )
+    .map_err(err)?;
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(err)?
+        .join()
+        .map_err(err)?;
+    let angle = result
+        .TextAngle()
+        .and_then(|a| a.Value())
+        .map_or(0.0, |a| a as f32);
+    let (kx, ky) = (ow as f32 / w as f32, oh as f32 / h as f32);
+    let lines = result
+        .Lines()
+        .map_err(err)?
+        .into_iter()
+        .map(|l| {
+            let mut y = (f32::MAX, f32::MIN);
+            let words = l
+                .Words()?
+                .into_iter()
+                .map(|w| {
+                    let r = w.BoundingRect()?;
+                    y = (y.0.min(r.Y), y.1.max(r.Y + r.Height));
+                    Ok((w.Text()?.to_string(), r.X, r.Width))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            let Some((text, chars, x0, width)) = words_to_line(&words) else {
+                return Ok(None); // 空行不产出
+            };
+            let quad = rotate_rect(x0, y.0, width, y.1 - y.0, angle, (w as f32, h as f32))
+                .map(|[x, y]| [x * kx, y * ky]);
+            // WinRT 不给行置信度，固定 1.0
+            Ok(Some(OcrLine {
+                text,
+                quad,
+                confidence: 1.0,
+                chars,
+            }))
+        })
+        .collect::<Result<Vec<_>, Error>>()
+        .map(|v| v.into_iter().flatten().collect::<Vec<_>>())
+        .map_err(err)?;
+    Ok(Some(lines))
 }
 
 /// 系统翻译只在 macOS 26 及以上提供（M26 规则 7）。
@@ -1426,8 +1740,22 @@ pub fn window_number(_ns_window: *mut std::ffi::c_void) -> Option<u32> {
     None
 }
 
-pub fn file_flavors(_path: &Path) -> Vec<Flavor> {
-    Vec::new()
+/// 复制文件：一个 `CF_HDROP`（`write` 按格式名写回）
+pub fn file_flavors(path: &Path) -> Vec<Flavor> {
+    vec![Flavor {
+        item: 0,
+        format: "CF_HDROP".into(),
+        data: crate::winfmt::encode_hdrop(&[path.to_path_buf()]),
+    }]
+}
+
+/// 抠主体只有 macOS 14+ 有
+pub fn foreground_supported() -> bool {
+    false
+}
+
+pub fn foreground_cutout(_png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    None
 }
 
 /// 多个文件一次写入：一个 `CF_HDROP`（HGLOBAL 格式，`write` 按名映射到 15）。
@@ -1452,6 +1780,29 @@ pub fn mouse_button_down() -> bool {
         };
         GetAsyncKeyState(vk.0 as i32) < 0
     }
+}
+
+/// 拖拽剪切板的计数：Windows 没有这一项，为 None（调用方只看 `moving_window`）
+pub fn drag_count() -> Option<i64> {
+    None
+}
+
+/// 拖拽剪切板里的文字：Windows 上拖放只给文件路径，读不到，为 None
+pub fn drag_text() -> Option<String> {
+    None
+}
+
+/// 前台线程正在拖动、缩放窗口（拖标题栏贴顶最大化也是）。读不到算不是。
+pub fn moving_window() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo,
+    };
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: info 是本地变量，cbSize 已填；线程 0 表示前台线程
+    unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && info.flags.contains(GUI_INMOVESIZE)
 }
 
 // 长截图自动滚动（M23 规则 13）
@@ -1525,47 +1876,68 @@ impl InputWatch {
 
 impl Drop for InputWatch {
     fn drop(&mut self) {
-        let Some(handle) = self.thread.take() else {
-            return;
-        };
-        // SAFETY: JoinHandle 持有线程句柄，join 或丢弃前一直有效
-        let tid = unsafe { GetThreadId(HANDLE(handle.as_raw_handle())) };
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while Instant::now() < deadline {
-            // 线程的消息队列可能还没建好（投递失败），没退出就隔一会儿再投
-            // SAFETY: 只向本模块起的线程投递 WM_QUIT；线程已退出时投递失败而不会崩溃
-            let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
-            if handle.is_finished() {
-                let _ = handle.join();
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
+        if let Some(handle) = self.thread.take()
+            && !quit_hook_thread(handle)
+        {
+            // 放手不等：线程若之后退出会自己卸钩，最坏是钩子留到进程结束，只记时刻、原样放行，不影响输入
+            log::warn!("用户输入观察线程没有按时退出，不再等待");
         }
-        // 放手不等：线程若之后退出会自己卸钩，最坏是钩子留到进程结束，只记时刻、原样放行，不影响输入
-        log::warn!("用户输入观察线程没有按时退出，不再等待");
     }
 }
 
-/// 钩子线程主体：装钩子、建消息队列、通知就绪，跑消息循环直到 `WM_QUIT`，最后卸钩（M23 规则 13）。
+/// 让钩子线程退出：反复投 `WM_QUIT`，最多等 500 ms。返回线程有没有按时退出。
+fn quit_hook_thread(handle: thread::JoinHandle<()>) -> bool {
+    // SAFETY: JoinHandle 持有线程句柄，join 或丢弃前一直有效
+    let tid = unsafe { GetThreadId(HANDLE(handle.as_raw_handle())) };
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        // 线程的消息队列可能还没建好（投递失败），没退出就隔一会儿再投
+        // SAFETY: 只向本模块起的线程投递 WM_QUIT；线程已退出时投递失败而不会崩溃
+        let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if handle.is_finished() {
+            let _ = handle.join();
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// 观察线程主体（M23 规则 13）。
 fn hook_input(last: Arc<Mutex<Option<Instant>>>, ready: mpsc::Sender<()>) {
     INPUT_LAST.with(|c| {
         let _ = c.set(last);
     });
+    run_hooks(
+        &[
+            (WH_MOUSE_LL, Some(mouse_hook as HookFn)),
+            (WH_KEYBOARD_LL, Some(keyboard_hook as HookFn)),
+        ],
+        ready,
+        "用户输入",
+    );
+}
+
+type HookFn = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
+
+/// 钩子线程的公共部分：装低层钩子、建消息队列、通知就绪，跑消息循环直到 `WM_QUIT`，最后卸钩。
+/// 低层钩子的回调在装它的线程上、由消息循环分发。装不上时不通知就绪，直接返回。
+fn run_hooks(hooks: &[(WINDOWS_HOOK_ID, HOOKPROC)], ready: mpsc::Sender<()>, label: &str) {
     // 回调屡次超过 LowLevelHooksTimeout 时系统会悄悄摘掉低层钩子：拼接吃满 CPU 时也要及时响应，先提优先级。
     // 线程几乎总睡在 GetMessageW 里，回调只做一次判断，提高优先级不占 CPU
     // SAFETY: 只改当前线程的优先级，伪句柄无需关闭
     if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } {
-        log::warn!("用户输入观察线程提优先级失败：{e}");
+        log::warn!("{label}钩子线程提优先级失败：{e}");
     }
     // SAFETY: 钩子过程是本模块的函数，进程存活期间有效；钩子句柄只在本线程使用、退出前卸掉；msg 是本地变量
     unsafe {
         let instance: Option<HINSTANCE> = GetModuleHandleW(PCWSTR::null()).ok().map(Into::into);
-        let hooks = [
-            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), instance, 0),
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0),
-        ];
+        let hooks: Vec<_> = hooks
+            .iter()
+            .map(|&(id, proc)| SetWindowsHookExW(id, proc, instance, 0))
+            .collect();
         if let Some(Err(e)) = hooks.iter().find(|h| h.is_err()) {
-            log::warn!("用户输入钩子安装失败：{e}");
+            log::warn!("{label}钩子安装失败：{e}");
         } else {
             let mut msg = MSG::default();
             // 先建好本线程的消息队列，Drop 投递的 WM_QUIT 才有处可去
@@ -1624,12 +1996,186 @@ extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+pub fn accessibility_trusted() -> bool {
+    true
+}
+
+thread_local! {
+    /// `PasteKeyWatch` 钩子线程上的回调和按键配对状态（只在钩子线程里设置、读写）。
+    static PASTE_CB: OnceCell<Box<dyn Fn(u64)>> = const { OnceCell::new() };
+    /// 配对状态，以及 V 是否按着（同一个键连着收到按下、中间没有松开，算连发）
+    static PASTE_ARM: Cell<(crate::PasteArm, bool)> = Cell::new(Default::default());
+}
+
+/// 监听 Ctrl+V。专用线程装低层键盘钩子并跑消息循环；丢弃时让线程卸钩退出，最多等 500 ms。
+pub struct PasteKeyWatch {
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+/// 松开 V 时调 `on_paste`，前提是按下 V 那一刻是 Ctrl+V（不带别的修饰键、不是连发），
+/// 而且前台窗口不是 xPaste 自己的。参数是按下 V 那一刻的剪切板序号（`change_count`）：
+/// 目标应用按下时就读剪切板，贴出去的是那时的内容。回调在钩子线程上来，要很快返回。钩子装不上时返回 None。
+/// 只判断是不是 Ctrl+V，不记录任何按键。
+pub fn watch_paste_key(on_paste: impl Fn(u64) + Send + Sync + 'static) -> Option<PasteKeyWatch> {
+    let (ready_tx, ready) = mpsc::channel();
+    let thread = thread::Builder::new()
+        .name("xpaste-paste-key".into())
+        .spawn(move || {
+            PASTE_CB.with(|c| {
+                let _ = c.set(Box::new(on_paste));
+            });
+            run_hooks(
+                &[(WH_KEYBOARD_LL, Some(paste_key_hook as HookFn))],
+                ready_tx,
+                "粘贴键",
+            );
+        })
+        .inspect_err(|e| log::warn!("粘贴键监听线程启动失败：{e}"))
+        .ok()?;
+    let watch = PasteKeyWatch {
+        thread: Some(thread),
+    };
+    // 装不上或超时都返回 None，丢弃 watch 时让线程退出
+    ready.recv_timeout(Duration::from_millis(500)).ok()?;
+    Some(watch)
+}
+
+impl Drop for PasteKeyWatch {
+    fn drop(&mut self) {
+        if let Some(handle) = self.thread.take()
+            && !quit_hook_thread(handle)
+        {
+            // 钩子只做判断、原样放行，留到进程结束也不影响输入
+            log::warn!("粘贴键监听线程没有按时退出，不再等待");
+        }
+    }
+}
+
+/// 低层键盘钩子：只判断是不是 Ctrl+V，事件一律放行
+extern "system" fn paste_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: code 为 HC_ACTION 时 lparam 指向系统提供的 KBDLLHOOKSTRUCT，回调期间有效
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let is_v = info.vkCode == u32::from(VK_V.0);
+        let (mut arm, mut v_held) = PASTE_ARM.get();
+        let mut fired = None;
+        match wparam.0 as u32 {
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let repeat = is_v && v_held;
+                v_held |= is_v;
+                // SAFETY: 纯查询；最高位为 1 表示按着
+                let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0;
+                let m = crate::Mods {
+                    cmd: down(VK_LWIN) || down(VK_RWIN),
+                    ctrl: down(VK_CONTROL),
+                    shift: down(VK_SHIFT),
+                    alt: down(VK_MENU),
+                };
+                // 落在 xPaste 自己窗口里的 V 当作别的键
+                let v = is_v && !repeat && !foreground_is_own();
+                arm.key_down(m, v, repeat, false, change_count);
+            }
+            WM_KEYUP | WM_SYSKEYUP => {
+                v_held &= !is_v;
+                fired = arm.key_up(is_v);
+            }
+            _ => {}
+        }
+        PASTE_ARM.set((arm, v_held));
+        if let Some(seq) = fired {
+            PASTE_CB.with(|c| {
+                if let Some(f) = c.get() {
+                    f(seq);
+                }
+            });
+        }
+    }
+    // SAFETY: 参数原样交给下一个钩子
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// 前台窗口属于本进程。
+fn foreground_is_own() -> bool {
+    // SAFETY: 两个都是无参数的只读查询
+    let (hwnd, own) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
+    window_pid(hwnd) == Some(own)
+}
+
+/// Windows 屏幕没有刘海。
+pub fn notch_inset(_x: f64, _w: f64) -> f64 {
+    0.0
+}
+
 /// 指针的屏幕坐标（物理像素，与 `capture_rect` 同一坐标系：进程是 Per-Monitor-v2）。
 pub fn pointer_position() -> Option<(f64, f64)> {
     let mut p = POINT::default();
     // SAFETY: p 是本地变量
     unsafe { GetCursorPos(&mut p) }.ok()?;
     Some((f64::from(p.x), f64::from(p.y)))
+}
+
+/// 任务栏停在哪一边、是否自动隐藏，以及它的矩形（物理像素，同 `pointer_position`）。任务栏总是占满那一整条边。
+/// 读不到或停在顶部时为 None。
+pub fn dock() -> Option<crate::DockFrame> {
+    use crate::{DockEdge, DockFrame};
+    let mut abd = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: abd 是本地变量，cbSize 已填
+    if unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut abd) } == 0 {
+        return None;
+    }
+    let edge = match abd.uEdge {
+        ABE_LEFT => DockEdge::Left,
+        ABE_RIGHT => DockEdge::Right,
+        ABE_BOTTOM => DockEdge::Bottom,
+        _ => return None,
+    };
+    // SAFETY: 同上；ABM_GETSTATE 只读 cbSize
+    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) } as u32;
+    let rc = abd.rc;
+    Some(DockFrame {
+        x: f64::from(rc.left),
+        y: f64::from(rc.top),
+        w: f64::from(rc.right - rc.left),
+        h: f64::from(rc.bottom - rc.top),
+        edge,
+        autohide: state & ABS_AUTOHIDE != 0,
+    })
+}
+
+/// 这台电脑的硬件标识（注册表 `MachineGuid`），授权绑定设备用；读不到为 None。
+/// 重装应用不变，重装系统会变。调用方只拿它算哈希，原值不上传、不落盘、不进日志。
+pub fn hardware_id() -> Option<String> {
+    // GUID 是 36 个字符，留足余量；RRF_RT_REG_SZ 保证读回的是以 NUL 结尾的字符串
+    let mut buf = [0u16; 128];
+    let mut bytes = size_of_val(&buf) as u32;
+    // SAFETY: buf 和 bytes 是本地变量，bytes 是 buf 的字节数；64 位视图，32 位进程读到的也是同一个值
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Microsoft\Cryptography"),
+            w!("MachineGuid"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if r.is_err() {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let id = String::from_utf16(&buf[..len]).ok()?;
+    (!id.trim().is_empty()).then_some(id)
+}
+
+/// 电脑名，用户在已绑定设备的列表里靠它认设备；读不到为 None。
+pub fn device_name() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|n| !n.trim().is_empty())
 }
 
 /// Windows 发滚动不需要权限（M23 规则 13）
@@ -1688,4 +2234,27 @@ fn link_target(lnk: &Path) -> Option<String> {
         .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
         && path.is_file())
     .then_some(target)
+}
+
+#[cfg(test)]
+mod tool_style_tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    };
+
+    #[test]
+    fn click_through_survives_tao_rewrites() {
+        let tao = WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0;
+        let base = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0;
+        // 没设过：只换成工具窗口，点穿照 tao 的
+        assert_eq!(
+            tool_ex_style(tao | SEE_THROUGH, THROUGH_UNSET),
+            base | SEE_THROUGH
+        );
+        // tao 显示、隐藏时按自己的标记重写（不带点穿）：仍穿透
+        assert_eq!(tool_ex_style(tao, THROUGH_ON), base | SEE_THROUGH);
+        // 设成接收：两位都去掉
+        assert_eq!(tool_ex_style(tao | SEE_THROUGH, THROUGH_OFF), base);
+    }
 }

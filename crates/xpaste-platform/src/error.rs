@@ -9,6 +9,9 @@ pub enum PlatformError {
     /// macOS 没有辅助功能权限，不能模拟按键
     #[error("没有辅助功能权限")]
     NoAccessibility,
+    /// Windows 前台窗口以管理员身份运行而本进程不是：模拟按键被系统丢掉
+    #[error("前台窗口以管理员身份运行")]
+    Elevated,
     /// 发滚动等输入事件失败；消息只含错误码，不含画面内容
     #[error("发送输入事件失败：{0}")]
     Input(String),

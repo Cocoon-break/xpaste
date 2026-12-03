@@ -161,6 +161,8 @@ struct Show {
     engine: Option<String>,
     /// `text`：没有辅助功能权限，翻译的是剪切板里的文字
     no_access: bool,
+    /// `text`：Windows 前台窗口以管理员身份运行，取不到选中的文字，翻译的是剪切板里的文字
+    elevated: bool,
 }
 
 impl Show {
@@ -177,6 +179,7 @@ impl Show {
             source: None,
             engine: None,
             no_access: false,
+            elevated: false,
         }
     }
 }
@@ -228,7 +231,7 @@ pub fn prewarm(app: &AppHandle) {
             }
         }),
         #[cfg(not(target_os = "macos"))]
-        Ok(_) => {}
+        Ok(w) => off_alt_tab(app, &w),
         Err(e) => log::warn!("创建划词卡片失败：{e}"),
     }
 }
@@ -243,7 +246,7 @@ pub fn shown(app: &AppHandle) -> bool {
 /// 不拿键盘的提示不算，面板失焦给别的应用时照常隐藏。
 pub fn has_keyboard(app: &AppHandle) -> bool {
     app.get_webview_window(LABEL)
-        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && crate::panel::has_key(&w))
 }
 
 /// 翻译快捷键按下、不交给面板录制框时调用。主线程调用：只换序号、撤下开着的卡片，模拟复制（最多约 900 ms）
@@ -261,7 +264,7 @@ fn reset(app: &AppHandle) -> u64 {
     let panel_focused = panel_shown
         && app
             .get_webview_window("panel")
-            .is_some_and(|w| w.is_focused().unwrap_or(false));
+            .is_some_and(|w| crate::panel::has_key(&w));
     let previous = xpaste_platform::foreground_window();
     let (seq, back) = {
         let mut s = session(app);
@@ -308,12 +311,16 @@ fn grab(app: &AppHandle, seq: u64) {
     }
     let t0 = Instant::now();
     // 失败一律改为翻译剪切板；只有没权限时卡片带提示（M26 规则 18）
-    let (copied, no_access) = match xpaste_platform::copy_selection() {
-        Ok(c) => (c, false),
-        Err(PlatformError::NoAccessibility) => (false, true),
+    let (copied, no_access, elevated) = match xpaste_platform::copy_selection() {
+        Ok(c) => (c, false, false),
+        Err(PlatformError::NoAccessibility) => (false, true, false),
+        Err(PlatformError::Elevated) => {
+            log::info!("trcard 前台是管理员窗口，翻译剪切板");
+            (false, false, true)
+        }
         Err(e) => {
             log::warn!("trcard 模拟复制失败：{e}");
-            (false, false)
+            (false, false, false)
         }
     };
     let snap = xpaste_platform::read_snapshot(skip_sensitive).unwrap_or_else(|e| {
@@ -352,6 +359,7 @@ fn grab(app: &AppHandle, seq: u64) {
             source: Some(text.clone()),
             engine: Some(engine),
             no_access,
+            elevated,
         },
         // 选中了文字放在文字（指针）旁；没有新选中的、翻的是剪切板里原有的文字时放在屏幕正中
         !copied,
@@ -452,12 +460,37 @@ fn apply(w: &WebviewWindow, p: &Placement) -> tauri::Result<()> {
     crate::shot::place(w, (p.x * k, p.y * k), (p.w * k, p.h * k))
 }
 
+/// Windows：窗口不进 Alt+Tab（见 `xpaste_platform::hide_from_alt_tab`）。macOS 上这些都是 NSPanel，本来就不在。
+pub(crate) fn off_alt_tab(app: &AppHandle, w: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let w = w.clone();
+        on_main(app, move |_| match w.hwnd() {
+            Ok(h) => xpaste_platform::hide_from_alt_tab(h.0 as isize),
+            Err(e) => log::warn!("{} 取不到窗口句柄：{e}", w.label()),
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, w);
+}
+
+/// 经 `front` 上屏的浮层（晾衣绳、传送带、搅拌机）设点击穿透。Windows 上不走 tao：`front` 不拿键盘时用
+/// `show_no_activate` 上屏，tao 的可见标记仍是隐藏，它的 `set_ignore_cursor_events` 会把窗口藏掉。主线程调用。
+pub(crate) fn click_through(w: &WebviewWindow, on: bool) -> tauri::Result<()> {
+    #[cfg(windows)]
+    xpaste_platform::click_through(w.hwnd()?.0 as isize, on);
+    #[cfg(not(windows))]
+    w.set_ignore_cursor_events(on)?;
+    Ok(())
+}
+
 /// 上屏，`focus` 时拿键盘；macOS 上不激活应用，前台应用保持不变（同 `shot::show_overlay`）。主线程调用。
-fn front(app: &AppHandle, w: &WebviewWindow, focus: bool) -> tauri::Result<()> {
+/// 晾衣绳窗口也用它（`w` 须已转成 NSPanel）。
+pub(crate) fn front(app: &AppHandle, w: &WebviewWindow, focus: bool) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use tauri_nspanel::ManagerExt;
-        match app.get_webview_panel(LABEL) {
+        match app.get_webview_panel(w.label()) {
             // orderFrontRegardless + makeKeyWindow
             Ok(p) if focus => p.show(),
             Ok(p) => p.order_front_regardless(),
@@ -470,12 +503,15 @@ fn front(app: &AppHandle, w: &WebviewWindow, focus: bool) -> tauri::Result<()> {
     #[cfg(windows)]
     {
         let _ = app;
+        let h = w.hwnd()?.0 as isize;
         if focus {
             w.show()?;
             w.set_focus()?;
         } else {
-            // show() 是会激活窗口的 SW_SHOW，提示要不抢前台
-            xpaste_platform::show_no_activate(w.hwnd()?.0 as isize);
+            // show() 是会激活窗口的 SW_SHOW，提示要不抢前台。SW_SHOWNOACTIVATE 不改上下顺序：再提到置顶窗口最上面，
+            // 免得藏着期间别的置顶窗口（别的应用、贴图、另一个浮层）盖住它
+            xpaste_platform::show_no_activate(h);
+            xpaste_platform::raise_no_activate(h);
         }
     }
     Ok(())
@@ -711,8 +747,8 @@ pub fn set_downloading(app: &AppHandle, on: bool) {
 }
 
 /// 复制译文：按普通写入写纯文本，进历史（同截图卡片，M26 规则 19）。
-pub fn copy(text: &str) -> Result<(), AppError> {
-    crate::clipboard::write_text(text, "trcard 译文")?;
+pub fn copy(state: &AppState, text: &str) -> Result<(), AppError> {
+    crate::clipboard::write_text(state, text, "trcard 译文")?;
     log::info!("trcard 复制译文 {} 字", text.chars().count());
     Ok(())
 }

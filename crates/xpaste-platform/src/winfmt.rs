@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use image::codecs::bmp::BmpDecoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, RgbaImage};
+use unicode_segmentation::UnicodeSegmentation;
 use xpaste_core::capture::MAX_FLAVOR_BYTES;
 use xpaste_core::{Flavor, VideoMeta};
 
@@ -45,20 +46,32 @@ pub fn standard_format_id(name: &str) -> Option<u32> {
     STANDARD_FORMATS.iter().find(|f| f.1 == name).map(|f| f.0)
 }
 
-/// 要读取内容的格式（保持顺序）：去掉 GDI 句柄格式、系统由 `CF_UNICODETEXT` 合成的
-/// `CF_TEXT` / `CF_OEMTEXT`、OLE 内部格式；`CF_DIB` / `CF_DIBV5` 只留先出现的（后者是系统合成的）。
+/// 资源管理器“剪切”文件时带的放下方式（MOVE）。存进历史、再从历史粘贴会把原文件移走（下次再贴就找不到了）。
+/// 读的时候不在白名单里，写回时也不写（旧记录里已经存了的），粘贴一律按复制
+pub const DROP_EFFECT: &str = "Preferred DropEffect";
+
+/// 要读取内容的格式（保持顺序），白名单：文本（含 `CF_LOCALE`）、HTML、RTF、PNG、位图、文件列表。
+/// 读一个格式就会让来源应用把它渲染出来（延迟渲染），期间占着剪切板：Excel、Word 复制大范围时有十几种私有格式，
+/// 全读会让来源应用卡几秒、别的程序打不开剪切板（设计 §15 说的“改为白名单”）。代价是 Office 的私有格式不进历史，
+/// 从历史贴回 Excel 带数值和格式、不带公式（M01 规则 2 Windows 说明，写进已知限制）。
+/// 有 PNG 就不存位图（4K 截图的位图三十多 MB），写回时由 PNG 生成；`CF_DIB` / `CF_DIBV5` 只留先出现的（后者是系统合成的）。
 pub fn formats_to_read(all: &[(u32, String)]) -> Vec<(u32, String)> {
-    const SKIP_IDS: [u32; 10] = [1, 2, 3, 7, 9, 14, 0x80, 0x82, 0x83, 0x8E];
-    let mut dib_seen = false;
+    const KEEP_IDS: [u32; 3] = [13, 15, 16]; // CF_UNICODETEXT、CF_HDROP、CF_LOCALE
+    const KEEP_NAMES: [&str; 5] = [
+        "HTML Format",
+        "Rich Text Format",
+        "PNG",
+        "FileNameW",
+        "FileName",
+    ];
+    let png = all.iter().any(|(_, n)| n == "PNG");
+    let mut dib_seen = png;
     all.iter()
         .filter(|(id, name)| {
-            if SKIP_IDS.contains(id) || matches!(name.as_str(), "DataObject" | "Ole Private Data") {
-                return false;
-            }
             if matches!(id, 8 | 17) {
                 return !std::mem::replace(&mut dib_seen, true);
             }
-            true
+            KEEP_IDS.contains(id) || KEEP_NAMES.contains(&name.as_str())
         })
         .cloned()
         .collect()
@@ -171,8 +184,19 @@ pub fn png_to_dib(png: &[u8]) -> Option<Vec<u8>> {
     v.extend(0u32.to_le_bytes()); // BI_RGB
     v.extend(u32::try_from(size).ok()?.to_le_bytes());
     v.extend([0; 16]); // 分辨率、调色板计数
+    // 只认位图的应用（画图、微信等）不管 alpha：透明处会是黑的。合成到白底、alpha 记 255；认 PNG 的应用照样拿到透明
+    let over_white = |c: u8, a: u8| {
+        ((u16::from(c) * u16::from(a) + 255 * (255 - u16::from(a)) + 127) / 255) as u8
+    };
     for row in img.rows().rev() {
-        v.extend(row.flat_map(|p| [p[2], p[1], p[0], p[3]]));
+        v.extend(row.flat_map(|p| {
+            [
+                over_white(p[2], p[3]),
+                over_white(p[1], p[3]),
+                over_white(p[0], p[3]),
+                255,
+            ]
+        }));
     }
     Some(v)
 }
@@ -401,6 +425,60 @@ pub fn join_ocr_words(words: &[String]) -> String {
     out
 }
 
+/// 矩形 `(x, y, w, h)` 绕图中心顺时针（屏幕 y 向下）转 `angle_deg` 度，返回左上、右上、右下、左下四角。
+/// Windows 识别给的词框在“摆正后”的坐标里，`TextAngle` 把它们转回图上。
+pub fn rotate_rect(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    angle_deg: f32,
+    img: (f32, f32),
+) -> [[f32; 2]; 4] {
+    let (cx, cy) = (img.0 / 2.0, img.1 / 2.0);
+    let (s, c) = angle_deg.to_radians().sin_cos();
+    [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|[px, py]| {
+        let (dx, dy) = (px - cx, py - cy);
+        [cx + dx * c - dy * s, cy + dx * s + dy * c]
+    })
+}
+
+/// 一行的词（文字、摆正坐标里的 x 与宽）→ 整行文字，以及每个字位簇沿行方向的起止（0–1）。
+/// 词框内字位簇均分；`join_ocr_words` 补的空格宽度为 0，贴在前一个字的末端。
+/// 返回 `(文字, chars, 行起点 x, 行宽)`；行起点与行宽是各词框之并。没有词或词都是空文字时返回 `None`。
+pub fn words_to_line(words: &[(String, f32, f32)]) -> Option<(String, Vec<[f32; 2]>, f32, f32)> {
+    let words: Vec<_> = words.iter().filter(|w| !w.0.is_empty()).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let x0 = words.iter().map(|w| w.1).fold(f32::MAX, f32::min);
+    let x1 = words.iter().map(|w| w.1 + w.2).fold(f32::MIN, f32::max);
+    let width = (x1 - x0).max(f32::EPSILON);
+    let text = join_ocr_words(&words.iter().map(|w| w.0.clone()).collect::<Vec<_>>());
+    let mut cells = words.iter().flat_map(|(t, x, w)| {
+        let g: Vec<&str> = t.graphemes(true).collect();
+        let n = g.len() as f32;
+        g.into_iter().enumerate().map(move |(i, g)| {
+            let at = |k: f32| (x - x0 + w * k / n) / width;
+            (g, [at(i as f32), at(i as f32 + 1.0)])
+        })
+    });
+    let mut chars = Vec::new();
+    let mut end = 0.0;
+    let mut pending = cells.next();
+    for g in text.graphemes(true) {
+        match pending {
+            Some((pg, span)) if pg == g => {
+                chars.push(span);
+                end = span[1];
+                pending = cells.next();
+            }
+            _ => chars.push([end, end]), // 拼接时插入的空格
+        }
+    }
+    Some((text, chars, x0, width))
+}
+
 /// 本进程发的滚动事件带的 `dwExtraInfo` 标记（"xpas"），低层钩子据此认出不是用户滚的（M23 规则 13）
 pub const SCROLL_MARK: usize = 0x7870_6173;
 
@@ -430,67 +508,86 @@ pub fn is_user_input(msg: u32, injected: bool, extra_info: usize) -> bool {
         )
 }
 
-/// 要让客户区为 `cx`×`cy` 时窗口外框该设多大（`set_window_rect`，M23 规则 9）：外框 `win` 与客户区 `cli`
-/// 都是 `[left, top, right, bottom]`（`GetWindowRect` / `GetClientRect` 量到的），差值是没关阴影的无边框窗口
-/// 看不见的阴影边。量不到或差值为负（量的瞬间窗口正在变）时那一边不补。DPI 变了以后用重新量的两个矩形再算一次。
-pub fn window_size_for_client(
+/// 要让客户区落在屏幕上 (x, y)、大小 `cx`×`cy` 时窗口外框该设的矩形 (x, y, w, h)（`set_window_rect`，M23 规则 9）：
+/// 外框 `win` 与客户区 `cli` 都是屏幕坐标的 `[left, top, right, bottom]`，四边之差是没关阴影的无边框窗口看不见的阴影边。
+/// 量不到或某边差值为负（量的瞬间窗口正在变）时那一边不补。DPI 变了以后用重新量的两个矩形再算一次。
+pub fn window_rect_for_client(
     win: Option<[i32; 4]>,
     cli: Option<[i32; 4]>,
+    x: i32,
+    y: i32,
     cx: i32,
     cy: i32,
-) -> (i32, i32) {
-    let (dw, dh) = match (win, cli) {
-        (Some(w), Some(c)) => (
-            ((w[2] - w[0]) - (c[2] - c[0])).max(0),
-            ((w[3] - w[1]) - (c[3] - c[1])).max(0),
-        ),
-        _ => (0, 0),
+) -> (i32, i32, i32, i32) {
+    let [l, t, r, b] = match (win, cli) {
+        (Some(w), Some(c)) => {
+            [c[0] - w[0], c[1] - w[1], w[2] - c[2], w[3] - c[3]].map(|d| d.max(0))
+        }
+        _ => [0; 4],
     };
-    (cx.saturating_add(dw), cy.saturating_add(dh))
+    (
+        x - l,
+        y - t,
+        cx.saturating_add(l + r),
+        cy.saturating_add(t + b),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 贴图按客户区设尺寸（M23 规则 9）：外框比客户区多出的阴影边补上；量不到、差值为负（量的时候窗口正在变）时不补。
-    /// DPI 变了以后重新量的外框与客户区（阴影边随 DPI 变宽）给出新的外框尺寸。
+    /// 贴图、表情包、改字按客户区摆（M23 规则 9）：外框比客户区多出的阴影边补上，左边、上边的补在位置上；
+    /// 量不到、差值为负（量的时候窗口正在变）时不补。DPI 变了以后重新量的两个矩形（阴影边随 DPI 变宽）给出新的外框。
     #[test]
-    fn window_size_adds_measured_insets() {
-        let cli = |w, h| Some([0, 0, w, h]);
+    fn window_rect_adds_measured_insets() {
         // 100%：左右下各 7 px 阴影边（外框 414×307，客户区 400×300）
+        let win = Some([100, 100, 514, 407]);
+        let cli = Some([107, 100, 507, 400]);
         assert_eq!(
-            window_size_for_client(Some([100, 100, 514, 407]), cli(400, 300), 800, 600),
-            (814, 607)
+            window_rect_for_client(win, cli, 50, 60, 800, 600),
+            (43, 60, 814, 607)
         );
         // 挪到 200% 的屏后重新量：阴影边变成 14 px
+        let win = Some([2000, 100, 2828, 714]);
+        let cli = Some([2014, 100, 2814, 700]);
         assert_eq!(
-            window_size_for_client(Some([2000, 100, 2828, 714]), cli(800, 600), 800, 600),
-            (828, 614)
+            window_rect_for_client(win, cli, 2014, 100, 800, 600),
+            (2000, 100, 828, 614)
         );
         // 没有阴影边（关了阴影或系统不画）
+        let r = Some([0, 0, 400, 300]);
         assert_eq!(
-            window_size_for_client(Some([0, 0, 400, 300]), cli(400, 300), 640, 480),
-            (640, 480)
+            window_rect_for_client(r, r, 10, 20, 640, 480),
+            (10, 20, 640, 480)
         );
         // 负坐标的屏（主屏左上方）：只看差值
+        let win = Some([-1920, -300, -1506, 7]);
+        let cli = Some([-1913, -300, -1513, 0]);
         assert_eq!(
-            window_size_for_client(Some([-1920, -300, -1506, 7]), cli(400, 300), 400, 300),
-            (414, 307)
+            window_rect_for_client(win, cli, -1913, -300, 400, 300),
+            (-1920, -300, 414, 307)
         );
         // 外框比客户区小（量的瞬间窗口正在变）：不补，也不缩小
         assert_eq!(
-            window_size_for_client(Some([0, 0, 390, 290]), cli(400, 300), 400, 300),
-            (400, 300)
+            window_rect_for_client(
+                Some([0, 0, 390, 290]),
+                Some([0, 0, 400, 300]),
+                0,
+                0,
+                400,
+                300
+            ),
+            (0, 0, 400, 300)
         );
         // 量不到（窗口已失效）
         assert_eq!(
-            window_size_for_client(None, cli(400, 300), 400, 300),
-            (400, 300)
+            window_rect_for_client(None, Some([0, 0, 400, 300]), 5, 5, 400, 300),
+            (5, 5, 400, 300)
         );
         assert_eq!(
-            window_size_for_client(Some([0, 0, 414, 307]), None, 400, 300),
-            (400, 300)
+            window_rect_for_client(Some([0, 0, 414, 307]), None, 5, 5, 400, 300),
+            (5, 5, 400, 300)
         );
     }
 
@@ -546,7 +643,7 @@ mod tests {
     }
 
     /// 20 字节 DROPFILES 头 + 逐个 NUL 结尾的路径 + 结尾空串
-    fn dropfiles(wide: bool, names: &[&str]) -> Vec<u8> {
+    fn drop_raw(wide: bool, names: &[&str]) -> Vec<u8> {
         let mut v = Vec::new();
         v.extend(20u32.to_le_bytes());
         v.extend([0; 12]); // pt、fNC
@@ -606,7 +703,42 @@ mod tests {
         .map(|(i, n)| (i, n.to_string()))
         .into();
         let ids: Vec<u32> = formats_to_read(&all).into_iter().map(|f| f.0).collect();
-        assert_eq!(ids, [13, 16, 17, 0xC0A1, 0xC0B2]); // DIBV5 先出现，DIB 是合成的
+        // 有 PNG 就不要位图
+        assert_eq!(ids, [13, 16, 0xC0A1, 0xC0B2]);
+    }
+
+    #[test]
+    fn formats_to_read_is_a_whitelist() {
+        let all: Vec<(u32, String)> = [
+            (13, "CF_UNICODETEXT"),
+            (8, "CF_DIB"),
+            (17, "CF_DIBV5"),
+            (0xC100, "Biff12"),
+            (0xC101, "XML Spreadsheet"),
+            (0xC102, "Embed Source"),
+            (0xC103, "Rich Text Format"),
+            (0xC104, "HTML Format"),
+            (15, "CF_HDROP"),
+            (0xC105, "Preferred DropEffect"),
+            (0xC106, "FileNameW"),
+        ]
+        .map(|(i, n)| (i, n.to_string()))
+        .into();
+        let ids: Vec<u32> = formats_to_read(&all).into_iter().map(|f| f.0).collect();
+        // Office 私有格式、放下方式不读；没有 PNG 时留先出现的位图
+        assert_eq!(ids, [13, 8, 0xC103, 0xC104, 15, 0xC106]);
+    }
+
+    #[test]
+    fn png_to_dib_puts_transparency_on_white() {
+        let mut img = image::RgbaImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgba([0, 0, 0, 0])); // 全透明
+        img.put_pixel(1, 0, image::Rgba([255, 0, 0, 255])); // 不透明红
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let dib = png_to_dib(&png).unwrap();
+        assert_eq!(&dib[40..48], &[255, 255, 255, 255, 0, 0, 255, 255]); // BGRA：白、红
     }
     #[test]
     fn cf_html_fragment_uses_byte_offsets() {
@@ -620,6 +752,8 @@ mod tests {
     }
     #[test]
     fn encode_hdrop_round_trips_with_parse() {
+        let p = PathBuf::from(r"C:\a\表情包.gif");
+        assert_eq!(parse_hdrop(&encode_hdrop(std::slice::from_ref(&p))), [p]);
         let p = vec![
             PathBuf::from(r"C:\临时\长截图-1.png"),
             PathBuf::from(r"C:\临时\长截图-2.png"),
@@ -629,11 +763,11 @@ mod tests {
     #[test]
     fn parse_hdrop_wide_and_ansi() {
         assert_eq!(
-            parse_hdrop(&dropfiles(true, &[r"C:\a b\图.png", r"D:\x"])),
+            parse_hdrop(&drop_raw(true, &[r"C:\a b\图.png", r"D:\x"])),
             [PathBuf::from(r"C:\a b\图.png"), PathBuf::from(r"D:\x")]
         );
         assert_eq!(
-            parse_hdrop(&dropfiles(false, &[r"C:\a"])),
+            parse_hdrop(&drop_raw(false, &[r"C:\a"])),
             [PathBuf::from(r"C:\a")]
         );
         assert!(parse_hdrop(&[0xFF, 0, 0, 0]).is_empty());
@@ -858,6 +992,44 @@ mod tests {
             video_meta_from_props(&VideoProps { h: Some(0), ..base }),
             None
         );
+    }
+
+    #[test]
+    fn rotate_rect_identity() {
+        let q = rotate_rect(10.0, 40.0, 20.0, 10.0, 0.0, (100.0, 100.0));
+        assert_eq!(q, [[10.0, 40.0], [30.0, 40.0], [30.0, 50.0], [10.0, 50.0]]);
+        let q = rotate_rect(10.0, 40.0, 20.0, 10.0, 90.0, (100.0, 100.0));
+        let want = [[60.0, 10.0], [60.0, 30.0], [50.0, 30.0], [50.0, 10.0]];
+        for (a, b) in q.iter().zip(want) {
+            assert!(
+                (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01,
+                "{q:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn words_to_line_spans() {
+        // 两个中文词紧贴；后接英文词，中间补空格
+        let w = |t: &str, x, w| (t.to_string(), x, w);
+        let (text, chars, x0, width) = words_to_line(&[
+            w("会议", 10.0, 40.0),
+            w("改", 50.0, 20.0),
+            w("ab", 80.0, 20.0),
+        ])
+        .unwrap();
+        assert_eq!(text, "会议改 ab");
+        assert_eq!((x0, width), (10.0, 90.0));
+        assert_eq!(chars.len(), 6);
+        assert_eq!(chars[0], [0.0, 20.0 / 90.0]);
+        assert_eq!(chars[3], [60.0 / 90.0; 2]); // 空格：零宽，贴在“改”末端
+        assert_eq!(chars[5][1], 1.0);
+    }
+
+    #[test]
+    fn words_to_line_skips_empty_lines() {
+        assert_eq!(words_to_line(&[]), None);
+        assert_eq!(words_to_line(&[(String::new(), 1.0, 2.0)]), None);
     }
 
     #[test]

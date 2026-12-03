@@ -15,7 +15,7 @@ const rec = (id: number, copiedAt: number, pinned = false): RecordSummary => ({
   size: 1,
   lang: null,
   thumb: null,
-  durationSec: null, ocrState: 0, snippetBody: null, lines: null, url: null, fileCount: null, qrCount: 0,
+  durationSec: null, ocrState: 0, snippetBody: null, lines: null, url: null, fileCount: null, meme: null, qrCount: 0,
 });
 
 test('applyAdded 新增后按复制时间倒序', () => {

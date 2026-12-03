@@ -26,6 +26,11 @@ pub const CODE_APPS: &[&str] = &[
     "WindowsTerminal.exe",
     "powershell.exe",
     "pwsh.exe",
+    // 老式控制台里 cmd、PowerShell 复制时剪切板的主人是控制台宿主，不是 shell 本身
+    "conhost.exe",
+    "OpenConsole.exe",
+    "devenv.exe",
+    "notepad++.exe",
 ];
 
 /// JetBrains Windows 可执行文件名前缀，形如 `idea64.exe`。
