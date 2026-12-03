@@ -675,7 +675,8 @@ function bodyHTML(d: RecordDetail): string {
       const im = d.image;
       if (!im) return `<div class="p-empty">${MISSING}</div>`;
       const wh = im.w && im.h ? ` width="${im.w}" height="${im.h}"` : '';
-      return `<figure class="p-img"><span class="qr-wrap"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}"><span class="qr-boxes">${qrBoxesHTML(d.qr)}</span></span></figure><div class="qr-slot">${qrBlockHTML(d.qr, svg)}</div><div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
+      // 二维码区块在图片上方：长图时不用滚到底才看到码的内容；文字区块仍在图片下方（M22 规则 14）
+      return `<div class="qr-slot">${qrBlockHTML(d.qr, svg)}</div><figure class="p-img"><span class="qr-wrap"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}"><span class="qr-boxes">${qrBoxesHTML(d.qr)}</span></span></figure><div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
     }
     case 'video':
     case 'file': {
