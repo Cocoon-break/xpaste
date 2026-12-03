@@ -559,14 +559,16 @@ function commitText() {
   renderInk(); syncBar();
 }
 
-/* —— 输出：选区 × 缩放系数，从冻结帧与标注合成 PNG —— */
-async function exportPng(sel: Rect): Promise<Blob> {
+/* —— 输出：选区 × 缩放系数，从冻结帧与标注合成 PNG；maxSide 给了时长边缩到不超过它（只缩不放）—— */
+async function exportPng(sel: Rect, maxSide = Infinity): Promise<Blob> {
   const r = S.scale;
   const sx = Math.round(sel.x * r), sy = Math.round(sel.y * r);
   const sw = clamp(Math.round(sel.w * r), 1, frozen.width - sx), sh = clamp(Math.round(sel.h * r), 1, frozen.height - sy);
-  const out = mk(sw, sh), oc = out.getContext('2d')!;
-  oc.drawImage(frozen, sx, sy, sw, sh, 0, 0, sw, sh);
-  oc.drawImage(ink, sx, sy, sw, sh, 0, 0, sw, sh);
+  const k = Math.min(1, maxSide / Math.max(sw, sh));
+  const dw = Math.max(1, Math.round(sw * k)), dh = Math.max(1, Math.round(sh * k));
+  const out = mk(dw, dh), oc = out.getContext('2d')!;
+  oc.drawImage(frozen, sx, sy, sw, sh, 0, 0, dw, dh);
+  oc.drawImage(ink, sx, sy, sw, sh, 0, 0, dw, dh);
   const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/png'));
   if (!blob) throw { message: '截图编码失败' };
   return blob;
@@ -575,6 +577,9 @@ async function exportPng(sel: Rect): Promise<Blob> {
 /* —— 选区里的二维码提示（M22、M23 规则 15）—— */
 let qrCode: QrCode | null = null, qrT = 0, qrSeq = 0;
 const QR_WAIT_MS = 300;
+/** 找码用的选区图长边上限（设备像素）：整屏 5K 原尺寸编码、解码要好几秒，缩到这里码仍认得出；
+ *  坐标是比例，缩放不影响高亮位置。与后端 shot_qr 的 QR_MAX_SIDE 一致 */
+const QR_MAX_SIDE = 1600;
 
 /** 选区停下 300 ms 后在本机找码；期间选区又变了、截图换了一代或已退出，结果丢弃。 */
 function qrInvalidate() {
@@ -591,7 +596,7 @@ function qrArm() {
     const gen = S.gen, sel = S.sel;
     if (S.phase !== 'selected' || !sel) return;
     try {
-      const [first] = await shotQr(new Uint8Array(await (await exportPng({ ...sel })).arrayBuffer()));
+      const [first] = await shotQr(new Uint8Array(await (await exportPng({ ...sel }, QR_MAX_SIDE)).arrayBuffer()));
       if (!first || seq !== qrSeq || gen !== S.gen || S.phase !== 'selected') return;
       qrCode = first;
       const open = qrOpenable(first.text);

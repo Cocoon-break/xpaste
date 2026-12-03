@@ -103,6 +103,9 @@ pub async fn shot_finish(
     .map_err(|_| invalid("截图处理中断"))?
 }
 
+/// 找码时选区图的长边上限（像素）。前端已按这个尺寸缩好再发，这里兜底，大图不按原尺寸解码（M23 规则 14）。
+const QR_MAX_SIDE: u32 = 1600;
+
 /// 选区 PNG 的体积上限：超过的不解码（M23 规则 15）。
 fn qr_body_ok(len: usize) -> bool {
     len <= 40 * 1024 * 1024
@@ -125,7 +128,7 @@ pub async fn shot_qr(
     }
     let png = png.clone();
     let codes =
-        tauri::async_runtime::spawn_blocking(move || xpaste_platform::detect_qr(&png, 8000))
+        tauri::async_runtime::spawn_blocking(move || xpaste_platform::detect_qr(&png, QR_MAX_SIDE))
             .await
             .map_err(|_| AppError::Invalid("二维码识别中断".into()))?;
     Ok(codes.unwrap_or_else(|e| {
