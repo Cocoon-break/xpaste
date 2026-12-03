@@ -44,7 +44,7 @@ export const settings: Settings = {
   translateApiKey: '',
   translateModel: '',
   translateLang: 'en',
-  translateHotkey: 'Alt+Shift+T',
+  translateHotkey: 'Alt+Shift+T', pinsHotkey: '', restorePins: true,
 };
 
 const byId = (id: number) => RECORDS.find((r) => r.id === id);
@@ -151,6 +151,36 @@ const handlers: Record<string, (a: any) => unknown> = {
     tell({ type: 'pasted', title: `合并的 ${rs.length} 条` });
     return { result: 'pasted' };
   },
+  // 拼接图片（M09 规则 8）：演示里按选项在页面上排版，不真的合成
+  collage_plan: ({ ids, opts }) => {
+    const im = (ids as number[]).map((i) => byId(i)?.image).filter((x): x is { src: string; w: number; h: number } => !!x);
+    const { layout, gap, fit } = opts as { layout: 'v' | 'h' | 'g'; gap: number; fit: boolean };
+    const boxes: { x: number; y: number; w: number; h: number }[] = [];
+    const base = layout === 'h' ? Math.max(...im.map((i) => i.h)) : Math.max(...im.map((i) => i.w));
+    let x = 0, y = 0, rowH = 0, w = 0, h = 0;
+    im.forEach((m, n) => {
+      const k = fit ? base / (layout === 'h' ? m.h : m.w) : 1, bw = Math.round(m.w * k), bh = Math.round(m.h * k);
+      if (layout === 'v') { boxes.push({ x: 0, y, w: bw, h: bh }); y += bh + gap; w = Math.max(w, bw); h = y - gap; }
+      else if (layout === 'h') { boxes.push({ x, y: 0, w: bw, h: bh }); x += bw + gap; w = x - gap; h = Math.max(h, bh); }
+      else {
+        if (n % 2 === 0 && n) { y += rowH + gap; rowH = 0; }
+        const bx = n % 2 ? base + gap : 0;
+        boxes.push({ x: bx, y, w: bw, h: bh }); rowH = Math.max(rowH, bh); w = Math.max(w, bx + bw); h = y + rowH;
+      }
+    });
+    return { w, h, boxes };
+  },
+  collage_paste: ({ ids }) => {
+    tell({ type: 'pasted', title: `拼接的 ${(ids as number[]).length} 张图片` });
+    return { result: 'pasted' };
+  },
+  // 分割长图（M08）：演示里没有长图，入口不会出现；留着以防被调用
+  split_plan: () => fail('internal', '这张图不够长，不用分割'),
+  split_paste: ({ cuts }) => {
+    tell({ type: 'pasted', title: `分割的 ${(cuts as number[]).length + 1} 张图片` });
+    return { result: 'pasted' };
+  },
+  split_save: ({ cuts }) => Array.from({ length: (cuts as number[]).length + 1 }, (_, i) => `演示-${i + 1}.png`),
   export_snippets: () => fail('internal', '演示页面不导出片段'),
   import_snippets: () => fail('internal', '演示页面不导入片段'),
   set_pinned: ({ id, on }) => {
@@ -213,7 +243,7 @@ const handlers: Record<string, (a: any) => unknown> = {
   screen_capture_granted: () => true,
   ocr_progress: () => ({ done: 3, total: 3, supported: true }),
   installed_apps: () => [],
-  hotkey_status: () => ({ panel: false, shot: false, rec: false, translate: false }),
+  hotkey_status: () => ({ panel: false, shot: false, rec: false, translate: false, pins: false }),
   translate_engines: () => ({ system: true, openai: false, model: '', current: 'system' }),
   translate_status: () => ({ supported: true, pack: 'installed' }),
   translate_record: ({ id }) => translate(id),

@@ -70,6 +70,9 @@
             <span class="peek-hint" aria-hidden="true"><kbd>Enter</kbd><span data-verb></span><kbd id="peekKey">空格</kbd>关闭</span>
             <div class="pact">
               <button class="btn icon" type="button" id="trBtn" aria-label="翻译" hidden><span data-icon="translate"></span></button>
+              <button class="btn icon" type="button" id="splitBtn" aria-label="分割" title="分割" hidden><span data-icon="split"></span></button>
+              <button class="btn icon" type="button" id="pinScreenBtn" aria-label="钉在屏幕上" title="钉在屏幕上" hidden><span data-icon="pinscreen"></span></button>
+              <button class="btn ghost sm" type="button" id="splitBack" hidden>取消 <kbd>Esc</kbd></button>
               <button class="btn icon" type="button" id="pinBtn" aria-label="置顶" aria-pressed="false">
                 <span class="swap" data-state="a"><span data-s="a" data-icon="pin"></span><span data-s="b" data-icon="pinFill"></span></span>
               </button>
@@ -91,6 +94,7 @@
         <span class="k"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span class="k"><kbd class="mod"></kbd><kbd>1–9</kbd> <span data-verb="快速">快速复制</span></span>
         <span class="k"><kbd class="mod"></kbd><kbd>P</kbd> 置顶</span>
+        <span class="k" id="pinScreenHint" hidden><kbd class="mod"></kbd><kbd>⇧</kbd><kbd>P</kbd> 钉在屏幕上</span>
         <span class="k" id="trHint" hidden><kbd class="mod"></kbd><kbd>T</kbd> 翻译</span>
         <span class="k"><kbd class="mod"></kbd><kbd>←→</kbd> 切换分类</span>
         <span class="k" id="multiHint"><kbd class="mod"></kbd> 点击 多选</span>
@@ -107,6 +111,8 @@
         <button type="button" role="menuitem" data-m="editSnippet" style="--i:2" hidden><span data-icon="pencil"></span>编辑片段…<kbd data-modk="E"></kbd></button>
         <button type="button" role="menuitem" data-m="open" style="--i:3" hidden><span data-icon="link"></span><span id="mOpen"></span></button>
         <button type="button" role="menuitem" data-m="translate" style="--i:4" hidden><span data-icon="translate"></span>翻译<kbd data-modk="T"></kbd></button>
+        <button type="button" role="menuitem" data-m="pinScreen" style="--i:5" hidden><span data-icon="pinscreen"></span>钉在屏幕上<kbd class="modsp"></kbd></button>
+        <button type="button" role="menuitem" data-m="split" style="--i:5" hidden><span data-icon="split"></span>分割长图…</button>
         <button type="button" role="menuitem" data-m="saveSnippet" style="--i:5"><span data-icon="snip"></span>存为片段…<kbd data-modk="S"></kbd></button>
         <div class="sep" role="separator"></div>
         <button type="button" role="menuitem" data-m="del" class="danger" style="--i:6"><span data-icon="trash"></span><span id="mDel">删除</span><kbd class="del">Del</kbd></button>
@@ -119,6 +125,9 @@
         <div class="sep" role="separator"></div>
         <button type="button" role="menuitem" data-mm="settings" style="--i:2"><span data-icon="sliders"></span>设置…<kbd data-modk=","></kbd></button>
       </div>
+
+      <!-- 多选图片拼接的选项弹层（M09 规则 8）：内容按点开的那个选项现填 -->
+      <div class="menu co-menu" id="coMenu" role="menu" data-open="false"></div>
 
       <div class="toast" id="toast" data-open="false">
         <span class="t-ic" id="toastIc"></span>
@@ -265,6 +274,17 @@
               </div>
             </div>
             <div class="st-group" style="--i:1">
+              <h3>贴图</h3>
+              <div class="field">
+                <label for="pinsHotkey">隐藏 / 显示全部贴图</label>
+                <input id="pinsHotkey" readonly autocomplete="off" spellcheck="false" placeholder="点击录制" aria-describedby="pinsHotkeyHelp">
+                <p class="help" id="pinsHotkeyHelp">全局快捷键，默认不设；按 ⌫ 清空表示不启用</p>
+              </div>
+              <div class="switches">
+                <label class="switch"><span><b>重启后恢复贴图</b><small>记下屏幕上的贴图，下次启动放回原处</small></span><input type="checkbox" id="restorePins" checked></label>
+              </div>
+            </div>
+            <div class="st-group" style="--i:2">
               <h3>长截图</h3>
               <div class="switches">
                 <label class="switch"><span><b>自动滚动</b><small>按 L 后自动往下滚到底；关着时自己滚，可按空格开始自动滚动</small></span><input type="checkbox" id="longAutoScroll"></label>

@@ -9,15 +9,16 @@ use crate::state::AppState;
 /// 录屏只在 macOS 上做（M24）：Windows 上从不注册录屏快捷键。
 const REC_SUPPORTED: bool = cfg!(target_os = "macos");
 
-/// 注销全部后注册唤起、截图、录屏与翻译快捷键（后三个为空串表示不启用，跳过）；任何失败都视为被占用。
-/// 四个都会尝试注册，按唤起、截图、录屏、翻译的顺序返回第一个失败：
-/// `HotkeyTaken` / `ShotHotkeyTaken` / `RecHotkeyTaken` / `TranslateHotkeyTaken`。
+/// 注销全部后注册唤起、截图、录屏、翻译与隐藏全部贴图快捷键（后四个为空串表示不启用，跳过）；任何失败都视为被占用。
+/// 五个都会尝试注册，按唤起、截图、录屏、翻译、贴图的顺序返回第一个失败：
+/// `HotkeyTaken` / `ShotHotkeyTaken` / `RecHotkeyTaken` / `TranslateHotkeyTaken` / `PinsHotkeyTaken`。
 pub fn register(
     app: &AppHandle,
     panel: &str,
     shot: &str,
     rec: &str,
     translate: &str,
+    pins: &str,
 ) -> Result<(), AppError> {
     let gs = app.global_shortcut();
     let taken = |e: tauri_plugin_global_shortcut::Error| log::debug!("全局快捷键插件错误：{e}");
@@ -29,23 +30,32 @@ pub fn register(
     let shot_ok = shot.is_empty() || gs.register(shot).map_err(taken).is_ok();
     let rec_ok = !REC_SUPPORTED || rec.is_empty() || gs.register(rec).map_err(taken).is_ok();
     let tr_ok = translate.is_empty() || gs.register(translate).map_err(taken).is_ok();
-    match (panel_ok, shot_ok, rec_ok, tr_ok) {
+    let pins_ok = pins.is_empty() || gs.register(pins).map_err(taken).is_ok();
+    match (panel_ok, shot_ok, rec_ok, tr_ok, pins_ok) {
         (false, ..) => Err(AppError::HotkeyTaken),
         (true, false, ..) => Err(AppError::ShotHotkeyTaken),
-        (true, true, false, _) => Err(AppError::RecHotkeyTaken),
-        (true, true, true, false) => Err(AppError::TranslateHotkeyTaken),
-        (true, true, true, true) => Ok(()),
+        (true, true, false, ..) => Err(AppError::RecHotkeyTaken),
+        (true, true, true, false, _) => Err(AppError::TranslateHotkeyTaken),
+        (true, true, true, true, false) => Err(AppError::PinsHotkeyTaken),
+        (true, true, true, true, true) => Ok(()),
     }
 }
 
-/// 截图、录屏、翻译快捷键各自是否该注册却没注册上（空串不启用；Windows 上录屏从不注册，不算）。
-pub fn unregistered(app: &AppHandle, shot: &str, rec: &str, translate: &str) -> (bool, bool, bool) {
+/// 截图、录屏、翻译、贴图快捷键各自是否该注册却没注册上（空串不启用；Windows 上录屏从不注册，不算）。
+pub fn unregistered(
+    app: &AppHandle,
+    shot: &str,
+    rec: &str,
+    translate: &str,
+    pins: &str,
+) -> (bool, bool, bool, bool) {
     let gs = app.global_shortcut();
     let missing = |s: &str| !s.is_empty() && !gs.is_registered(s);
     (
         missing(shot),
         REC_SUPPORTED && missing(rec),
         missing(translate),
+        missing(pins),
     )
 }
 
@@ -55,9 +65,10 @@ pub enum Role {
     Shot,
     Rec,
     Translate,
+    Pins,
 }
 
-/// 触发的快捷键是哪一个（M23 规则 1、M24、M26 规则 18）：按解析后的组合比较；截图、录屏、翻译为空串时不认。
+/// 触发的快捷键是哪一个（M23 规则 1、M24、M26 规则 18）：按解析后的组合比较；截图、录屏、翻译、贴图为空串时不认。
 /// Windows 上录屏不注册、设置里也不校验，它留着的组合可能正是翻译快捷键，不认录屏。
 pub fn role_of(
     pressed: &Shortcut,
@@ -65,6 +76,7 @@ pub fn role_of(
     shot: &str,
     rec: &str,
     translate: &str,
+    pins: &str,
 ) -> Option<Role> {
     let is = |s: &str| !s.is_empty() && s.parse::<Shortcut>().is_ok_and(|k| k == *pressed);
     if is(panel) {
@@ -75,6 +87,8 @@ pub fn role_of(
         Some(Role::Rec)
     } else if is(translate) {
         Some(Role::Translate)
+    } else if is(pins) {
+        Some(Role::Pins)
     } else {
         None
     }
@@ -113,6 +127,19 @@ pub fn translate_pressed(app: &AppHandle) {
             crate::events::emit_to(app, "panel", crate::events::HOTKEY_PRESSED, "translate")
         }
         ShotRoute::Begin => crate::trcard::pressed(app),
+    }
+}
+
+/// 隐藏 / 显示全部贴图快捷键按下（M23 规则 9）：同翻译，设置或确认框开着且面板有焦点时交给面板
+/// （在录制框里就写入、不切换，否则面板调 `pins_toggle`），其余情况直接切换。主线程调用。
+pub fn pins_pressed(app: &AppHandle) {
+    let route = route_now(app);
+    log::info!("pins 快捷键按下 {route:?}");
+    match route {
+        ShotRoute::Recorder => {
+            crate::events::emit_to(app, "panel", crate::events::HOTKEY_PRESSED, "pins")
+        }
+        ShotRoute::Begin => crate::shot::toggle_pins(app),
     }
 }
 
@@ -160,12 +187,14 @@ pub fn failure_notice(
     shot_failed: bool,
     rec_failed: bool,
     translate_failed: bool,
+    pins_failed: bool,
 ) -> Option<String> {
     let names: Vec<_> = [
         (panel_failed, "唤起"),
         (shot_failed, "截图"),
         (rec_failed, "录屏"),
         (translate_failed, "翻译"),
+        (pins_failed, "贴图"),
     ]
     .into_iter()
     .filter_map(|(failed, name)| failed.then_some(name))
@@ -236,7 +265,7 @@ mod tests {
     #[test]
     fn failure_notice_names_every_taken_hotkey() {
         let tail = "快捷键被其他应用占用，请在设置中更换";
-        let n = |p, s, r| failure_notice(p, s, r, false);
+        let n = |p, s, r| failure_notice(p, s, r, false, false);
         assert_eq!(n(false, false, false), None);
         for (flags, names) in [
             ((true, false, false), "唤起"),
@@ -250,12 +279,20 @@ mod tests {
             assert_eq!(n(flags.0, flags.1, flags.2), Some(format!("{names}{tail}")));
         }
         assert_eq!(
-            failure_notice(false, false, false, true),
+            failure_notice(false, false, false, true, false),
             Some(format!("翻译{tail}"))
         );
         assert_eq!(
-            failure_notice(true, true, true, true),
+            failure_notice(true, true, true, true, false),
             Some(format!("唤起、截图、录屏与翻译{tail}"))
+        );
+        assert_eq!(
+            failure_notice(false, false, false, false, true),
+            Some(format!("贴图{tail}"))
+        );
+        assert_eq!(
+            failure_notice(true, true, true, true, true),
+            Some(format!("唤起、截图、录屏、翻译与贴图{tail}"))
         );
     }
 
@@ -266,26 +303,29 @@ mod tests {
         let rec = "Alt+Shift+R".parse().unwrap();
         let (p, s, r) = ("CommandOrControl+Shift+V", "Alt+Shift+A", "Alt+Shift+R");
         let t = "Alt+Shift+T";
-        assert_eq!(role_of(&shot, p, s, r, t), Some(Role::Shot));
-        assert_eq!(role_of(&panel, p, s, r, t), Some(Role::Panel));
+        assert_eq!(role_of(&shot, p, s, r, t, ""), Some(Role::Shot));
+        assert_eq!(role_of(&panel, p, s, r, t, ""), Some(Role::Panel));
         // Windows 不注册录屏快捷键（REC_SUPPORTED），也就不认
         assert_eq!(
-            role_of(&rec, p, s, r, t),
+            role_of(&rec, p, s, r, t, ""),
             REC_SUPPORTED.then_some(Role::Rec)
         );
         // 截图、录屏为空串表示不启用：不认
-        assert_eq!(role_of(&shot, p, "", r, t), None);
-        assert_eq!(role_of(&rec, p, s, "", t), None);
-        assert_eq!(role_of(&panel, p, "", "", ""), Some(Role::Panel));
+        assert_eq!(role_of(&shot, p, "", r, t, ""), None);
+        assert_eq!(role_of(&rec, p, s, "", t, ""), None);
+        assert_eq!(role_of(&panel, p, "", "", "", ""), Some(Role::Panel));
     }
 
     #[test]
     fn role_of_translate() {
         let tr = "Alt+Shift+T".parse().unwrap();
         let (p, s, r) = ("CommandOrControl+Shift+V", "Alt+Shift+A", "Alt+Shift+R");
-        assert_eq!(role_of(&tr, p, s, r, "alt+shift+t"), Some(Role::Translate));
+        assert_eq!(
+            role_of(&tr, p, s, r, "alt+shift+t", ""),
+            Some(Role::Translate)
+        );
         // 为空串表示不启用：不认
-        assert_eq!(role_of(&tr, p, s, r, ""), None);
+        assert_eq!(role_of(&tr, p, s, r, "", ""), None);
         // Windows 上录屏不注册（M24）：翻译用了留着默认值的录屏组合时按翻译认，不能开录屏
         let rec = "Alt+Shift+R".parse().unwrap();
         let want = if cfg!(target_os = "macos") {
@@ -293,7 +333,21 @@ mod tests {
         } else {
             Role::Translate
         };
-        assert_eq!(role_of(&rec, p, s, r, r), Some(want));
+        assert_eq!(role_of(&rec, p, s, r, r, ""), Some(want));
+    }
+
+    #[test]
+    fn role_of_dispatches_pins() {
+        let k = "Alt+Shift+H".parse().unwrap();
+        let (p, s, r, t) = (
+            "CommandOrControl+Shift+V",
+            "Alt+Shift+A",
+            "Alt+Shift+R",
+            "Alt+Shift+T",
+        );
+        assert_eq!(role_of(&k, p, s, r, t, "alt+shift+h"), Some(Role::Pins));
+        // 默认不设：空串不认
+        assert_eq!(role_of(&k, p, s, r, t, ""), None);
     }
 
     #[test]

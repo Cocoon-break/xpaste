@@ -11,6 +11,7 @@ mod housekeeping;
 mod longshot;
 mod ocr;
 mod panel;
+mod pins;
 mod rec;
 mod shot;
 pub mod state;
@@ -77,14 +78,14 @@ pub fn run() {
             if timing {
                 log::info!("唤起计时已由 XPASTE_TIMING 开启");
             }
-            // 贴图只在本次运行内有效（M23 规则 9）
-            if let Err(e) = shot::clear_pins(&data_dir.join("pins")) {
-                log::warn!("清空贴图目录失败：{e}");
+            // 分割粘贴用的临时文件，同样只在本次运行内有效（M08）
+            if let Err(e) = shot::clear_dir(&data_dir.join("split")) {
+                log::warn!("清空分割目录失败：{e}");
             }
             if isolated {
                 log::info!("数据目录已由 XPASTE_DATA_DIR 覆盖，不启用单实例");
                 // tauri.conf.json 的 assetProtocol.scope 只覆盖默认数据目录
-                for sub in ["images", "thumbs", "icons", "pins"] {
+                for sub in ["images", "thumbs", "icons", "pins", "split"] {
                     if let Err(e) = app
                         .asset_protocol_scope()
                         .allow_directory(data_dir.join(sub), true)
@@ -99,11 +100,12 @@ pub fn run() {
                 Store::open(&data_dir).inspect_err(|e| log::error!("打开数据库失败：{e}"))?;
             let first_run = matches!(store.kv_get("onboarded"), Ok(None));
             let settings = store.load_settings();
-            let (hotkey, shot_hotkey, rec_hotkey, tr_hotkey, appearance) = (
+            let (hotkey, shot_hotkey, rec_hotkey, tr_hotkey, pins_hotkey, appearance) = (
                 settings.hotkey.clone(),
                 settings.shot_hotkey.clone(),
                 settings.rec_hotkey.clone(),
                 settings.translate_hotkey.clone(),
+                settings.pins_hotkey.clone(),
                 settings.appearance,
             );
             let enrich = enrich::start(app.handle().clone());
@@ -126,17 +128,31 @@ pub fn run() {
             if let Err(e) = tray::setup(app) {
                 log::warn!("托盘图标创建失败：{e}");
             }
-            if let Err(e) =
-                hotkey::register(app.handle(), &hotkey, &shot_hotkey, &rec_hotkey, &tr_hotkey)
-            {
+            if let Err(e) = hotkey::register(
+                app.handle(),
+                &hotkey,
+                &shot_hotkey,
+                &rec_hotkey,
+                &tr_hotkey,
+                &pins_hotkey,
+            ) {
                 log::warn!("快捷键注册失败：{e}");
                 // register 只报第一个失败，截图、录屏、翻译是否注册上另查；它们失败只提示，不标记托盘
                 let panel_failed = matches!(e, error::AppError::HotkeyTaken);
-                let (shot_failed, rec_failed, tr_failed) =
-                    hotkey::unregistered(app.handle(), &shot_hotkey, &rec_hotkey, &tr_hotkey);
-                if let Some(body) =
-                    hotkey::failure_notice(panel_failed, shot_failed, rec_failed, tr_failed)
-                {
+                let (shot_failed, rec_failed, tr_failed, pins_failed) = hotkey::unregistered(
+                    app.handle(),
+                    &shot_hotkey,
+                    &rec_hotkey,
+                    &tr_hotkey,
+                    &pins_hotkey,
+                );
+                if let Some(body) = hotkey::failure_notice(
+                    panel_failed,
+                    shot_failed,
+                    rec_failed,
+                    tr_failed,
+                    pins_failed,
+                ) {
                     notify(app.handle(), &body);
                 }
                 if panel_failed {
@@ -152,6 +168,15 @@ pub fn run() {
                     .onboarding
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 panel::show(app.handle(), None, panel::Trigger::Relaunch);
+            }
+            // 贴图：打开“重启后恢复贴图”时放回上次退出时的位置，否则清空（M23 规则 9）
+            if app.state::<AppState>().settings().restore_pins {
+                pins::restore(app.handle());
+            } else {
+                let dir = app.state::<AppState>().data_dir.join("pins");
+                if let Err(e) = shot::clear_pins(&dir) {
+                    log::warn!("清空贴图目录失败：{e}");
+                }
             }
             Ok(())
         })
@@ -173,7 +198,7 @@ pub fn run() {
                     if longshot::key(shortcut) {
                         return;
                     }
-                    let (p, s, r, t) = {
+                    let (p, s, r, t, k) = {
                         let st = app.state::<AppState>();
                         let s = st.settings();
                         (
@@ -181,15 +206,17 @@ pub fn run() {
                             s.shot_hotkey.clone(),
                             s.rec_hotkey.clone(),
                             s.translate_hotkey.clone(),
+                            s.pins_hotkey.clone(),
                         )
                     };
-                    match hotkey::role_of(shortcut, &p, &s, &r, &t) {
+                    match hotkey::role_of(shortcut, &p, &s, &r, &t, &k) {
                         Some(hotkey::Role::Panel) => {
                             panel::toggle(app, timing.then(now_unix_ms), panel::Trigger::Hotkey)
                         }
                         Some(hotkey::Role::Shot) => hotkey::shot_pressed(app),
                         Some(hotkey::Role::Rec) => hotkey::rec_pressed(app),
                         Some(hotkey::Role::Translate) => hotkey::translate_pressed(app),
+                        Some(hotkey::Role::Pins) => hotkey::pins_pressed(app),
                         None => {}
                     }
                 })
@@ -210,6 +237,12 @@ pub fn run() {
                 api.prevent_close();
                 let app = window.app_handle();
                 trcard::close(app, trcard::current(app));
+            }
+            // 贴图移动或缩放（窗口大小变了）：延迟存盘，关机、崩溃也留得住（M23 规则 9）
+            if shot::pin_index(window.label()).is_some()
+                && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+            {
+                pins::schedule_save(window.app_handle());
             }
             // 截图遮罩（shot-*）与贴图（pin-*）失焦不处理
             if window.label() != "panel" {
@@ -260,6 +293,11 @@ pub fn run() {
             commands::records::count_unpinned,
             commands::records::copy,
             commands::records::copy_merged,
+            commands::records::collage_plan,
+            commands::records::collage_paste,
+            commands::records::split_plan,
+            commands::records::split_paste,
+            commands::records::split_save,
             commands::snippets::export_snippets,
             commands::snippets::import_snippets,
             commands::records::copy_text_plain,
@@ -273,12 +311,16 @@ pub fn run() {
             commands::shot::shot_cancel,
             commands::shot::overlay_begin,
             commands::shot::shot_finish,
+            commands::shot::pin_record,
+            commands::shot::shot_qr,
             commands::shot::shot_copy_text,
             commands::shot::shot_translate_again,
             commands::shot::pin_close,
             commands::shot::pin_copy,
             commands::shot::pin_save,
             commands::shot::pin_set_bounds,
+            commands::shot::pin_set_opacity,
+            commands::shot::pins_toggle,
             commands::shot::pin_button_down,
             commands::shot::rec_start,
             commands::shot::rec_frame,
@@ -307,6 +349,8 @@ pub fn run() {
             // 录制、开始或停止进行中时拦下这次退出（托盘“退出”也走这里）：rec 先停止、把文件写完再退出，
             // 不然 mp4 打不开（M24 规则 8）。守卫里的 hold_exit 每次都会执行
             tauri::RunEvent::ExitRequested { api, .. } if rec::hold_exit(app) => api.prevent_exit(),
+            // 贴图平时已延迟存盘（pins::schedule_save，⌘Q、关机不经过这里）；退出请求时再存一次兜底。录制拦下的那次不存（M23 规则 9）
+            tauri::RunEvent::ExitRequested { .. } => pins::save(app),
             _ => {}
         });
 }

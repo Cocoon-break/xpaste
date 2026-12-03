@@ -60,7 +60,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Variant::VT_EMPTY;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_WHEEL, MOUSEINPUT,
@@ -692,6 +692,36 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
+/// 一次改窗口的位置和大小（物理像素），不激活、不动层级（贴图缩放、遮罩摆放，M23 规则 9）。
+/// `x`、`y` 是窗口外框左上角（同 tao 的 set_outer_position），`cx`、`cy` 是客户区大小（同 tao 的
+/// set_inner_size）：没关阴影的无边框窗口（贴图）外框比客户区多出看不见的阴影边，按当前外框与客户区之差补上，
+/// 否则贴图每次都比图片小几像素、以光标为锚的缩放也对不准。
+/// 分两步（先挪再改尺寸）时贴图滚轮缩放每一步都会跳一下。挪到 DPI 不同的屏时系统发 WM_DPICHANGED，
+/// tao 会按新 DPI 把窗口尺寸再缩放一遍，阴影边宽度也随 DPI 变；这时重新量差值、按同一矩形再设一次
+/// （同屏缩放不走第二次）。只在窗口所属线程（主线程）调用；hwnd 失效时什么也不做。
+pub fn set_window_rect(hwnd: isize, x: i32, y: i32, cx: i32, cy: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
+    let hwnd = HWND(hwnd as *mut _);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: hwnd 失效时调用失败而不会崩溃；失败时窗口保持原样，不是要上报的错误
+    let set = || unsafe {
+        let (mut win, mut cli) = (RECT::default(), RECT::default());
+        let rect = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        let win = GetWindowRect(hwnd, &mut win).is_ok().then(|| rect(win));
+        let cli = GetClientRect(hwnd, &mut cli).is_ok().then(|| rect(cli));
+        let (w, h) = crate::winfmt::window_size_for_client(win, cli, cx, cy);
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, flags);
+    };
+    // SAFETY: 只读查询
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    set();
+    if unsafe { GetDpiForWindow(hwnd) } != dpi {
+        set();
+    }
+}
+
 /// 把 `target` 切回前台（最多等 100 ms），再发 Ctrl+V。
 pub fn paste(target: Option<isize>) -> Result<(), PlatformError> {
     if let Some(h) = target {
@@ -948,6 +978,26 @@ fn ocr_engine() -> Option<OcrEngine> {
 pub fn ocr_available() -> bool {
     let _com = ComGuard::init();
     ocr_engine().is_some()
+}
+
+/// 二维码识别（rqrr）放在子进程里跑（M22 规则 13）：发布版 `panic = "abort"`，rqrr 在本进程崩溃会带走整个应用。
+/// 以 `QR_CHILD_ARG` 启动本程序（`main` 最先识别它，不起界面与单实例），不弹控制台窗口；
+/// 启动、读写、限时与结束子进程都在两端共用的 `run_qr_child` 里（macOS 上也有单测）。
+/// 阻塞，只在工作线程调用；结果与输入一一对应，码未排序。
+pub(crate) fn decode_qr_in_child(
+    imgs: Vec<image::GrayImage>,
+) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe().map_err(|e| {
+        log::warn!("二维码子进程找不到本程序：{:?}", e.kind());
+        OcrError::Engine("qr child".into())
+    })?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(crate::QR_CHILD_ARG)
+        .creation_flags(CREATE_NO_WINDOW);
+    let timeout = crate::qr_child_timeout(imgs.len());
+    crate::run_qr_child(cmd, imgs, timeout)
 }
 
 /// `Windows.Media.Ocr`。阻塞（`RecognizeAsync` 在本线程 `join`），只在工作线程调用。
@@ -1378,6 +1428,15 @@ pub fn window_number(_ns_window: *mut std::ffi::c_void) -> Option<u32> {
 
 pub fn file_flavors(_path: &Path) -> Vec<Flavor> {
     Vec::new()
+}
+
+/// 多个文件一次写入：一个 `CF_HDROP`（HGLOBAL 格式，`write` 按名映射到 15）。
+pub fn files_flavors(paths: &[PathBuf]) -> Vec<Flavor> {
+    vec![Flavor {
+        item: 0,
+        format: "CF_HDROP".into(),
+        data: crate::winfmt::encode_hdrop(paths),
+    }]
 }
 
 /// 鼠标主键此刻是否按着。贴图据此判断拖动是否结束。

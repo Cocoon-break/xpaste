@@ -1,7 +1,9 @@
 import './styles.css';
+import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
+import { pinsToggle } from './api/shot';
 import {
-  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
   setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
@@ -21,10 +23,12 @@ import {
   onShotNeedPermission,
   onTranslateDelta,
 } from './api/events';
-import type { AppError, Appearance, Engines, FileEntry, PanelStyle, PlatformInfo, RecordDetail, RecordSummary, Settings } from './api/types';
+import type { AppError, Appearance, CollageOpts, Engines, FileEntry, PanelStyle, PlatformInfo, CopyResult, RecordDetail, RecordSummary, Settings } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
+import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
+import { bulkVerb, COLLAGE_CHOICES, collageMenuHTML, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
 import { COMPACT, compactGroups, compactHeadH, rowParts } from './compact';
-import { copyToast, needsAccessibility } from './copy-status';
+import { copyStatus, copyToast, needsAccessibility } from './copy-status';
 import {
   canInlinePlay, esc, FILTERS, FL, fmtBytes, fmtDateTime, fmtDur, fmtInt, hl, hlCode, host, isFav, isHttpUrl, isSnip, LABEL, rel, truncate, videoChips,
   type Filter,
@@ -45,7 +49,7 @@ import { addIgnored, baseUrlError, formToSettings, optionFromRetention, parseFre
 import { composing, justComposed } from './ime';
 import { errorControl, revealsFocus, shownTabTarget } from './settings-tabs';
 import {
-  armUndo, canUndo, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, mergeable, nextSelection, pruneMulti, snippetTextChange, UNDO_MS, visible, type UndoState,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, mergeable, nextSelection, pruneMulti, snippetTextChange, UNDO_MS, visible, type UndoState,
 } from './view';
 import { layout, range, ROW_H, scrollTo, topOf, type Cell } from './virtual-list';
 
@@ -83,6 +87,10 @@ const I = {
   snip: '<path d="M6 3.5h8v13l-4-3-4 3z"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8z"/><path d="M11.5 5.5l3 3"/>',
   // 翻译：“文”与“A”（M26 规则 2）
+  // 分割长图：一张图中间一道虚线（M08 分割）
+  split: '<rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M4.5 10h11" stroke-dasharray="2 1.8"/>',
+  // 钉在屏幕上：一张图加右上角的钉点（M23 规则 9）
+  pinscreen: '<rect x="3" y="4.5" width="11" height="11" rx="2"/><circle cx="15" cy="5" r="2.2"/>',
   translate: '<path d="M3 5h7M6.5 3.5V5M8.7 5c-.7 3-2.5 5.2-5.2 6.5M5.2 7.6c.9 1.7 2.3 2.9 4 3.6"/><path d="m10.5 16.5 3-7.5 3 7.5M11.6 14h3.8"/>',
 };
 const svg = (n: keyof typeof I, cls = '') =>
@@ -115,10 +123,10 @@ const win = $('#win'), list = $('#list'), rowsEl = $('#rows'), ind = $('#ind'), 
 const tabs = $('#tabs'), tabsBase = $('#tabsBase'), tabsOver = $('#tabsOver');
 const ptype = $('#ptype'), pbody = $('#pbody'), pmeta = $('#pmeta'), countEl = $('#count');
 const pinBtn = $<HTMLButtonElement>('#pinBtn'), copyBtn = $<HTMLButtonElement>('#copyBtn');
-const trBtn = $<HTMLButtonElement>('#trBtn');
+const trBtn = $<HTMLButtonElement>('#trBtn'), splitBtn = $<HTMLButtonElement>('#splitBtn'), pinScreenBtn = $<HTMLButtonElement>('#pinScreenBtn'), splitBack = $<HTMLButtonElement>('#splitBack');
 const delBtn = $<HTMLButtonElement>('#delBtn'), saveSnipBtn = $<HTMLButtonElement>('#saveSnipBtn'), editSnipBtn = $<HTMLButtonElement>('#editSnipBtn');
 const snipBar = $('#snipBar');
-const moreMenu = $('#moreMenu'), moreBtn = $('#moreBtn'), qChip = $('#qChip'), pausedPill = $('#pausedPill');
+const moreMenu = $('#moreMenu'), coMenu = $('#coMenu'), moreBtn = $('#moreBtn'), qChip = $('#qChip'), pausedPill = $('#pausedPill');
 const menu = $('#menu'), mOpen = $<HTMLButtonElement>('[data-m="open"]'), toastEl = $('#toast'), toastMsg = $('#toastMsg'), undoBtn = $<HTMLButtonElement>('#undoBtn'), toastAct = $<HTMLButtonElement>('#toastAct'), pauseBtn = $('#pauseBtn');
 const spBars = $('#spBars'), spTrack = $('#spTrack'), spBeam = $('#spBeam'), spTip = $('#spTip');
 const spMini = $('#spMini'), spPresets = $('#spPresets');
@@ -130,7 +138,7 @@ const S = {
   q: '',
   matchIds: null as Set<number> | null,
   /** 命中来自识别文字时的片段：显示在列表元信息行最前 */
-  snippets: new Map<number, string>(),
+  snippets: new Map<number, { text: string; qr: boolean }>(),
   // 拼音命中的原汉字：高亮用它代替查询词
   marks: new Map<number, string>(),
   /** 来源胶囊：只看来自这个应用的记录（M29）；隐藏面板时清空 */
@@ -160,7 +168,7 @@ const S = {
   /** 当前可见条数，供 aria-setsize */
   count: 0,
 };
-const menuOpen = () => menu.dataset.open === 'true' || moreMenu.dataset.open === 'true';
+const menuOpen = () => menu.dataset.open === 'true' || moreMenu.dataset.open === 'true' || coMenu.dataset.open === 'true';
 
 // —— 随状态变化的文案 ——
 const undoHint = $('#undoHint'), escHintEl = $('#escHint');
@@ -191,7 +199,7 @@ const rowH = () => (compact() ? COMPACT.row : ROW_H);
 const titleHTML = (r: RecordSummary) => {
   const mono = r.kind === 'code' && !isSnip(r) ? ' mono' : '';
   if (!compact()) return `<div class="title${mono}">${hl(r.title, S.marks.get(r.id) ?? S.q)}</div>`;
-  const p = rowParts(r, { q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id) });
+  const p = rowParts(r, { q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id)?.text });
   return `<div class="title${p.rev ? ' rev' : ''}">${p.ocr ? '<span class="ocr-tag">图中文字</span>' : ''}<span class="t${mono}">${p.title}</span>${p.extra ? `<span class="cx">${p.extra}</span>` : ''}</div>`;
 };
 const idxLabel = (i: number) => (!compact() ? String(i + 1) : S.platform.os === 'macos' ? `⌘${i + 1}` : `Ctrl+${i + 1}`);
@@ -212,13 +220,14 @@ const metaLine = (r: RecordSummary) => {
   if (isFav(r, favMin())) parts.push(`<span class="uses">用过 ${fmtInt(r.uses)} 次</span>`);
   // 命中来自图中文字时片段放最前：它是这一行出现在结果里的原因，放末尾在常见宽度下关键词会被省略号截掉
   const snip = S.snippets.get(r.id);
-  if (snip) parts.unshift(`<span class="snip">识别文字中含“${snippetHTML(snip, S.marks.get(r.id) ?? S.q)}”</span>`);
+  if (snip) parts.unshift(`<span class="snip">${snip.qr ? '二维码' : '识别文字'}中含“${snippetHTML(snip.text, S.marks.get(r.id) ?? S.q)}”</span>`);
+  if (r.qrCount > 0) parts.push(`<span class="qrtag">${qrIcon}二维码${r.qrCount > 1 ? ' ' + r.qrCount : ''}</span>`);
   return parts.join(' · ');
 };
 
 const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id === S.newId) => `
     <div class="item${isNew ? ' is-new' : ''}${S.removing.has(r.id) ? ' is-removing' : ''}${S.multi.has(r.id) ? ' is-multi' : ''}${stagger && i < 12 ? ' stg' : ''}" data-id="${r.id}" style="--i:${i}">
-      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? '片段，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，识别文字中含“${esc(S.snippets.get(r.id))}”` : ''}" data-type="${typeOf(r)}">
+      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? '片段，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}" data-type="${typeOf(r)}">
         <div class="row-in">
           ${thumb(r)}
           <div class="main">
@@ -311,11 +320,11 @@ function paintMultiUi() {
   const rs = multiRecords(), bulk = rs.length >= 2;
   multiBar.hidden = !bulk;
   if (bulk) {
-    const ok = mergeable(rs);
-    multiBarText.textContent = ok ? `已选 ${rs.length} ${multiUnit(rs)}` : `已选 ${rs.length} ${multiUnit(rs)}，含图片或文件`;
+    const verb = bulkVerb(rs), ok = verb !== null;
+    multiBarText.textContent = verb === 'collage' ? `已选 ${rs.length} 张图片 · ` : ok ? `已选 ${rs.length} ${multiUnit(rs)}` : `已选 ${rs.length} ${multiUnit(rs)}，含图片或文件`;
     const mb = multiBar.querySelector<HTMLButtonElement>('[data-bulk="merge"]')!;
     mb.disabled = !ok;
-    mb.firstChild!.textContent = `合并${copyVerb(S.canPaste)}`;
+    mb.firstChild!.textContent = verb === 'collage' ? '拼接' : `合并${copyVerb(S.canPaste)}`;
   }
   escHintEl.textContent = escHint(!!S.q, S.multi.size >= 2, S.app !== null);
 }
@@ -666,7 +675,8 @@ function bodyHTML(d: RecordDetail): string {
       const im = d.image;
       if (!im) return `<div class="p-empty">${MISSING}</div>`;
       const wh = im.w && im.h ? ` width="${im.w}" height="${im.h}"` : '';
-      return `<figure class="p-img"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}"></figure><div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
+      // 二维码区块在图片上方：长图时不用滚到底才看到码的内容；文字区块仍在图片下方（M22 规则 14）
+      return `<div class="qr-slot">${qrBlockHTML(d.qr, svg)}</div><figure class="p-img"><span class="qr-wrap"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}"><span class="qr-boxes">${qrBoxesHTML(d.qr)}</span></span></figure><div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
     }
     case 'video':
     case 'file': {
@@ -721,18 +731,193 @@ function showBody(d: RecordDetail | null, fade: boolean) {
   pbody.innerHTML = d ? (cur && isSnip(cur) ? snipNameHTML(cur) : '') + bodyHTML(d) + `<div class="tr-slot">${trSlotHTML(d)}</div>` : '';
   pbody.scrollTop = 0;
   if (cur) pmeta.innerHTML = metaHTML(cur, d);
+  paintSplitBtn();
   if (fade) fx(pbody, [{ opacity: 0.35, transform: 'translateY(4px)', filter: 'blur(2px)' }, { opacity: 1, transform: 'none', filter: 'blur(0)' }], { duration: 180, easing: EASE_ENTER });
 }
+// 多选图片拼接（M09 规则 8）：选项记在本机，预览每次向后端要排版；序号作废过期结果
+const COLLAGE_KEY = 'xpaste.collageOpts';
+let collageOpts: CollageOpts = (() => { try { return parseCollageOpts(localStorage.getItem(COLLAGE_KEY)); } catch { return parseCollageOpts(null); } })();
+let collageSeq = 0;
+const imageSrc = (id: number): Promise<string> =>
+  Promise.resolve(details.get(id) ?? getRecord(id)).then((d) => d?.image?.src ?? '');
+function paintCollage(ids: number[]) {
+  const seq = ++collageSeq;
+  const stage = $('#coStage'), size = $('#coSize'), go = $<HTMLButtonElement>('#coGo');
+  Promise.all([collagePlan(ids, collageOpts), Promise.all(ids.map(imageSrc))]).then(
+    ([plan, srcs]) => {
+      if (seq !== collageSeq) return;
+      stage.innerHTML = collagePreviewHTML(plan, srcs, Math.max(120, pbody.clientWidth - 32), 230, collageOpts.gap ? collageOpts.bg : 'none');
+      size.textContent = `拼成 ${plan.w} × ${plan.h} px`;
+      go.disabled = false;
+    },
+    (err: AppError) => {
+      if (seq !== collageSeq) return;
+      stage.innerHTML = '';
+      size.textContent = err.message;
+      go.disabled = true;
+    },
+  );
+}
+/** 选项条点击：只在拼接预览里出现 */
+function setCollageOpt(co: string, v: string) {
+  const o = { ...collageOpts };
+  if (co === 'layout') o.layout = v as CollageOpts['layout'];
+  else if (co === 'gap') o.gap = Number(v) as CollageOpts['gap'];
+  else if (co === 'fit') o.fit = v === 'fit';
+  else if (co === 'bg') o.bg = v as CollageOpts['bg'];
+  collageOpts = o;
+  try { localStorage.setItem(COLLAGE_KEY, JSON.stringify(o)); } catch { /* 记不住就算了 */ }
+  renderPreview();
+}
+// 长图分割（M08 分割）：进入后预览区换成切口编辑；切到别的记录、搜索重排选中变了即退出
+type SplitState = { id: number; w: number; h: number; src: string; bands: [number, number][]; n: number; cuts: number[]; overlap: 0 | 40; busy: boolean };
+let split: SplitState | null = null;
+let splitSeq = 0;
+const SPLIT_W = 110;
+/** 头部“分割”按钮：只对已取到详情、够长的单张图片出现 */
+function paintSplitBtn() {
+  const d = S.detail, r = S.sel === null ? undefined : S.records.get(S.sel);
+  splitBtn.hidden = !(r && S.multi.size < 2 && d && d.id === r.id && d.image && isLong(d.image.w, d.image.h));
+}
+const setSplitUi = (on: boolean) => {
+  $('.preview').toggleAttribute('data-split', on);
+  splitBack.hidden = !on;
+};
+function enterSplit(id: number) {
+  const seq = ++splitSeq;
+  Promise.resolve(details.get(id) ?? getRecord(id)).then((d) => (d?.image ? splitPlan(id).then((p) => ({ d, p })) : null)).then(
+    (x) => {
+      if (!x || seq !== splitSeq || S.sel !== id || S.multi.size >= 2) return;
+      const n = defaultCount(x.p.w, x.p.h);
+      split = { id, w: x.p.w, h: x.p.h, src: x.d.image!.src, bands: x.p.bands, n, cuts: autoCuts(x.p.h, x.p.bands, n), overlap: 0, busy: false };
+      setSplitUi(true);
+      paintSplit();
+    },
+    (err: AppError) => toast(err.message, { icon: 'copy' }),
+  );
+}
+function exitSplit() {
+  ++splitSeq;
+  split = null;
+  setSplitUi(false);
+  bodyFor = null;
+  renderPreview();
+}
+function paintSplit() {
+  const sp = split;
+  if (!sp) return;
+  const k = SPLIT_W / sp.w, ps = pieces(sp.h, sp.cuts, sp.overlap, sp.bands), bad = ps.some((p) => p.bad), top = pbody.scrollTop;
+  const verb = copyVerb(S.canPaste);
+  splitBtn.hidden = true;
+  ptype.innerHTML = `<span class="tchip" data-type="image">${svg('image')}分割长图</span><span class="chip">${sp.w} × ${sp.h}</span>`;
+  pmeta.innerHTML = '';
+  pbody.style.opacity = pbody.style.filter = '';
+  pbody.innerHTML = `<div class="split"><div class="longimg" id="spImg" style="height:${sp.h * k}px"><img src="${esc(sp.src)}" alt="" draggable="false">
+      ${sp.overlap ? sp.cuts.map((y) => `<div class="ov" style="top:${(y - sp.overlap) * k}px;height:${sp.overlap * k}px"></div>`).join('') : ''}
+      ${sp.cuts.map((y, i) => `<div class="cut${isClean(y, sp.bands) ? '' : ' bad'}" data-i="${i}" style="top:${y * k}px" title="拖动调整切口"></div>`).join('')}</div>
+    <div class="sp-side"><div class="sp-tools"><span>张数</span><span class="stepper"><button type="button" data-sp="dec" aria-label="少一张"${sp.n <= 2 ? ' disabled' : ''}>−</button><span>${sp.n}</span><button type="button" data-sp="inc" aria-label="多一张"${sp.n >= maxCount(sp.h) ? ' disabled' : ''}>+</button></span>
+      <span></span><label class="chk"><button type="button" class="sw" role="switch" aria-checked="${!!sp.overlap}" data-sp="ov"></button>相邻两张重叠 ${OVERLAP} px</label></div>
+      <div class="pieces">${ps.map((p, i) => `<div class="piece${p.bad ? ' bad' : ''}"><b>${i + 1}</b><div class="pv"><img src="${esc(sp.src)}" alt="" style="top:${(-p.y0 * 40) / sp.w}px"></div><span>${sp.w} × ${Math.round(p.y1 - p.y0)}${p.bad ? '　<span class="warn">会切开文字</span>' : ''}</span></div>`).join('')}</div></div></div>
+    <div class="sp-foot"><span class="sp-state${bad ? ' warn' : ''}">${bad ? '有切口会切开文字' : '切口都在空白处'}</span><button class="btn" type="button" data-sp="save"${sp.busy ? ' disabled' : ''}>存到截图文件夹</button><button class="btn primary" type="button" data-sp="paste"${sp.busy ? ' disabled' : ''}>${verb} ${sp.n} 张<kbd>Enter</kbd></button></div>`;
+  pbody.scrollTop = top;
+}
+function splitRun(paste: boolean) {
+  const sp = split;
+  if (!sp || sp.busy) return;
+  sp.busy = true;
+  paintSplit();
+  const cuts = sp.cuts.map(Math.round), n = sp.n, fin = () => split === sp && ((sp.busy = false), paintSplit());
+  if (paste) {
+    splitPaste(sp.id, cuts, sp.overlap, true).then(
+      (res) => {
+        fin();
+        const msg = res.result === 'pasted' ? `已粘贴 ${n} 张图片` : res.result === 'copied' ? `已复制 ${n} 张图片` : copyStatus(res, S.platform.os);
+        toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
+      },
+      (err: AppError) => (fin(), toast(err.message, { icon: 'copy' })),
+    );
+  } else {
+    splitSave(sp.id, cuts, sp.overlap).then(
+      (names) => (fin(), toast(`已存到截图文件夹：${names[0]} 等 ${names.length} 张`)),
+      // 后端的 FileMissing 文案带“无法粘贴”，存盘时按种类换成规格文案
+      (err: AppError) => (fin(), toast(err.kind === 'fileMissing' ? MISSING : err.message, { icon: 'copy' })),
+    );
+  }
+}
+pbody.addEventListener('click', (e) => {
+  const sp = split, a = (e.target as Element).closest<HTMLElement>('[data-sp]')?.dataset.sp;
+  if (!sp || !a) return;
+  if (a === 'inc' || a === 'dec') {
+    sp.n = Math.max(2, Math.min(maxCount(sp.h), sp.n + (a === 'inc' ? 1 : -1)));
+    sp.cuts = autoCuts(sp.h, sp.bands, sp.n);
+    paintSplit();
+  } else if (a === 'ov') {
+    sp.overlap = sp.overlap ? 0 : OVERLAP;
+    paintSplit();
+  } else splitRun(a === 'paste');
+});
+// 拖动切口：过程中实时吸附与夹住，只改这一条线；松手后整体重画（每张的范围、红色提示）
+pbody.addEventListener('pointerdown', (e) => {
+  const sp = split, c = (e.target as Element).closest<HTMLElement>('.cut'), img = $('#spImg');
+  if (!sp || !c || !img || e.button !== 0) return;
+  e.preventDefault();
+  c.setPointerCapture(e.pointerId);
+  c.classList.add('drag');
+  const i = Number(c.dataset.i), k = SPLIT_W / sp.w, y0 = img.getBoundingClientRect().top;
+  const mv = (ev: PointerEvent) => {
+    const y = snapCut(clampCut(i, (ev.clientY - y0) / k, sp.cuts, sp.h), sp.bands, k);
+    sp.cuts[i] = clampCut(i, y, sp.cuts, sp.h);
+    c.style.top = sp.cuts[i] * k + 'px';
+    c.classList.toggle('bad', !isClean(sp.cuts[i], sp.bands));
+  };
+  const up = () => {
+    c.removeEventListener('pointermove', mv);
+    c.removeEventListener('pointerup', up);
+    c.removeEventListener('pointercancel', up);
+    if (split === sp) paintSplit();
+  };
+  c.addEventListener('pointermove', mv);
+  c.addEventListener('pointerup', up);
+  c.addEventListener('pointercancel', up);
+});
+pinScreenBtn.addEventListener('click', () => S.sel !== null && pinScreen(S.sel));
+splitBtn.addEventListener('click', () => S.sel !== null && enterSplit(S.sel));
+splitBack.addEventListener('click', exitSplit);
 function renderPreview(fade = false) {
+  // 预览重画会换掉拼接选项按钮：开着的选项弹层没了锚点，先收起
+  if (coMenu.dataset.open === 'true') closeMenu(false);
   const r = S.sel === null ? undefined : S.records.get(S.sel);
+  // 分割中选中的记录没变就不动；变了（切记录、多选、被删）即退出
+  if (split) {
+    if (S.sel === split.id && S.multi.size < 2) return;
+    ++splitSeq;
+    split = null;
+    setSplitUi(false);
+    bodyFor = null;
+  }
   // 头部按钮（M25 规则 4）：历史是置顶、存为片段、删除、复制；片段是编辑、删除、复制。多选时只剩删除（规则 6）
   const bulk = S.multi.size >= 2, snip = !!r && isSnip(r);
-  const rs = bulk ? multiRecords() : [], canMerge = bulk && mergeable(rs);
+  const rs = bulk ? multiRecords() : [], canMerge = bulk && bulkVerb(rs) !== null;
   [pinBtn, copyBtn, delBtn, saveSnipBtn, editSnipBtn].forEach((b) => (b.disabled = !r || (bulk && b !== delBtn && !(b === copyBtn && canMerge))));
   pinBtn.hidden = saveSnipBtn.hidden = snip;
   // 翻译入口只对可翻译的单条记录出现（M26 规则 1）
   trBtn.hidden = $('#trHint').hidden = !r || bulk || !translatable(r);
+  pinScreenBtn.hidden = $('#pinScreenHint').hidden = !r || bulk || r.kind !== 'image';
   editSnipBtn.hidden = !snip;
+  paintSplitBtn();
+  if (bulk && collageable(rs)) {
+    ++detailSeq;
+    bodyFor = null;
+    S.detail = null;
+    $('#selHint').textContent = `已选 ${rs.length} 张图片`;
+    ptype.innerHTML = `<span class="tchip" data-type="image">${svg('image')}已选 ${rs.length} 张图片</span>`;
+    pbody.style.opacity = pbody.style.filter = '';
+    pbody.innerHTML = `<div class="bulk">${collageOptsHTML(collageOpts, svg)}<div class="co-stage" id="coStage"></div>
+      <div class="co-foot"><span class="co-size" id="coSize">正在排版…</span><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${rs.length} 条</button><button class="btn primary" type="button" data-bulk="merge" id="coGo" disabled>拼接并${copyVerb(S.canPaste)}<kbd>Enter</kbd></button></div></div>`;
+    pmeta.innerHTML = '';
+    paintCollage(rs.map((x) => x.id));
+    return;
+  }
   if (bulk) {
     // 批量预览：列出名字，删除与取消选择；离开多选时重取正文
     ++detailSeq;
@@ -744,8 +929,8 @@ function renderPreview(fade = false) {
     ptype.innerHTML = `<span class="tchip" data-type="${allSnip ? 'snip' : 'all'}">${svg(allSnip ? 'snip' : 'copy')}已选 ${n} ${unit}</span>`;
     pbody.style.opacity = pbody.style.filter = '';
     pbody.innerHTML = `<div class="bulk"><ol>${rs.map((x) => `<li class="${mergeable([x]) ? '' : 'no'}">${esc(x.title)}${mergeable([x]) ? '' : `（${LABEL[x.kind]}，不能合并）`}</li>`).join('')}</ol>
-      <p class="help">${bad ? `选中的 ${n} ${unit}里有 ${bad} 条图片、视频或文件，不能合并粘贴` : `按上面的顺序，每条之间一个换行，作为纯文本${copyVerb(S.canPaste)}一次`}</p>
-      <div class="row-act"><button class="btn primary" type="button" data-bulk="merge" ${canMerge ? '' : 'disabled'}>合并${copyVerb(S.canPaste)} ${n} ${unit}<kbd>Enter</kbd></button><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${n} ${unit}</button><button class="btn" type="button" data-bulk="clear">取消选择</button></div>
+      <p class="help">${rs.some((x) => x.kind === 'image') && rs.some((x) => isTextKind(x.kind)) ? mixedReason(rs) : bad ? `选中的 ${n} ${unit}里有 ${bad} 条图片、视频或文件，不能合并粘贴` : `按上面的顺序，每条之间一个换行，作为纯文本${copyVerb(S.canPaste)}一次`}</p>
+      <div class="row-act"><button class="btn primary" type="button" data-bulk="merge" ${canMerge ? '' : 'disabled'}>${rs.some((x) => x.kind === 'image') && rs.some((x) => isTextKind(x.kind)) ? '拼接图片' : `合并${copyVerb(S.canPaste)} ${n} ${unit}`}<kbd>Enter</kbd></button><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${n} ${unit}</button><button class="btn" type="button" data-bulk="clear">取消选择</button></div>
       <p class="help">删除后 5 秒内可以撤销。${allSnip ? '片段只能在这里删除，“清空历史”不会动它们。' : ''}</p></div>`;
     pmeta.innerHTML = '';
     return;
@@ -792,7 +977,7 @@ function renderPreview(fade = false) {
       }
       showBody(d, fade);
       // 请求途中识别状态变了（那次 record-updated 因详情未到没能刷新）：补取一次
-      if (d && S.records.get(d.id)?.ocrState !== d.ocrState) refreshOcr(d.id);
+      if (d && (S.records.get(d.id)?.ocrState !== d.ocrState || S.records.get(d.id)?.qrCount !== d.qr.length)) refreshOcr(d.id);
     },
     (e: AppError) => {
       if (isStale(seq, detailSeq)) return;
@@ -811,8 +996,18 @@ function refreshOcr(id: number) {
   const seq = ++ocrSeq;
   getRecord(id).then(
     (d) => {
-      if (seq !== ocrSeq || !d || bodyFor !== id || S.detail?.id !== id) return;
+      if (seq !== ocrSeq || !d || bodyFor !== id || S.detail?.id !== id || split) return;
       S.detail = d;
+      // 二维码晚于预览识别出来：只换框与区块，保留展开状态与焦点
+      const qslot = pbody.querySelector('.qr-slot');
+      if (qslot && qslot.querySelectorAll('.qr-item').length !== d.qr.length) {
+        const had = qslot.contains(document.activeElement), open = qslot.querySelector('details')?.open ?? true;
+        pbody.querySelector('.qr-boxes')!.innerHTML = qrBoxesHTML(d.qr);
+        qslot.innerHTML = qrBlockHTML(d.qr, svg);
+        const det = qslot.querySelector('details');
+        if (det) det.open = open;
+        if (had) (det?.querySelector('summary') ?? q).focus({ preventScroll: true });
+      }
       const slot = pbody.querySelector('.ocr-slot');
       // 重新识别中（0）：区块已显示“识别中…”并收起了操作，保持原样，展开状态与焦点留到最终结果
       if (slot && !(d.ocrState === 0 && slot.querySelector('.ocr-block'))) {
@@ -1279,7 +1474,7 @@ function fetchMatches(v: string, done: () => void, settled: () => void = () => {
     (hits) => {
       if (!isStale(seq, searchSeq)) {
         S.matchIds = new Set(hits.map((h) => h.id));
-        S.snippets = new Map(hits.filter((h) => h.snippet).map((h) => [h.id, h.snippet!]));
+        S.snippets = new Map(hits.filter((h) => h.snippet).map((h) => [h.id, { text: h.snippet!, qr: h.qr }]));
         S.marks = new Map(hits.filter((h) => h.mark).map((h) => [h.id, h.mark!]));
         done();
       }
@@ -1350,19 +1545,17 @@ let copyTimer = 0;
 /** 文本、代码、链接可以只粘贴纯文本那一份（M09 规则 7） */
 const plainable = (r: Pick<RecordSummary, 'kind'>) => isTextKind(r.kind);
 
-/** 合并粘贴多选（M09 规则 8）：都是文字类才能合；成功后退出多选 */
+/** 多选粘贴（M09 规则 8）：都是文字类就合并；都是图片就拼成一张；成功后退出多选 */
 function pasteSelection() {
-  const ids = [...S.multi];
-  if (ids.length < 2 || !mergeable(multiRecords())) return;
-  copyMerged(ids, true).then(
-    (res) => {
-      const msg = copyToast(res, S.platform.os, null);
-      if (msg) toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
-      S.multi.clear();
-      setMulti();
-    },
-    (err: AppError) => toast(err.message, { icon: 'copy' }),
-  );
+  const ids = [...S.multi], verb = bulkVerb(multiRecords());
+  if (ids.length < 2 || !verb) return;
+  const done = (res: CopyResult) => {
+    const msg = verb === 'collage' && res.result === 'copied' ? '已拼接并复制' : copyToast(res, S.platform.os, null);
+    if (msg) toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
+    S.multi.clear();
+    setMulti();
+  };
+  (verb === 'collage' ? collagePaste(ids, collageOpts, true) : copyMerged(ids, true)).then(done, (err: AppError) => toast(err.message, { icon: 'copy' }));
 }
 
 function copyRecord(id: number, plain = false) {
@@ -1403,6 +1596,12 @@ function copyRecord(id: number, plain = false) {
 }
 
 // 乐观更新，失败回滚；鼠标操作时 FLIP 平移到新分组，起点或终点没渲染就直接到位
+/** 图片记录钉到屏幕上（M23 规则 9）：成功后面板已收起，不再提示；失败留在面板里提示。 */
+function pinScreen(id: number) {
+  if (S.records.get(id)?.kind !== 'image' || S.multi.size >= 2) return;
+  pinRecord(id).catch((err: AppError) => toast(err.kind === 'fileMissing' ? '原文件已移动或删除，无法钉到屏幕上' : err.message, { icon: 'pin' }));
+}
+
 function togglePin(id: number, animate: boolean) {
   const r = S.records.get(id);
   // 片段不能置顶（M25 规则 8）
@@ -1559,6 +1758,8 @@ function openMenu(id: number, x: number, y: number, viaKb: boolean, detail = det
   $('[data-m="editSnippet"]').hidden = bulk || !snip;
   $('[data-m="saveSnippet"]').hidden = bulk || snip;
   $('[data-m="translate"]').hidden = bulk || !translatable(r);
+  $('[data-m="pinScreen"]').hidden = bulk || r.kind !== 'image';
+  $('[data-m="split"]').hidden = bulk || compact() || !(detail?.image && isLong(detail.image.w, detail.image.h));
   $('#menu .sep').hidden = bulk;
   $('#mDel').textContent = bulk ? `删除 ${S.multi.size} ${multiUnit(multiRecords())}` : '删除';
   // stagger 序号按可见项重排，隐藏的项不留空拍
@@ -1585,12 +1786,14 @@ function closeMenu(restore: boolean) {
   if (!menuOpen()) return;
   menu.dataset.open = 'false';
   moreMenu.dataset.open = 'false';
+  coMenu.dataset.open = 'false';
   moreBtn.setAttribute('aria-expanded', 'false');
+  pbody.querySelector('.co-chip[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
   S.menuFor = null;
   const back = restore && menuReturn && document.contains(menuReturn) ? menuReturn : null;
   // 焦点不能留在隐藏的菜单里，否则 Enter 还会触发旧动作
   if (back) back.focus({ preventScroll: true });
-  else if (menu.contains(document.activeElement) || moreMenu.contains(document.activeElement)) q.focus({ preventScroll: true });
+  else if (menu.contains(document.activeElement) || moreMenu.contains(document.activeElement) || coMenu.contains(document.activeElement)) q.focus({ preventScroll: true });
 }
 // 精简模式的“更多”菜单（M27 规则 10）：位置固定在按钮下方，由 CSS 定
 function openMore() {
@@ -1601,8 +1804,26 @@ function openMore() {
   moreBtn.setAttribute('aria-expanded', 'true');
   moreMenu.querySelector<HTMLElement>('button')!.focus({ preventScroll: true });
 }
+// 拼接选项的下拉（M09 规则 8）：弹层贴在按钮下方左对齐，下面放不下就放到上方
+function openCoMenu(chip: HTMLElement, viaKb: boolean) {
+  if (menuOpen()) closeMenu(false);
+  const co = chip.dataset.co as keyof typeof COLLAGE_CHOICES;
+  coMenu.dataset.co = co;
+  coMenu.setAttribute('aria-label', COLLAGE_CHOICES[co].label);
+  coMenu.innerHTML = collageMenuHTML(collageOpts, co, svg);
+  menuReturn = chip;
+  const wr = win.getBoundingClientRect(), r = chip.getBoundingClientRect(), mh = coMenu.offsetHeight;
+  const below = r.bottom - wr.top + 4, up = below + mh > wr.height - 8;
+  coMenu.style.left = `${Math.max(8, Math.min(r.left - wr.left, wr.width - coMenu.offsetWidth - 8))}px`;
+  coMenu.style.top = `${up ? Math.max(8, r.top - wr.top - mh - 4) : below}px`;
+  coMenu.style.transformOrigin = up ? 'left bottom' : 'left top';
+  coMenu.toggleAttribute('data-instant', viaKb);
+  chip.setAttribute('aria-expanded', 'true');
+  coMenu.dataset.open = 'true';
+  (coMenu.querySelector<HTMLElement>('[aria-checked="true"]') ?? coMenu.querySelector<HTMLElement>('button'))!.focus({ preventScroll: true });
+}
 function moveMenuFocus(d: 1 | -1) {
-  const m = moreMenu.dataset.open === 'true' ? moreMenu : menu;
+  const m = moreMenu.dataset.open === 'true' ? moreMenu : coMenu.dataset.open === 'true' ? coMenu : menu;
   const bs = [...m.querySelectorAll<HTMLElement>('button:not([hidden])')];
   const i = bs.indexOf(document.activeElement as HTMLElement);
   bs[(i + d + bs.length) % bs.length].focus();
@@ -1676,7 +1897,7 @@ const handlers = {
     // 置顶、复制计数、图标等其他更新不重取，免得预览滚动位置与焦点丢失
     if (s.id === bodyFor && s.kind === 'video' && !pbody.querySelector('video')
       && (prev?.durationSec !== s.durationSec || prev?.thumb !== s.thumb)) bodyFor = null;
-    if (s.id === bodyFor && (s.kind === 'image' || s.kind === 'file') && prev?.ocrState !== s.ocrState) refreshOcr(s.id);
+    if (s.id === bodyFor && (s.kind === 'image' || s.kind === 'file') && (prev?.ocrState !== s.ocrState || prev?.qrCount !== s.qrCount)) refreshOcr(s.id);
     // 片段改了名字或内容（M25 规则 5）：正文重取；搜索中重取命中集合，新名字立即可搜、旧名字搜不到
     const snipEdited = isSnip(s) && (prev?.title !== s.title || prev?.snippetBody !== s.snippetBody || prev?.kind !== s.kind || prev?.size !== s.size);
     if (s.id === bodyFor && snipEdited) bodyFor = null;
@@ -1820,6 +2041,7 @@ const permRow = $('#permRow'), permState = $('#permState'), permBtn = $<HTMLButt
 const themeSeg = $('#themeSeg'), themePill = themeSeg.querySelector<HTMLElement>('.pill')!;
 const themeOpts = [...themeSeg.querySelectorAll<HTMLElement>('[data-theme-opt]')];
 const shotSaveCopyIn = $<HTMLInputElement>('#shotSaveCopy'), longAutoIn = $<HTMLInputElement>('#longAutoScroll'), shotPermRow = $('#shotPermRow');
+const restorePinsIn = $<HTMLInputElement>('#restorePins');
 const recSystemAudioIn = $<HTMLInputElement>('#recSystemAudio'), recMicIn = $<HTMLInputElement>('#recMicrophone'), recCopyIn = $<HTMLInputElement>('#recCopy');
 const recQualityIn = $<HTMLSelectElement>('#recQuality'), recFpsIn = $<HTMLSelectElement>('#recFps');
 const HOTKEY_IDLE = '点击输入框，然后按下新的组合键', OPT_IDLE = '点击输入框后按下新的组合键；按 ⌫ 清空表示不启用';
@@ -1912,6 +2134,7 @@ function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record
 }
 const shotKey = optHotkey('shotHotkey'), recKey = optHotkey('recHotkey');
 const trKey = optHotkey('trHotkey', '在任何应用里选中文字后按下，译文显示在鼠标旁');
+const pinsKey = optHotkey('pinsHotkey', '全局快捷键，默认不设；按 ⌫ 清空表示不启用');
 
 // 截图、录屏文件夹：设置里存空字符串表示默认文件夹，输入框只显示默认路径的写法。
 // 取消选择不改；选好的路径只在保存时写回。失败写在这一行下方（提示条会被设置框盖住）
@@ -2310,6 +2533,8 @@ function openSettings() {
   shotKey.reset(st.shotHotkey);
   recKey.reset(st.recHotkey);
   trKey.reset(st.translateHotkey);
+  pinsKey.reset(st.pinsHotkey);
+  restorePinsIn.checked = st.restorePins;
   // 启动时被其他应用占用、没注册上的快捷键：只发过系统通知（可能被关掉），这里在录制框下标红、标签上出红点
   void hotkeyStatus().then((h) => {
     const taken = (name: string) => `${name}快捷键被其他应用占用，没有生效，请换一个`;
@@ -2317,6 +2542,7 @@ function openSettings() {
     if (h.shot) shotKey.setHelp(taken('截图'), true);
     if (h.rec && S.platform.os === 'macos') recKey.setHelp(taken('录屏'), true);
     if (h.translate) trKey.setHelp(taken('翻译'), true);
+    if (h.pins) pinsKey.setHelp(taken('贴图'), true);
   }, (e: AppError) => void info(`读取快捷键状态失败 kind=${e.kind}`));
   shotDir.pending = st.shotDir;
   shotDir.paint();
@@ -2450,7 +2676,7 @@ async function submitSettings() {
   // 翻译字段不经 SettingsForm；末尾的 / 由后端去掉。engine 没动过就原样写回（可能是空串）
   Object.assign(s, {
     translateEngine: trSave(), translateBaseUrl: trBaseIn.value.trim(), translateApiKey: trKeyIn.value, translateModel: trModelIn.value.trim(), translateLang: trLangIn.value,
-    translateHotkey: trKey.pending,
+    translateHotkey: trKey.pending, pinsHotkey: pinsKey.pending, restorePins: restorePinsIn.checked,
   });
   saving = true;
   try {
@@ -2482,7 +2708,7 @@ async function submitSettings() {
       showStControl(hotkeyIn);
       setHotkeyHelp(err.message, true);
     } else if (at) {
-      const f = { shotHotkey: shotKey, recHotkey: recKey, trHotkey: trKey }[at];
+      const f = { shotHotkey: shotKey, recHotkey: recKey, trHotkey: trKey, pinsHotkey: pinsKey }[at];
       showStControl(f.input);
       f.setHelp(err.message, true);
     } else toast(err.message);
@@ -2794,6 +3020,10 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
 // 一次隐藏可能收到两次 panel-hidden，这里只写状态，重复调用无副作用
 const hidden = () => {
   S.shown = false;
+  // 分割状态不跨唤起保留
+  ++splitSeq;
+  split = null;
+  setSplitUi(false);
   // 每次唤起回到 24 小时（设计 §2 非目标）；shown() 的 runSearch('') 会重绘
   spWin = null;
   spectrum.classList.remove('smooth');
@@ -2838,6 +3068,13 @@ document.addEventListener('keydown', (e) => {
   // 搜索框里用输入法选字时按 Esc / 回车只收起候选、上屏，不清空搜索、不收起面板、不粘贴
   if (composing(e)) return;
   const t = e.target as Element, inSearch = t === q;
+  // 分割中：Esc 回到普通预览，Enter 粘贴切好的几张（焦点在按钮上时回车归按钮）
+  if (split && !menuOpen() && !document.querySelector('dialog[open]') && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Escape' || (e.key === 'Enter' && !t.closest?.('button')))) {
+    e.preventDefault();
+    if (e.key === 'Escape') exitSplit();
+    else if (!e.repeat) splitRun(true);
+    return;
+  }
   // 其他输入控件（设置里的快捷键、保留时长）自己处理按键
   if (!inSearch && t.closest?.('input, textarea, select')) return;
   const selR = S.sel === null ? undefined : S.records.get(S.sel);
@@ -2887,6 +3124,7 @@ document.addEventListener('keydown', (e) => {
       return;
     }
     case 'pin': return void (sel !== null && togglePin(sel, false));
+    case 'pinScreen': return void (sel !== null && pinScreen(sel));
     case 'filter': return setFilter(cycleFilter(S.filter, a.d), true);
     case 'undo': return undo();
     case 'delete': return remove(S.multi.size >= 2 ? [...S.multi] : sel !== null ? [sel] : []);
@@ -2973,15 +3211,15 @@ await onHotkeyPressed((role) => {
   hotkeyGot = true;
   // 只认面板有焦点时的按键：失焦时后端不发到这里，这里再防一道
   const on = (el: Element) => document.activeElement === el && document.hasFocus();
-  const opts = [[shotKey, '截图', 'shot'], [recKey, '录屏', 'rec'], [trKey, '翻译', 'translate']] as const;
+  const opts = [[shotKey, '截图', 'shot'], [recKey, '录屏', 'rec'], [trKey, '翻译', 'translate'], [pinsKey, '贴图', 'pins']] as const;
   if (role !== 'panel') {
     const [self, name] = opts.find((o) => o[2] === role)!;
     const other = opts.find(([f]) => f !== self && on(f.input));
-    const pressed = { shot: S.settings.shotHotkey, rec: S.settings.recHotkey, translate: S.settings.translateHotkey }[role];
+    const pressed = { shot: S.settings.shotHotkey, rec: S.settings.recHotkey, translate: S.settings.translateHotkey, pins: S.settings.pinsHotkey }[role];
     if (on(self.input)) self.record(pressed);
     else if (on(hotkeyIn)) setHotkeyHelp(`不能与${name}快捷键相同`, true);
     else if (other) other[0].setHelp(`${other[1]}快捷键不能与${name}快捷键相同`, true);
-    else void (role === 'translate' ? trcardPress() : overlayBegin(role === 'rec')).catch((err: AppError) => toast(err.message));
+    else void (role === 'translate' ? trcardPress() : role === 'pins' ? pinsToggle() : overlayBegin(role === 'rec')).catch((err: AppError) => toast(err.message));
     return;
   }
   if (on(hotkeyIn)) return recordHotkey(S.settings.hotkey);
@@ -3013,9 +3251,12 @@ root.dataset.material = b.platform.material;
 setStyleRoot(b.settings.panelStyle);
 // 原生淡出时网页内容不再自己淡出（否则内容先消失、只剩底板），整体由窗口 alpha 承担
 root.toggleAttribute('data-native-fade', nativeFade());
-const MOD = b.platform.os === 'macos' ? '⌘' : 'Ctrl';
+const mac0 = b.platform.os === 'macos';
+const MOD = mac0 ? '⌘' : 'Ctrl';
 document.querySelectorAll('.mod').forEach((k) => (k.textContent = MOD));
 $('.modp').textContent = `${MOD} P`;
+$('.modsp').textContent = `${MOD} ⇧ P`;
+pinScreenBtn.title = pinScreenBtn.ariaLabel = `钉在屏幕上 ${mac0 ? '⌘⇧P' : 'Ctrl+Shift+P'}`;
 document.querySelectorAll<HTMLElement>('[data-modk]').forEach((k) => (k.textContent = `${MOD} ${k.dataset.modk}`));
 trBtn.title = b.platform.os === 'macos' ? '翻译 ⌘T' : '翻译 Ctrl+T';
 const mac = b.platform.os === 'macos';
@@ -3178,12 +3419,22 @@ menu.addEventListener('click', (e) => {
   if (m === 'saveSnippet') void openSnippet('save', id);
   if (m === 'editSnippet') void openSnippet('edit', id);
   if (m === 'translate') doTranslate(id);
+  if (m === 'pinScreen') pinScreen(id);
+  if (m === 'split') enterSplit(id);
   if (m === 'del') remove(S.multi.size >= 2 && S.multi.has(id) ? [...S.multi] : [id]);
 });
 document.addEventListener('pointerdown', (e) => {
   const t = e.target as Node;
-  if (menuOpen() && !menu.contains(t) && !moreMenu.contains(t) && !moreBtn.contains(t)) closeMenu(false);
+  if (menuOpen() && !menu.contains(t) && !moreMenu.contains(t) && !moreBtn.contains(t) && !coMenu.contains(t) && !(t as Element).closest?.('.co-chip[aria-expanded="true"]')) closeMenu(false);
 }, true);
+// 选中一项：更新选项、重新排版并记住；鼠标点的焦点交还搜索框（回车即拼接），键盘选的回到同一个选项按钮
+coMenu.addEventListener('click', (e) => {
+  const v = (e.target as Element).closest<HTMLElement>('[data-v]')?.dataset.v, co = coMenu.dataset.co;
+  if (v === undefined || !co) return;
+  closeMenu(false);
+  setCollageOpt(co, v);
+  ((e.detail === 0 && pbody.querySelector<HTMLElement>(`.co-chip[data-co="${co}"]`)) || q).focus({ preventScroll: true });
+});
 moreBtn.addEventListener('click', () => (moreMenu.dataset.open === 'true' ? closeMenu(true) : openMore()));
 moreMenu.addEventListener('click', (e) => {
   const m = (e.target as Element).closest<HTMLElement>('[data-mm]')?.dataset.mm;
@@ -3208,9 +3459,27 @@ toastAct.addEventListener('click', () => {
 });
 pauseBtn.addEventListener('click', () => setPaused(!S.paused).catch((err: AppError) => toast(err.message)));
 
+// 悬停某条二维码：只亮对应的框，其余压暗（M22）
+const qrFocus = (e: Event) => {
+  const it = (e.target as HTMLElement).closest<HTMLElement>('.qr-item');
+  const wrap = pbody.querySelector<HTMLElement>('.qr-wrap');
+  if (!wrap) return;
+  const on = !!it && e.type === 'mouseover';
+  wrap.classList.toggle('focus', on);
+  wrap.querySelectorAll<HTMLElement>('.qr-box').forEach((b) => { b.style.visibility = on && b.dataset.q !== it!.dataset.q ? 'hidden' : ''; });
+};
+pbody.addEventListener('mouseover', qrFocus);
+pbody.addEventListener('mouseout', qrFocus);
+
 pbody.addEventListener('click', (e) => {
   const t = e.target as Element;
-  // 批量预览的两个按钮：按钮随即消失，焦点交还搜索框
+  // 拼接选项：点开下拉，再点一次收起
+  const co = t.closest<HTMLElement>('.co-chip');
+  if (co) {
+    if (co.getAttribute('aria-expanded') === 'true') closeMenu(true);
+    else openCoMenu(co, e.detail === 0);
+    return;
+  }
   const bk = t.closest<HTMLElement>('[data-bulk]');
   if (bk) {
     if (bk.dataset.bulk === 'del') remove([...S.multi]);
@@ -3235,6 +3504,18 @@ pbody.addEventListener('click', (e) => {
     const f = S.detail?.files[Number(rv.dataset.reveal)];
     // 后端的 fileMissing 文案是“无法粘贴”，这里按 kind 给自己的文案
     if (f) revealFile(f.path).catch((err: AppError) => toast(err.kind === 'fileMissing' ? MISSING : err.message));
+    return;
+  }
+  const qb = t.closest<HTMLElement>('[data-qr]');
+  if (qb) {
+    const c = S.detail?.qr[Number(qb.dataset.i)];
+    if (!c) return;
+    if (qb.dataset.qr === 'open') {
+      if (qrOpenable(c.text)) openUrl(c.text.trim()).catch((err: AppError) => toast(err.message));
+      return;
+    }
+    const w = qrWifi(c.text);
+    copyTextPlain(w?.password || c.text).then(() => toast('已复制二维码里的内容'), (err: AppError) => toast(err.message, { icon: 'copy' }));
     return;
   }
   const oc = t.closest<HTMLElement>('[data-ocr]');

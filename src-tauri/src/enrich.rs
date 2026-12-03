@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use image::{DynamicImage, ImageReader};
+use image::DynamicImage;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
@@ -130,13 +130,11 @@ fn handle(app: &AppHandle, job: Job) {
     }
 }
 
-/// 按内容识别格式；HEIC、SVG 等不支持的格式返回 None。
+/// 按内容识别格式、按 EXIF 方向摆正（缩略图同预览方向）；HEIC、SVG 等不支持的格式返回 None。
 fn decode(path: &Path) -> Option<DynamicImage> {
-    let img = ImageReader::open(path)
-        .map_err(image::ImageError::IoError)
-        .and_then(|r| r.with_guessed_format().map_err(image::ImageError::IoError))
-        .and_then(|r| r.decode());
-    img.map_err(|e| log::debug!("图片解码失败：{e}")).ok()
+    xpaste_core::orient::open_oriented(path)
+        .map_err(|e| log::debug!("图片解码失败：{e}"))
+        .ok()
 }
 
 /// 长边不超过 320，不放大。

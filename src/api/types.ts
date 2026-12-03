@@ -53,6 +53,10 @@ export interface Settings {
   translateLang: string;
   /** 划词翻译全局快捷键；'' 表示不启用（M15、M26 规则 18） */
   translateHotkey: string;
+  /** 隐藏 / 显示全部贴图的全局快捷键；'' 表示不启用，默认不设（M23 规则 9） */
+  pinsHotkey: string;
+  /** 退出时保存屏幕上的贴图、下次启动恢复，默认 true（M23 规则 9） */
+  restorePins: boolean;
 }
 
 export interface PlatformInfo {
@@ -98,6 +102,8 @@ export interface RecordSummary {
   lines: number | null;
   url: string | null;
   fileCount: number | null;
+  /** 图片里识别出的二维码个数 */
+  qrCount: number;
 }
 
 /** 已识别（有文字或无文字）的图片数 / 图片总数；`supported` 为本机是否有可用识别引擎。 */
@@ -112,6 +118,17 @@ export interface SearchHit {
   id: number;
   snippet: string | null;
   mark: string | null;
+  /** 片段来自二维码内容 */
+  qr: boolean;
+}
+
+/** 图片里识别出的二维码；坐标是相对图片宽高的 0–1 比例，原点在左上角 */
+export interface QrCode {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface FileEntry {
@@ -144,6 +161,8 @@ export interface RecordDetail extends RecordSummary {
   image: ImageInfo | null;
   video: VideoInfo | null;
   ocrText: string | null;
+  /** 识别出的二维码，从上到下、同一行从左到右 */
+  qr: QrCode[];
   /** 最新一份译文及其目标语言代码 */
   translation: string | null;
   translationLang: string | null;
@@ -159,6 +178,7 @@ export interface AppError {
     | 'shotHotkeyTaken'
     | 'recHotkeyTaken'
     | 'translateHotkeyTaken'
+    | 'pinsHotkeyTaken'
     | 'invalidSettings'
     | 'invalid'
     | 'internal'
@@ -208,6 +228,14 @@ export type CopyResult =
   | { result: 'copied' }
   | { result: 'copiedOnly'; reason: 'needAccessibility' | 'elevated' | 'pasteFailed' }
   | { result: 'pasted' };
+
+/** 拼接参数，对应 `collage::CollageOpts`；gap 只能是 0 / 8 / 24 */
+export type CollageOpts = { layout: 'v' | 'h' | 'g'; gap: 0 | 8 | 24; fit: boolean; bg: 'white' | 'black' | 'none' };
+/** 拼接排版，对应 `collage::Plan` */
+export type CollagePlan = { w: number; h: number; boxes: { x: number; y: number; w: number; h: number }[] };
+
+/** 分割预览，对应 `records::SplitPlan`；bands 为空白带 [起, 止)（像素行） */
+export type SplitPlan = { w: number; h: number; bands: [number, number][] };
 
 /** 显示器内的逻辑像素矩形（左上为原点）。对应 `shot::LRect`。 */
 export type LRect = { x: number; y: number; w: number; h: number };

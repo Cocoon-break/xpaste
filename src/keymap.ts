@@ -41,6 +41,7 @@ export type Action =
   | { t: 'copyPlain' }
   | { t: 'copyIndex'; i: number }
   | { t: 'pin' }
+  | { t: 'pinScreen' }
   | { t: 'filter'; d: 1 | -1 }
   | { t: 'undo' }
   | { t: 'delete' }
@@ -101,6 +102,7 @@ export const keyAction = (e: KeyEv, c: KeyCtx): Action => {
   if (k === 'Enter' && !e.mod && !e.ctrl && !c.onControl && !e.repeat) return { t: 'copy' };
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (digit && e.mod) return e.repeat ? null : { t: 'copyIndex', i: Number(digit[1]) - 1 };
+  if (e.mod && e.shift && lk === 'p') return e.repeat ? null : { t: 'pinScreen' };
   if (e.mod && lk === 'p') return e.repeat ? null : { t: 'pin' };
   if (e.mod && (k === 'ArrowLeft' || k === 'ArrowRight')) return { t: 'filter', d: k === 'ArrowRight' ? 1 : -1 };
   if (e.mod && !e.shift && lk === 'z' && c.canUndo && !(c.inSearch && c.searchHasText)) return { t: 'undo' };

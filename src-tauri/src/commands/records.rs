@@ -4,7 +4,9 @@ use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
+use xpaste_core::collage::{self, CollageOpts, MAX_PIXELS, MAX_SIDE, Plan};
 use xpaste_core::{
     Flavor, ImageInfo, Kind, RecordDetail, SearchHit, ocr_state, snippet_name, text_flavor,
 };
@@ -26,18 +28,13 @@ pub fn get_record(
     let Some(mut d) = state.store().detail(id)?.map(crate::assets::detail_dto) else {
         return Ok(None);
     };
-    if d.summary.kind == Kind::Image
-        && d.image.is_none()
-        && let Some(f) = d.files.first().filter(|f| f.exists)
+    if d.image.is_none()
+        && let Some(f) = crate::assets::preview_image_file(d.summary.kind, &d.files)
     {
         let path = std::path::Path::new(&f.path);
         app.asset_protocol_scope().allow_file(path)?;
-        // 补全线程只给位图写尺寸，文件引用读文件头；HEIC 等读不出时为 0
-        let (w, h) = image::ImageReader::open(path)
-            .and_then(|r| r.with_guessed_format())
-            .ok()
-            .and_then(|r| r.into_dimensions().ok())
-            .unwrap_or((0, 0));
+        // 补全线程只给位图写尺寸，文件引用读文件头（按 EXIF 方向摆正）；HEIC 等读不出时为 0
+        let (w, h) = xpaste_core::orient::oriented_dimensions(path).unwrap_or((0, 0));
         d.image = Some(ImageInfo {
             src: crate::assets::asset_url(path),
             w,
@@ -290,22 +287,361 @@ fn merged_text(state: &AppState, ids: &[i64]) -> Result<String, AppError> {
     if ids.len() < 2 {
         return Err(AppError::Invalid("至少选两条才能合并粘贴".into()));
     }
-    let store = state.store();
     let mut parts = Vec::with_capacity(ids.len());
-    let gone = || AppError::Invalid("选中的记录有的已被删除，请重新选择".into());
     for &id in ids {
-        let kind = store.live_summary(id)?.ok_or_else(gone)?.kind;
+        let kind = live_kind(state, id)?;
         if !matches!(kind, Kind::Text | Kind::Code | Kind::Link) {
             return Err(AppError::Invalid(
                 "选中的里有图片或文件，不能合并粘贴".into(),
             ));
         }
-        parts.push(store.text(id)?.ok_or_else(gone)?);
+        parts.push(state.store().text(id)?.ok_or_else(gone)?);
     }
     Ok(parts.join("\n"))
 }
 
-/// 写入剪切板、给 `ids` 各记一次使用，再按 `paste` 决定只复制还是隐藏面板去粘贴。
+fn gone() -> AppError {
+    AppError::Invalid("选中的记录有的已被删除，请重新选择".into())
+}
+
+fn live_kind(state: &AppState, id: i64) -> Result<Kind, AppError> {
+    Ok(state.store().live_summary(id)?.ok_or_else(gone)?.kind)
+}
+
+/// 单条图片记录的图片文件（M09 规则 8）：位图取 `images/<id>.png`，文件引用取第一个存在的图片文件。
+/// 不是图片记录报“不能拼接图片”，没有可用文件报 `FileMissing`。
+pub(crate) fn live_image(state: &AppState, id: i64) -> Result<PathBuf, AppError> {
+    if live_kind(state, id)? != Kind::Image {
+        return Err(AppError::Invalid(
+            "选中的里有文本或文件，不能拼接图片".into(),
+        ));
+    }
+    let bitmap = state.data_dir.join("images").join(format!("{id}.png"));
+    if bitmap.exists() {
+        return Ok(bitmap);
+    }
+    let detail = state.store().detail(id)?.ok_or_else(gone)?;
+    detail
+        .files
+        .into_iter()
+        .filter(|f| f.exists)
+        .map(|f| PathBuf::from(f.path))
+        .find(|p| xpaste_core::detect::is_image_file(p))
+        .ok_or(AppError::FileMissing)
+}
+
+/// 拼接要用的图片路径：至少 2 条，每条都是仍可用的图片记录。
+fn live_images(state: &AppState, ids: &[i64]) -> Result<Vec<PathBuf>, AppError> {
+    if ids.len() < 2 {
+        return Err(AppError::Invalid("至少选两张图片才能拼接".into()));
+    }
+    ids.iter().map(|&id| live_image(state, id)).collect()
+}
+
+/// 读各图尺寸（只读文件头，不解码；按 EXIF 方向摆正，同预览）并排版；有边长为 0 的图报损坏，超出上限报太大。
+fn collage_layout(
+    state: &AppState,
+    ids: &[i64],
+    opts: &CollageOpts,
+) -> Result<(Vec<PathBuf>, Plan), AppError> {
+    if !opts.valid() {
+        return Err(AppError::Invalid("拼接参数不对".into()));
+    }
+    let paths = live_images(state, ids)?;
+    let sizes = paths
+        .iter()
+        .map(|p| {
+            xpaste_core::orient::oriented_dimensions(p)
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .ok_or_else(|| AppError::Invalid("有图片已损坏，读不出尺寸".into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let plan = collage::layout(&sizes, opts);
+    if too_large(&plan) {
+        return Err(too_large_error());
+    }
+    Ok((paths, plan))
+}
+
+fn too_large(p: &Plan) -> bool {
+    p.w > MAX_SIDE || p.h > MAX_SIDE || p.w as u64 * p.h as u64 > MAX_PIXELS
+}
+
+fn too_large_error() -> AppError {
+    AppError::Invalid("拼出来太大（超过 4800 万像素），少选几张或改成原大小".into())
+}
+
+/// 拼接预览：只返回排版（总尺寸与各图位置），不解码图片。
+#[tauri::command(async)]
+pub fn collage_plan(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    opts: CollageOpts,
+) -> Result<Plan, AppError> {
+    collage_layout(&state, &ids, &opts).map(|(_, plan)| plan)
+}
+
+/// 拼接粘贴（M09 规则 8）：合成一张 PNG 写回剪切板，不标记为自身写入，监听器把它当新图片入库；
+/// 各源记录使用次数 +1，之后与其他粘贴相同。
+#[tauri::command(async)]
+pub async fn collage_paste(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    opts: CollageOpts,
+    paste: bool,
+) -> Result<CopyResult, AppError> {
+    let (paths, _) = collage_layout(&state, &ids, &opts)?;
+    let png = tauri::async_runtime::spawn_blocking(move || compose_png(&paths, &opts))
+        .await
+        .map_err(|e| AppError::Invalid(format!("拼接任务失败：{e}")))??;
+    log::info!("拼接 n={} bytes={}", ids.len(), png.len());
+    write_with(
+        &app,
+        &state,
+        &xpaste_platform::png_flavors(png),
+        &ids,
+        paste,
+        false,
+    )
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitPlan {
+    pub w: u32,
+    pub h: u32,
+    pub bands: Vec<(u32, u32)>,
+}
+
+/// 解码并按 EXIF 方向摆正（同预览里看到的方向）。
+fn open_rgba(path: &Path) -> Result<image::RgbaImage, AppError> {
+    xpaste_core::orient::open_oriented(path)
+        .map(|i| i.to_rgba8())
+        .map_err(|_| AppError::Invalid("图片已损坏，读不出内容".into()))
+}
+
+/// 分割长图（M08）：找空白行，给预览用。不是长图报错。
+#[tauri::command(async)]
+pub async fn split_plan(state: State<'_, AppState>, id: i64) -> Result<SplitPlan, AppError> {
+    let path = live_image(&state, id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let img = open_rgba(&path)?;
+        let (w, h) = img.dimensions();
+        if !xpaste_core::split::is_long(w, h) {
+            return Err(AppError::Invalid("这张图不够长，不用分割".into()));
+        }
+        Ok(SplitPlan {
+            w,
+            h,
+            bands: xpaste_core::split::blank_bands(&img),
+        })
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))?
+}
+
+/// 按切口切成几张 PNG；`overlap` 只允许 0 或 40，切口为空或不合法报错。
+fn split_pngs(path: &Path, cuts: &[u32], overlap: u32) -> Result<Vec<Vec<u8>>, AppError> {
+    let bad = || AppError::Invalid("切口不对，请重新分割".into());
+    if cuts.is_empty() || !matches!(overlap, 0 | 40) {
+        return Err(bad());
+    }
+    let img = open_rgba(path)?;
+    let ranges = xpaste_core::split::pieces(img.height(), cuts, overlap);
+    if ranges.is_empty() {
+        return Err(bad());
+    }
+    ranges
+        .into_iter()
+        .map(|(y0, y1)| {
+            // crop_png 编码失败时也返回空
+            Some(xpaste_core::split::crop_png(&img, y0, y1))
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| AppError::Invalid("编码 PNG 失败".into()))
+        })
+        .collect()
+}
+
+/// 分割粘贴：切好的几张写到这次粘贴自己的目录 `split/<id>-<毫秒>/<k>.png`，作为多个文件写剪切板（标记为自身写入，不进历史）。
+/// 每次新目录：之前粘贴出去的文件可能还被别的应用引用或打开着（Windows 上打开着的文件写不进去），不覆盖它们；
+/// `split/` 在启动时清空（M08 规则 6）。
+#[tauri::command(async)]
+pub async fn split_paste(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    cuts: Vec<u32>,
+    overlap: u32,
+    paste: bool,
+) -> Result<CopyResult, AppError> {
+    let path = live_image(&state, id)?;
+    let parent = state.data_dir.join("split");
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        let pngs = split_pngs(&path, &cuts, overlap)?;
+        let dir = new_split_dir(&parent, id, now_ms())?;
+        Ok::<_, AppError>(write_split_files(&dir, &pngs, |f, b| std::fs::write(f, b))?)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))??;
+    log::info!("分割 id={id} n={}", files.len());
+    write_with(
+        &app,
+        &state,
+        &xpaste_platform::files_flavors(&files),
+        &[id],
+        paste,
+        true,
+    )
+    .await
+}
+
+/// 分割粘贴这次的目录 `parent/<id>-<毫秒>/`，同一毫秒撞上时加 `-2`、`-3`…：总是新建的空目录，
+/// 不碰之前粘贴出去的文件（M08 规则 6）。
+fn new_split_dir(parent: &Path, id: i64, ms: i64) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(parent)?;
+    let mut k = 1;
+    loop {
+        let dir = parent.join(match k {
+            1 => format!("{id}-{ms}"),
+            _ => format!("{id}-{ms}-{k}"),
+        });
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && k < 100 => k += 1,
+            r => return r.map(|()| dir),
+        }
+    }
+}
+
+/// 切好的几张写成 `dir/<k>.png`；有一张写不进（磁盘满等）就删掉这次的整个目录，不留半套、不写剪切板。
+/// `write` 注入以便单测。
+fn write_split_files(
+    dir: &Path,
+    pngs: &[Vec<u8>],
+    mut write: impl FnMut(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<Vec<PathBuf>> {
+    pngs.iter()
+        .enumerate()
+        .map(|(i, png)| {
+            let f = dir.join(format!("{}.png", i + 1));
+            write(&f, png).map(|()| f)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .inspect_err(|_| drop(std::fs::remove_dir_all(dir)))
+}
+
+/// 分割存图逐张写进 `dir`（`write` 给出写成的文件名，注入以便单测）；有一张写不进（文件夹不可写、磁盘满）
+/// 就删掉这次已写的几张，不留半套，错误给用户看（M08 规则 6）。
+fn save_split_files(
+    dir: &Path,
+    pngs: &[Vec<u8>],
+    mut write: impl FnMut(usize, &[u8]) -> std::io::Result<String>,
+) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for (i, png) in pngs.iter().enumerate() {
+        match write(i + 1, png) {
+            Ok(n) => names.push(n),
+            Err(e) => {
+                for n in &names {
+                    drop(std::fs::remove_file(dir.join(n)));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// 分割存图的文件名前缀上限（字节），后面还要接 `-k n.png`
+const SPLIT_BASE_MAX: usize = 150;
+
+/// 记录标题做分割存图的文件名前缀（M08 规则 6）：去掉扩展名，两端文件名里不能用的 `\ / : * ? " < > |` 换成 `_`、
+/// 控制字符去掉，末尾的点和空格去掉（Windows 会悄悄去掉，名字就对不上了），第一段是 Windows 设备名
+/// （CON、PRN、AUX、NUL、COM1–9、LPT1–9，不分大小写，带扩展名也算）时前面加 `_`，按字符截到 150 字节以内；
+/// 什么都不剩时用“长图”。
+fn split_base(title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let mut base = match clean.rsplit_once('.') {
+        Some((stem, ext)) if ext.len() <= 5 => stem.to_string(),
+        _ => clean,
+    };
+    if base.len() > SPLIT_BASE_MAX {
+        let mut end = SPLIT_BASE_MAX;
+        while !base.is_char_boundary(end) {
+            end -= 1;
+        }
+        base.truncate(end);
+    }
+    let base = base.trim_end_matches(['.', ' ']);
+    if base.is_empty() {
+        return "长图".into();
+    }
+    let first = base
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (first.len() == 4
+            && (first.starts_with("COM") || first.starts_with("LPT"))
+            && matches!(first.as_bytes()[3], b'1'..=b'9'));
+    if device {
+        format!("_{base}")
+    } else {
+        base.into()
+    }
+}
+
+/// 分割存图：存到截图文件夹，返回文件名（不含目录）。
+#[tauri::command(async)]
+pub async fn split_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    cuts: Vec<u32>,
+    overlap: u32,
+) -> Result<Vec<String>, AppError> {
+    let path = live_image(&state, id)?;
+    let title = state.store().live_summary(id)?.ok_or_else(gone)?.title;
+    let base = split_base(&title);
+    let (dir, _) = crate::shot::shot_dir(&app)?;
+    let names = tauri::async_runtime::spawn_blocking(move || {
+        let pngs = split_pngs(&path, &cuts, overlap)?;
+        Ok::<_, AppError>(save_split_files(&dir, &pngs, |k, png| {
+            crate::shot::write_unique_named(&dir, &base, k, png)
+        })?)
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("分割任务失败：{e}")))??;
+    log::info!("分割 id={id} n={}", names.len());
+    Ok(names)
+}
+
+fn compose_png(paths: &[PathBuf], opts: &CollageOpts) -> Result<Vec<u8>, AppError> {
+    let open = |p: &Path| {
+        xpaste_core::orient::open_oriented(p)
+            .map(|i| i.to_rgba8())
+            .map_err(|_| AppError::Invalid("有图片已损坏，读不出内容".into()))
+    };
+    let imgs = paths
+        .iter()
+        .map(|p| open(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let out = collage::compose(&imgs, opts).map_err(|_| too_large_error())?;
+    log::info!("拼接 n={} {}x{}", imgs.len(), out.width(), out.height());
+    let mut png = Vec::new();
+    out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| AppError::Invalid(format!("编码 PNG 失败：{e}")))?;
+    Ok(png)
+}
+
+/// 写入剪切板（标记为自身写入）、给 `ids` 各记一次使用，再按 `paste` 决定只复制还是隐藏面板去粘贴。
 async fn write_then_paste(
     app: &AppHandle,
     state: &AppState,
@@ -313,18 +649,41 @@ async fn write_then_paste(
     ids: &[i64],
     paste: bool,
 ) -> Result<CopyResult, AppError> {
+    write_with(app, state, flavors, ids, paste, true).await
+}
+
+/// `marked` 为 false 时不标记自身写入，监听器会把内容当新记录入库（拼接、分割用）。
+async fn write_with(
+    app: &AppHandle,
+    state: &AppState,
+    flavors: &[Flavor],
+    ids: &[i64],
+    paste: bool,
+    marked: bool,
+) -> Result<CopyResult, AppError> {
     let bytes: usize = flavors.iter().map(|f| f.data.len()).sum();
     let label = if ids.len() == 1 {
         format!("id={}", ids[0])
     } else {
         format!("n={}", ids.len())
     };
-    write_marked(state, || xpaste_platform::write(flavors)).inspect_err(|_| {
+    // 使用时间取在写剪切板之前、再早 1 ms：拼接写回后监听器入库的新记录（时间在写之后）总排在各源记录前面，
+    // 不论入库和下面的 bump_use 谁先跑（M09 规则 8）
+    let used_at = now_ms() - 1;
+    let written = if marked {
+        write_marked(state, || xpaste_platform::write(flavors))
+    } else {
+        xpaste_platform::write(flavors).map(drop).map_err(|e| {
+            log::warn!("写剪切板出错：{e}");
+            AppError::ClipboardWrite
+        })
+    };
+    written.inspect_err(|_| {
         log::warn!("写入剪切板失败 {label} bytes={bytes}");
     })?;
     let move_to_top = state.settings().move_to_top;
     for &id in ids {
-        state.store().bump_use(id, move_to_top, now_ms())?;
+        state.store().bump_use(id, move_to_top, used_at)?;
         emit_summary(app, RECORD_UPDATED, id);
     }
     if !paste {
@@ -458,6 +817,139 @@ async fn paste_on_main(app: &AppHandle, target: Option<isize>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("xpaste-{name}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&d));
+        d
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// 同一条记录再分割粘贴一次（连同一毫秒也算）：进新目录，上次粘贴出去的文件一点不动（M08 规则 6）
+    #[test]
+    fn split_paste_twice_keeps_first_run_files() {
+        let parent = tmp("split-twice");
+        let pngs = vec![b"a".to_vec(), b"b".to_vec()];
+        let d1 = new_split_dir(&parent, 7, 1000).unwrap();
+        let f1 = write_split_files(&d1, &pngs, |f, b| std::fs::write(f, b)).unwrap();
+        let d2 = new_split_dir(&parent, 7, 1000).unwrap();
+        assert_ne!(d1, d2);
+        write_split_files(&d2, &[b"x".to_vec(), b"y".to_vec()], |f, b| {
+            std::fs::write(f, b)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&f1[0]).unwrap(), b"a");
+        assert_eq!(std::fs::read(&f1[1]).unwrap(), b"b");
+        assert_eq!(names(&parent), ["7-1000", "7-1000-2"]);
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    /// 分割粘贴写到第 2 张时磁盘满：这次的目录整个删掉，不留半套，之前的目录不动
+    #[test]
+    fn split_paste_write_failure_removes_this_run() {
+        let parent = tmp("split-fail");
+        let old = new_split_dir(&parent, 7, 1).unwrap();
+        std::fs::write(old.join("1.png"), b"a").unwrap();
+        let dir = new_split_dir(&parent, 7, 2).unwrap();
+        let r = write_split_files(
+            &dir,
+            &[b"a".to_vec(), b"b".to_vec(), b"c".to_vec()],
+            |f, b| {
+                if f.ends_with("2.png") {
+                    std::fs::write(f, &b[..0])?;
+                    return Err(std::io::ErrorKind::StorageFull.into());
+                }
+                std::fs::write(f, b)
+            },
+        );
+        assert!(r.is_err());
+        assert!(!dir.exists());
+        assert_eq!(names(&parent), ["7-1"]);
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    /// 分割存图：文件夹写不进时报错、什么都不留；写到一半失败时删掉这次已写的几张，文件夹里原有的不动
+    #[test]
+    fn split_save_failure_leaves_no_partial_set() {
+        let dir = tmp("split-save");
+        let pngs = vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()];
+        // 文件夹不存在（被删了或盘拔了）
+        let r = save_split_files(&dir, &pngs, |k, png| {
+            crate::shot::write_unique_named(&dir, "长图", k, png)
+        });
+        assert!(r.is_err());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("早先的.png"), b"z").unwrap();
+        let r = save_split_files(&dir, &pngs, |k, png| {
+            if k == 3 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            crate::shot::write_unique_named(&dir, "长图", k, png)
+        });
+        assert_eq!(
+            AppError::from(r.unwrap_err()).to_string(),
+            "磁盘空间不足，文件没能写进去"
+        );
+        assert_eq!(names(&dir), ["早先的.png"]);
+        let ok = save_split_files(&dir, &pngs, |k, png| {
+            crate::shot::write_unique_named(&dir, "长图", k, png)
+        })
+        .unwrap();
+        assert_eq!(ok, ["长图-1.png", "长图-2.png", "长图-3.png"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn split_file_base_is_safe() {
+        assert_eq!(
+            split_base("长截图 2026-12-02 11.20.png"),
+            "长截图 2026-12-02 11.20"
+        );
+        assert_eq!(split_base("a/b\\c:\u{7}.png"), "a_b_c_");
+        assert_eq!(split_base("<a>|b?*\"c"), "_a__b___c");
+    }
+
+    #[test]
+    fn split_file_base_trims_trailing_dots_and_spaces() {
+        assert_eq!(split_base("名字. .png"), "名字");
+        assert_eq!(split_base("名字 ..."), "名字");
+    }
+
+    #[test]
+    fn split_file_base_falls_back_when_empty() {
+        assert_eq!(split_base(""), "长图");
+        assert_eq!(split_base("   "), "长图");
+        assert_eq!(split_base("..."), "长图");
+        assert_eq!(split_base("\u{1}.png"), "长图");
+    }
+
+    #[test]
+    fn split_file_base_avoids_windows_device_names() {
+        assert_eq!(split_base("CON"), "_CON");
+        assert_eq!(split_base("con.png"), "_con");
+        assert_eq!(split_base("nul.tar.gz"), "_nul.tar");
+        assert_eq!(split_base("Com1"), "_Com1");
+        assert_eq!(split_base("lpt9 .x.png"), "_lpt9 .x");
+        assert_eq!(split_base("COM10"), "COM10");
+        assert_eq!(split_base("CONSOLE"), "CONSOLE");
+    }
+
+    #[test]
+    fn split_file_base_truncates_on_char_boundary() {
+        let b = split_base(&"字".repeat(100));
+        assert_eq!(b, "字".repeat(50));
+        let b = split_base(&format!("{} bbbb", "a".repeat(149)));
+        assert_eq!(b, "a".repeat(149));
+    }
     use serde_json::json;
     use xpaste_core::{Snapshot, capture::build_record, detect};
 
@@ -532,6 +1024,74 @@ mod tests {
             merged_text(&state, &[a]),
             Err(AppError::Invalid(_))
         ));
+    }
+
+    fn bitmap_record(state: &AppState, tag: &str) -> i64 {
+        let id = insert(
+            state,
+            Snapshot {
+                bitmap: Some(tag.as_bytes().to_vec()),
+                ..Default::default()
+            },
+        );
+        let dir = state.data_dir.join("images");
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::new(4, 3)
+            .save(dir.join(format!("{id}.png")))
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn live_images_rejects_text_deleted_and_missing() {
+        let state = AppState::for_test();
+        let t = insert(
+            &state,
+            Snapshot {
+                text: Some("x".into()),
+                ..Default::default()
+            },
+        );
+        let (a, b) = (bitmap_record(&state, "a"), bitmap_record(&state, "b"));
+        let msg = |r: Result<Vec<PathBuf>, AppError>| match r {
+            Err(AppError::Invalid(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert!(msg(live_images(&state, &[a])).contains("至少选两张"));
+        assert!(msg(live_images(&state, &[a, t])).contains("不能拼接图片"));
+        assert_eq!(live_images(&state, &[a, b]).unwrap().len(), 2);
+        // 来自文件的图片：文件在则取文件，不在报 FileMissing
+        let f = std::env::temp_dir().join(format!("xpaste-collage-{}.png", std::process::id()));
+        image::RgbaImage::new(2, 2).save(&f).unwrap();
+        let fid = insert_file_record(&state, f.to_str().unwrap());
+        assert_eq!(live_images(&state, &[a, fid]).unwrap()[1], f);
+        std::fs::remove_file(&f).unwrap();
+        assert!(matches!(
+            live_images(&state, &[a, fid]),
+            Err(AppError::FileMissing)
+        ));
+        state.store().soft_delete(&[b], 1).unwrap();
+        assert!(msg(live_images(&state, &[a, b])).contains("已被删除"));
+        assert!(msg(live_images(&state, &[a, 999])).contains("已被删除"));
+    }
+
+    #[test]
+    fn collage_layout_rejects_bad_opts_and_oversize() {
+        use xpaste_core::collage::{Bg, Layout};
+        let state = AppState::for_test();
+        let (a, b) = (bitmap_record(&state, "c"), bitmap_record(&state, "d"));
+        let mut o = CollageOpts {
+            layout: Layout::Vertical,
+            gap: 8,
+            fit: false,
+            bg: Bg::White,
+        };
+        assert_eq!(
+            collage_layout(&state, &[a, b], &o).unwrap().1.boxes.len(),
+            2
+        );
+        o.gap = 5;
+        assert!(collage_layout(&state, &[a, b], &o).is_err());
     }
 
     #[test]

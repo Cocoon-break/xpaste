@@ -7,6 +7,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
 body { font: 14px/1.5 var(--font-ui); color: var(--fg); -webkit-font-smoothing: antialiased; }
 
 #pin {
+  opacity: var(--a, 1);
   position: fixed; inset: 0; border-radius: 6px; overflow: hidden; outline: none;
   cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
 }
@@ -24,6 +25,7 @@ body { font: 14px/1.5 var(--font-ui); color: var(--fg); -webkit-font-smoothing: 
 /* 刚钉上：类型色描边退成细线，接住遮罩上选区框的颜色 */
 #pin.lift::after { animation: lift 240ms var(--ease-enter) both; }
 @keyframes lift { from { box-shadow: inset 0 0 0 1.5px var(--c-image); } }
+#pin.in { transition: opacity 200ms ease-out, transform 200ms ease-out; }
 #pin.out { opacity: 0; transform: scale(.96); transition: opacity 120ms ease-out, transform 120ms ease-out; }
 
 /* 右上角：缩放百分比，复制 / 保存的结果也借这里说一声 */

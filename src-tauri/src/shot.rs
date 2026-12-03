@@ -5,7 +5,7 @@
 //! → 遮罩合成 PNG 交给 `shot_finish` 做复制 / 保存 / 识别文字 / 贴图（M23 规则 7）→ 提示条 → `shot_cancel`。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ pub(crate) const POINTS: bool = cfg!(target_os = "macos");
 const SHOT_OCR_SIDE: u32 = 8000;
 
 /// 逻辑像素换成原生单位的倍数：`points`（macOS）为 1，否则（Windows 物理像素）为该屏缩放。
-fn native_per_logical(scale: f64, points: bool) -> f64 {
+pub(crate) fn native_per_logical(scale: f64, points: bool) -> f64 {
     if points { 1.0 } else { scale }
 }
 
@@ -621,23 +621,57 @@ pub fn end_if_current(app: &AppHandle, generation: u64) {
 }
 
 /// 遮罩铺满整块屏（含菜单栏）。录屏边框也用。
+/// 在主线程上调用时当场摆好并返回失败（调用方据此清理）；在别的线程调用时排进事件循环、不等它，失败只记日志。
 pub(crate) fn place(w: &WebviewWindow, origin: (f64, f64), size: (f64, f64)) -> tauri::Result<()> {
-    // macOS 改内容尺寸时左下角不动，先改尺寸再定左上角
-    #[cfg(target_os = "macos")]
-    {
-        w.set_size(tauri::LogicalSize::new(size.0, size.1))?;
-        w.set_position(tauri::LogicalPosition::new(origin.0, origin.1))?;
+    // 位置和尺寸一次改完（贴图滚轮缩放时先改尺寸、再挪位置会看到窗口跳一下，M23 规则 9）。
+    // 句柄在主线程上取：在别的线程取要同步等主线程，主线程正等这个线程时会卡死
+    let win = w.clone();
+    let set = move || -> tauri::Result<()> {
+        #[cfg(target_os = "macos")]
+        set_frame_top_left(win.ns_window()? as usize, origin, size);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let h = win.hwnd()?;
+            let (x, y) = (origin.0 as i32, origin.1 as i32);
+            let (cx, cy) = (size.0 as u32 as i32, size.1 as u32 as i32);
+            xpaste_platform::set_window_rect(h.0 as isize, x, y, cx, cy);
+        }
+        Ok(())
+    };
+    // tauri 的事件循环跑在进程主线程上，Rust 给主线程起名 "main"
+    if std::thread::current().name() == Some("main") {
+        return set();
     }
-    // Windows 移到不同 DPI 的屏会按新 DPI 改尺寸，先移过去再定尺寸
-    #[cfg(not(target_os = "macos"))]
-    {
-        w.set_position(tauri::PhysicalPosition::new(
-            origin.0 as i32,
-            origin.1 as i32,
-        ))?;
-        w.set_size(tauri::PhysicalSize::new(size.0 as u32, size.1 as u32))?;
+    let label = w.label().to_string();
+    w.run_on_main_thread(move || {
+        if let Err(e) = set() {
+            log::warn!("摆放窗口 {label} 失败：{e}");
+        }
+    })
+}
+
+/// macOS：按左上角原点的全局坐标（点，y 向下，原点在主屏左上角，与 tauri 的 LogicalPosition 相同）
+/// 一次设好窗口框。Cocoa 的屏幕坐标原点在主屏左下角、y 向上，用主屏（`screens[0]`，带菜单栏的那块）高度翻转。
+/// 用到它的窗口都没有标题栏（decorations(false)），窗口框即内容区。只在主线程调用。
+#[cfg(target_os = "macos")]
+#[allow(deprecated, unexpected_cfgs)] // 同 panel::animate_alpha
+fn set_frame_top_left(ns: usize, origin: (f64, f64), size: (f64, f64)) {
+    use tauri_nspanel::cocoa::base::{YES, id, nil};
+    use tauri_nspanel::cocoa::foundation::{NSPoint, NSRect, NSSize};
+    use tauri_nspanel::objc::{class, msg_send, sel, sel_impl};
+    unsafe {
+        let screens: id = msg_send![class!(NSScreen), screens];
+        let primary: id = msg_send![screens, firstObject];
+        if primary == nil {
+            return;
+        }
+        let screen: NSRect = msg_send![primary, frame];
+        let rect = NSRect::new(
+            NSPoint::new(origin.0, screen.size.height - origin.1 - size.1),
+            NSSize::new(size.0, size.1),
+        );
+        let _: () = msg_send![ns as id, setFrame: rect display: YES];
     }
-    Ok(())
 }
 
 /// 遮罩与录屏边框的层级：在菜单栏之上
@@ -1045,14 +1079,35 @@ pub fn resolve_dir(
 
 /// 在 `dir` 里新建不重名的截图文件并写入，返回文件名。用 `create_new`，
 /// 检查与写入之间有别人建了同名文件时换下一个序号，不会覆盖。
-pub fn write_unique(dir: &Path, stamp: &str, png: &[u8]) -> std::io::Result<String> {
+pub fn write_unique(dir: &Path, prefix: &str, stamp: &str, png: &[u8]) -> std::io::Result<String> {
+    write_new(dir, png, |taken| {
+        unique_file_name(prefix, stamp, "png", taken)
+    })
+}
+
+/// 分割存图：文件名 `<base>-<k>.png`，重名依次加 ` 2`、` 3`（M08）。
+pub fn write_unique_named(dir: &Path, base: &str, k: usize, png: &[u8]) -> std::io::Result<String> {
+    write_new(dir, png, |taken| {
+        (1..)
+            .map(|n| match n {
+                1 => format!("{base}-{k}.png"),
+                _ => format!("{base}-{k} {n}.png"),
+            })
+            .find(|f| !taken(f))
+            .expect("总有不重名的序号")
+    })
+}
+
+fn write_new(
+    dir: &Path,
+    png: &[u8],
+    pick: impl Fn(&dyn Fn(&str) -> bool) -> String,
+) -> std::io::Result<String> {
     use std::io::Write;
     let mut tries = 0;
     loop {
         // symlink_metadata：失效的符号链接也算占用，否则 create_new 会一直撞上它
-        let name = unique_file_name("截图", stamp, "png", |n| {
-            dir.join(n).symlink_metadata().is_ok()
-        });
+        let name = pick(&|n| dir.join(n).symlink_metadata().is_ok());
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1091,18 +1146,146 @@ pub struct ShotOutcome {
     pub engine: Option<String>,
 }
 
-/// 贴图图片目录；启动时清空（贴图只在本次运行内有效）。
+/// 贴图图片目录；启动时（不恢复贴图时）清空，并清掉贴图状态。
 pub fn clear_pins(dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    pin_state().clear();
+    clear_dir(dir)
+}
+
+/// 清空 `dir`（`pins/`、`split/` 这类只在本次运行内有效的目录），没有就建。逐项删：有删不掉的
+/// （Windows 上被别的应用打开着的分割文件）跳过、接着删别的，最后返回第一个错误，由调用方记日志后照常启动（M08 规则 6）。
+pub fn clear_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut first = None;
+    for e in std::fs::read_dir(dir)?.flatten() {
+        // file_type 不跟随符号链接：指向目录的链接只删链接本身
+        let r = if e.file_type().is_ok_and(|t| t.is_dir()) {
+            std::fs::remove_dir_all(e.path())
+        } else {
+            std::fs::remove_file(e.path())
+        };
+        if let Err(err) = r {
+            first.get_or_insert(err);
+        }
     }
-    std::fs::create_dir_all(dir)
+    first.map_or(Ok(()), Err)
 }
 
 const PIN_PREFIX: &str = "pin-";
 /// 贴图序号只增不复用：tauri-nspanel 按标签存指针，同名重建有重复释放的风险
 static PIN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 贴图的原始逻辑尺寸与透明度（M23 规则 9）；`open_pin` 写入，`pin_close` 删除，供保存贴图读取。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinMeta {
+    pub w0: f64,
+    pub h0: f64,
+    pub alpha: f64,
+}
+
+pub static PIN_STATE: std::sync::Mutex<std::collections::BTreeMap<u64, PinMeta>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn pin_state() -> MutexGuard<'static, std::collections::BTreeMap<u64, PinMeta>> {
+    PIN_STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 贴图此刻是否被“隐藏全部”藏起来（M23 规则 9）。
+static PINS_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// 每次隐藏 / 显示加一：130 ms 后的隐藏只认发起它的那一代，隐藏→显示→隐藏时前一次的定时不会截断后一次的淡出。
+static PINS_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// 重启恢复沿用保存的序号：后续新贴图从 `min` 起，不与恢复的撞名。
+pub(crate) fn reserve_pin_seq(min: u64) {
+    PIN_SEQ.fetch_max(min, Ordering::Relaxed);
+}
+
+/// 屏幕上的贴图张数。
+pub fn pin_count() -> usize {
+    pin_state().len()
+}
+
+fn pin_windows(app: &AppHandle) -> Vec<WebviewWindow> {
+    let keys: Vec<u64> = pin_state().keys().copied().collect();
+    keys.into_iter()
+        .filter_map(|n| app.get_webview_window(&format!("{PIN_PREFIX}{n}")))
+        .collect()
+}
+
+/// 贴图张数或隐藏状态变了：刷新托盘菜单文字（`n == 0` 时回到未隐藏）。
+fn refresh_pins_tray() {
+    let n = pin_count();
+    if n == 0 {
+        PINS_HIDDEN.store(false, Ordering::SeqCst);
+    }
+    crate::tray::set_pins(n, PINS_HIDDEN.load(Ordering::SeqCst));
+}
+
+/// 隐藏或显示全部贴图（M23 规则 9）：隐藏时先让每张页面淡出 120 ms，130 ms 后窗口 `hide()`；
+/// 显示时先把窗口放回原位（位置、大小、透明度、层次都没动过），再让页面淡入 200 ms（页面用自己的 `--a`，透明度不丢）。
+pub fn set_pins_hidden(app: &AppHandle, hidden: bool) {
+    PINS_HIDDEN.store(hidden, Ordering::SeqCst);
+    let generation = PINS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let wins = pin_windows(app);
+    let count = wins.len();
+    if hidden {
+        for w in &wins {
+            events::emit_to(app, w.label(), events::PINS_FADE, true);
+        }
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(130));
+            on_main(&app.clone(), move |app| {
+                // 130 ms 内又显示或又隐藏过：这一次作废
+                if PINS_GEN.load(Ordering::SeqCst) == generation {
+                    pin_windows(app).iter().for_each(hide_pin);
+                }
+            });
+        });
+    } else {
+        let app = app.clone();
+        on_main(&app.clone(), move |app| {
+            for w in &wins {
+                reveal_pin(w);
+                events::emit_to(app, w.label(), events::PINS_FADE, false);
+            }
+        });
+    }
+    refresh_pins_tray();
+    log::info!(
+        "shot {}全部贴图 {} 张",
+        if hidden { "隐藏" } else { "显示" },
+        count
+    );
+}
+
+/// 托盘、贴图右键菜单与全局快捷键共用。
+pub fn toggle_pins(app: &AppHandle) {
+    if pin_count() == 0 {
+        return;
+    }
+    set_pins_hidden(app, !PINS_HIDDEN.load(Ordering::SeqCst));
+}
+
+/// 透明度只接受 20%–100%。
+fn valid_alpha(a: f64) -> Result<f64, AppError> {
+    if (0.2..=1.0).contains(&a) {
+        Ok(a)
+    } else {
+        Err(AppError::Invalid("透明度要在 20% 到 100% 之间".into()))
+    }
+}
+
+pub fn pin_set_opacity(w: &WebviewWindow, alpha: f64) -> Result<(), AppError> {
+    let app = w.app_handle().clone();
+    let n = pin_n(w)?;
+    let alpha = valid_alpha(alpha)?;
+    if let Some(m) = pin_state().get_mut(&n) {
+        m.alpha = alpha;
+    }
+    crate::pins::schedule_save(&app);
+    Ok(())
+}
 
 pub fn pin_index(label: &str) -> Option<u64> {
     label.strip_prefix(PIN_PREFIX)?.parse().ok()
@@ -1212,8 +1395,8 @@ pub(crate) fn copy_png(png: Vec<u8>) -> Result<(), AppError> {
         })
 }
 
-/// 保存到截图文件夹；“保存截图时同时复制”开着时也写剪切板。截图与贴图共用。
-fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
+/// 截图文件夹（已创建）与“保存截图时同时复制”。分割存图共用。
+pub(crate) fn shot_dir(app: &AppHandle) -> Result<(PathBuf, bool), AppError> {
     let state = app.state::<AppState>();
     let (dir, also_copy) = {
         let s = state.settings();
@@ -1227,8 +1410,14 @@ fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
         "截图",
     );
     std::fs::create_dir_all(&dir)?;
+    Ok((dir, also_copy))
+}
+
+/// 保存到截图文件夹；“保存截图时同时复制”开着时也写剪切板。截图与贴图共用。
+fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
+    let (dir, also_copy) = shot_dir(app)?;
     let stamp = xpaste_core::capture::local_stamp(crate::clock::now_ms());
-    let name = write_unique(&dir, &stamp, &png)?;
+    let name = write_unique(&dir, "截图", &stamp, &png)?;
     // 文件已存好，复制失败不算整次失败（已记日志），提示条按“已保存”显示
     let copied = also_copy && copy_png(png).is_ok();
     Ok(ShotOutcome {
@@ -1440,19 +1629,157 @@ fn open_pin(
 ) -> Result<u64, AppError> {
     let n = PIN_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = pin_path(app, n);
+    write_pin_file(&path, png)?;
+    let (o, size) = pin_bounds(origin, scale, r, POINTS);
+    open_pin_window(
+        app,
+        n,
+        &path,
+        (r.w, r.h),
+        (o, size),
+        native_per_logical(scale, POINTS),
+        1.0,
+    )
+    .inspect_err(|_| drop(std::fs::remove_file(&path)))?;
+    Ok(n)
+}
+
+/// 建 `pins/` 目录并写入图片字节；写不进（磁盘满、没有权限）时不留半张图，错误给用户看（`AppError::Io`）。
+fn write_pin_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    write_pin_file_via(path, bytes, |p, b| std::fs::write(p, b))
+}
+
+fn write_pin_file_via(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(), AppError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, png)?;
+    write_whole(path, bytes, write)?;
+    Ok(())
+}
+
+/// 用 `write` 写整个文件；失败时删掉写了一半的文件。`write` 注入以便单测磁盘满之类写到一半的失败。
+pub(crate) fn write_whole(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write(path, bytes).inspect_err(|_| drop(std::fs::remove_file(path)))
+}
+
+/// 工作区 `work` 内按 `img_logical`（逻辑尺寸）摆一张图：超过工作区 60% 时等比缩小，居中；返回 `(x, y, w, h)`。
+pub fn fit_center(img_logical: (f64, f64), work: crate::panel::Rect) -> (f64, f64, f64, f64) {
+    let (iw, ih) = img_logical;
+    let (mw, mh) = (work.w * 0.6, work.h * 0.6);
+    let (w, h) = if iw <= mw && ih <= mh {
+        (iw, ih)
+    } else if iw * mh > ih * mw {
+        (mw, ih * mw / iw)
+    } else {
+        (iw * mh / ih, mh)
+    };
+    (
+        work.x + (work.w - w) / 2.0,
+        work.y + (work.h - h) / 2.0,
+        w,
+        h,
+    )
+}
+
+/// 窗口宽 `size_w`（原生单位）相对 100% 宽 `w0`（逻辑）的缩放。
+fn pin_zoom(size_w: f64, w0: f64, per_logical: f64) -> f64 {
+    size_w / (w0 * per_logical)
+}
+
+/// 历史里的图片记录钉到屏幕上（M23 规则 9、M13）：图片落成 `pins/<n>.png`，
+/// 按面板所在屏 100% 显示（逻辑尺寸 = 像素 / 该屏缩放），超过工作区 60% 时等比缩小，居中。
+pub fn pin_record_image(
+    app: &AppHandle,
+    src: &Path,
+    before_open: impl FnOnce(),
+) -> Result<u64, AppError> {
+    // 尺寸与像素都按 EXIF 方向摆正，同面板预览（照片类 JPEG 常带方向）
+    let (iw, ih) = xpaste_core::orient::oriented_dimensions(src)
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .ok_or_else(|| AppError::Invalid("图片已损坏，读不出尺寸".into()))?;
+    let bytes = std::fs::read(src).map_err(|_| AppError::FileMissing)?;
+    // 页面按 PNG 路径加载：其他格式（文件记录里的 jpg 等）转成 PNG 再存
+    let png = if bytes.starts_with(b"\x89PNG") {
+        bytes
+    } else {
+        let mut out = Vec::new();
+        xpaste_core::orient::load_oriented(&bytes)
+            .and_then(|i| i.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png))
+            .map_err(|_| AppError::Invalid("图片已损坏，读不出内容".into()))?;
+        out
+    };
+    let m = crate::panel::window(app)
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or_else(|| AppError::Invalid("找不到显示器".into()))?;
+    let sf = m.scale_factor();
+    let wa = m.work_area();
+    let work = crate::panel::Rect {
+        x: wa.position.x as f64 / sf,
+        y: wa.position.y as f64 / sf,
+        w: wa.size.width as f64 / sf,
+        h: wa.size.height as f64 / sf,
+    };
+    let full = (iw as f64 / sf, ih as f64 / sf);
+    let (x, y, w, h) = fit_center(full, work);
+    let k = native_per_logical(sf, POINTS);
+    let n = PIN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = pin_path(app, n);
+    write_pin_file(&path, &png)?;
+    // 图片写不进时到这里已经返回：面板不收起、不开窗口。面板先收起再上屏（M23 规则 9）；
+    // 100% 尺寸是 full，窗口按适配后的尺寸打开，页面据此得初始缩放
+    before_open();
+    open_pin_window(
+        app,
+        n,
+        &path,
+        full,
+        ((x * k, y * k), (w * k, h * k)),
+        k,
+        1.0,
+    )
+    .inspect_err(|_| drop(std::fs::remove_file(&path)))?;
+    log::info!("shot 历史贴图 {n} {iw}x{ih}");
+    Ok(n)
+}
+
+/// 截图贴图与历史钉图（以及重启恢复）共用：建窗口 `pin-<n>`、摆位置、记 `PIN_STATE`、显示并刷新托盘。
+/// `w0`/`h0`（逻辑）是 100% 尺寸，`(o, size)`（原生单位的窗口左上角与尺寸，同 `pin_bounds`）是窗口此刻的尺寸，`per_logical` 是该屏原生单位与逻辑像素的倍数
+/// （`native_per_logical`）；页面的初始缩放 = `pin_zoom`（截图贴图为 1，缩小适配的历史贴图小于 1，重启恢复的缩放贴图同理）。
+/// `alpha` 为初始透明度。失败时不删图片：新钉的由调用方删（`open_pin`、`pin_record_image`），
+/// 重启恢复开不出来的要留到下次再试（`pins::restore`）。
+pub(crate) fn open_pin_window(
+    app: &AppHandle,
+    n: u64,
+    path: &Path,
+    (w0, h0): (f64, f64),
+    (o, size): ((f64, f64), (f64, f64)),
+    per_logical: f64,
+    alpha: f64,
+) -> Result<(), AppError> {
+    let r = LRect {
+        x: 0.0,
+        y: 0.0,
+        w: w0,
+        h: h0,
+    };
+    // 建窗口时的近似位置只需要原生单位与逻辑单位的倍数；正式位置由下面的 place 校正
+    let k = per_logical;
     // src：图片的 asset URL，前端（URLSearchParams）解码后直接给 <img>
     let url = format!(
         "pin.html?n={n}&w={}&h={}&src={}",
         r.w,
         r.h,
-        crate::assets::encode_component(&crate::assets::asset_url(&path))
-    );
-    let (o, size) = pin_bounds(origin, scale, r, POINTS);
-    let k = native_per_logical(scale, POINTS);
+        crate::assets::encode_component(&crate::assets::asset_url(path))
+    ) + &format!("&alpha={alpha}&k={}", pin_zoom(size.0, w0, per_logical));
     let w = WebviewWindowBuilder::new(app, format!("{PIN_PREFIX}{n}"), WebviewUrl::App(url.into()))
         // 平台层 window_rects 只保留本进程里标题以此开头的窗口：再次截图时贴图可被吸附
         .title("xpaste-pin")
@@ -1462,7 +1789,7 @@ fn open_pin(
         // 先按选区的逻辑坐标大致摆好，下面 place 再按物理像素校正
         .visible(cfg!(windows))
         .position(o.0 / k, o.1 / k)
-        .inner_size(r.w, r.h)
+        .inner_size(size.0 / k, size.1 / k)
         .focused(false)
         .transparent(true)
         .decorations(false)
@@ -1470,16 +1797,28 @@ fn open_pin(
         .skip_taskbar(true)
         .always_on_top(true)
         .accept_first_mouse(true)
-        .build()
-        .inspect_err(|_| drop(std::fs::remove_file(&path)))?;
+        .build()?;
     if let Err(e) = place(&w, o, size) {
         let _ = w.destroy();
-        let _ = std::fs::remove_file(&path);
         return Err(e.into());
     }
+    // 隐藏期间新钉的贴图照常显示，并把其他贴图一起显示出来（M23 规则 9）
+    if PINS_HIDDEN.load(Ordering::SeqCst) {
+        set_pins_hidden(app, false);
+    }
+    pin_state().insert(
+        n,
+        PinMeta {
+            w0: r.w,
+            h0: r.h,
+            alpha,
+        },
+    );
+    refresh_pins_tray();
+    crate::pins::schedule_save(app);
     on_main(app, move |_| show_pin(&w));
     log::info!("shot 贴图 {n}");
-    Ok(n)
+    Ok(())
 }
 
 /// 贴图换成 NSPanel 前的类，按序号记下。建窗口时 WKWebView 已在窗口上挂了 KVO（类是 `NSKVONotifying_` 派生类），
@@ -1521,6 +1860,38 @@ fn show_pin(w: &WebviewWindow) {
     panel.order_front_regardless();
 }
 
+/// 把隐藏的贴图放回屏幕，不激活。主线程调用。macOS 已是 NSPanel，只 orderFront，不能再走 `show_pin`（会重复登记类、重复换类）。
+#[cfg(target_os = "macos")]
+#[allow(deprecated, unexpected_cfgs)] // 同 panel::animate_alpha
+fn reveal_pin(w: &WebviewWindow) {
+    use tauri_nspanel::objc::{msg_send, sel, sel_impl};
+    let Ok(ns) = w.ns_window() else { return };
+    unsafe {
+        let _: () = msg_send![ns as tauri_nspanel::cocoa::base::id, orderFrontRegardless];
+    }
+}
+
+/// Windows：tao 的 show() 是会激活窗口的 SW_SHOW，会抢走原应用的键盘；
+/// 显示与隐藏都绕开 tao，成对用 `show_no_activate` / `hide_window`（否则 tao 的可见标记对不上，第二次隐藏不生效）。
+#[cfg(not(target_os = "macos"))]
+fn reveal_pin(w: &WebviewWindow) {
+    if let Ok(h) = w.hwnd() {
+        xpaste_platform::show_no_activate(h.0 as isize);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn hide_pin(w: &WebviewWindow) {
+    let _ = w.hide();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hide_pin(w: &WebviewWindow) {
+    if let Ok(h) = w.hwnd() {
+        xpaste_platform::hide_window(h.0 as isize);
+    }
+}
+
 /// Windows 的贴图建窗口时已不激活地上屏，这里不再 show（会激活它）。
 #[cfg(not(target_os = "macos"))]
 fn show_pin(_w: &WebviewWindow) {}
@@ -1538,6 +1909,9 @@ pub fn pin_close(app: &AppHandle, w: &WebviewWindow) -> Result<(), AppError> {
         }
         _ => {}
     }
+    pin_state().remove(&n);
+    refresh_pins_tray();
+    crate::pins::schedule_save(app);
     log::info!("shot 关闭贴图 {n}");
     // macOS：先在主线程把类换回去再销毁，同一轮里做完，中间不会有别的代码看到换回的窗口（见 PIN_CLASS）
     #[cfg(target_os = "macos")]
@@ -1579,8 +1953,8 @@ pub fn pin_close(app: &AppHandle, w: &WebviewWindow) -> Result<(), AppError> {
 /// 贴图窗口每边的上限（物理像素），前端 `src/pin/zoom.ts` 的 `MAX_PX` 与之相同
 const MAX_PIN_PX: f64 = 16384.0;
 
-/// 贴图滚轮缩放、恢复原始大小、拖回屏内：逻辑坐标，位置和尺寸一起改。同步命令跑在主线程，
-/// `place` 的两步在同一轮里改完、中间不重绘，以光标为锚的缩放不会先跳一下。
+/// 贴图滚轮缩放、恢复原始大小、拖回屏内：逻辑坐标，位置和尺寸一起改。`place` 一次设好窗口框
+/// （macOS `setFrame:display:`，Windows 一次 `SetWindowPos`），以光标为锚的缩放不会先跳一下。
 /// 返回实际用的缩小系数（≤ 1，没超上限时为 1），前端据此算当前缩放（M23 规则 9）。
 pub fn pin_set_bounds(
     w: &WebviewWindow,
@@ -1630,6 +2004,16 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use xpaste_platform::{Frame, WinRect};
+
+    #[test]
+    fn opacity_out_of_range_is_rejected() {
+        assert!(valid_alpha(0.19).is_err() && valid_alpha(1.0).is_ok());
+        assert!(
+            valid_alpha(0.2).is_ok()
+                && valid_alpha(1.01).is_err()
+                && valid_alpha(f64::NAN).is_err()
+        );
+    }
 
     #[test]
     fn screen_capture_pane_renamed_since_macos_15() {
@@ -2026,6 +2410,54 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
+    /// 启动清空时有删不掉的（Windows 上被别的应用打开着的分割文件，这里用只读目录模拟）：
+    /// 其余照删，目录还在，报错交给调用方记日志后继续启动（M08 规则 6）
+    #[cfg(unix)]
+    #[test]
+    fn clear_dir_skips_entries_it_cannot_delete() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xpaste-clear-locked-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let locked = dir.join("7-1");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("1.png"), b"a").unwrap();
+        std::fs::create_dir_all(dir.join("8-2")).unwrap();
+        std::fs::write(dir.join("8-2").join("1.png"), b"b").unwrap();
+        std::fs::write(dir.join("loose.png"), b"c").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = clear_dir(&dir);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.is_err());
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["7-1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 历史钉图写 pins/<n>.png 写到一半失败（磁盘满）：不留半张图，错误是给用户看的中文；
+    /// 目录建不出来（上一级是个文件）同样报错（M23 规则 9）
+    #[test]
+    fn pin_file_write_failure_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("xpaste-pin-write-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let path = dir.join("pins").join("3.png");
+        let e = write_pin_file_via(&path, b"0123456789", |p, b| {
+            std::fs::write(p, &b[..4])?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), "磁盘空间不足，文件没能写进去");
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir.join("pins")).unwrap();
+        std::fs::write(dir.join("pins"), b"not a dir").unwrap();
+        assert!(write_pin_file(&path, b"png").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn previous_window_handed_back_once() {
         let mut s = Session::default();
@@ -2039,6 +2471,28 @@ mod tests {
         s.previous_window = Some(9);
         assert_eq!(s.end(), Some(9));
         assert_eq!(s.end(), None);
+    }
+
+    #[test]
+    fn pin_zoom_is_window_over_full_size() {
+        assert_eq!(pin_zoom(300.0, 300.0, 1.0), 1.0);
+        assert_eq!(pin_zoom(450.0, 1500.0, 1.5), 0.2); // Windows 150%：窗口 450 物理像素 = 300 逻辑
+    }
+
+    #[test]
+    fn fit_center_caps_at_sixty_percent() {
+        let work = crate::panel::Rect {
+            x: 0.0,
+            y: 25.0,
+            w: 1440.0,
+            h: 875.0,
+        };
+        assert_eq!(
+            fit_center((640.0, 400.0), work),
+            (400.0, 262.5, 640.0, 400.0)
+        );
+        let (_, _, w, h) = fit_center((3000.0, 1000.0), work);
+        assert_eq!((w, h), (864.0, 288.0)); // 宽到 60% 为止，等比
     }
 
     #[test]
@@ -2180,9 +2634,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("截图 s.png"), b"old").unwrap();
-        assert_eq!(write_unique(&dir, "s", b"new").unwrap(), "截图 s 2.png");
+        assert_eq!(
+            write_unique(&dir, "截图", "s", b"new").unwrap(),
+            "截图 s 2.png"
+        );
         assert_eq!(std::fs::read(dir.join("截图 s.png")).unwrap(), b"old");
         assert_eq!(std::fs::read(dir.join("截图 s 2.png")).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_unique_named_skips_existing() {
+        let dir = std::env::temp_dir().join(format!("xpaste-shot-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x-1.png"), b"old").unwrap();
+        assert_eq!(
+            write_unique_named(&dir, "x", 1, b"new").unwrap(),
+            "x-1 2.png"
+        );
+        assert_eq!(write_unique_named(&dir, "x", 2, b"n2").unwrap(), "x-2.png");
+        assert_eq!(std::fs::read(dir.join("x-1.png")).unwrap(), b"old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

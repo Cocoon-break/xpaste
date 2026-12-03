@@ -103,6 +103,40 @@ pub async fn shot_finish(
     .map_err(|_| invalid("截图处理中断"))?
 }
 
+/// 找码时选区图的长边上限（像素）。前端已按这个尺寸缩好再发，这里兜底，大图不按原尺寸解码（M23 规则 14）。
+const QR_MAX_SIDE: u32 = 1600;
+
+/// 选区 PNG 的体积上限：超过的不解码（M23 规则 15）。
+fn qr_body_ok(len: usize) -> bool {
+    len <= 40 * 1024 * 1024
+}
+
+/// 选区里的二维码（M22、M23 规则 15）：请求体是选区 PNG，返回按识别顺序的码；截图已结束、
+/// 体积超限或解码失败时返回空数组，不报错（只是不显示提示条）。日志不记内容。
+#[tauri::command]
+pub async fn shot_qr(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Request<'_>,
+) -> Result<Vec<xpaste_core::QrCode>, AppError> {
+    index_of(&window)?;
+    let InvokeBody::Raw(png) = request.body() else {
+        return Err(AppError::Invalid("请求体应为 PNG 字节".into()));
+    };
+    if !qr_body_ok(png.len()) || !shot::session(&app).is_active() {
+        return Ok(Vec::new());
+    }
+    let png = png.clone();
+    let codes =
+        tauri::async_runtime::spawn_blocking(move || xpaste_platform::detect_qr(&png, QR_MAX_SIDE))
+            .await
+            .map_err(|_| AppError::Invalid("二维码识别中断".into()))?;
+    Ok(codes.unwrap_or_else(|e| {
+        log::debug!("shot 选区找码失败：{e:?}");
+        Vec::new()
+    }))
+}
+
 /// 译文卡片“复制译文”（M26 规则 5）：写剪切板（进历史）后进入提示条模式；不是当前这次截图时报“截图已结束”。
 #[tauri::command(async)]
 pub fn shot_copy_text(app: AppHandle, generation: u64, text: String) -> Result<(), AppError> {
@@ -185,6 +219,12 @@ pub async fn shot_long_start(
     .map_err(|_| AppError::Invalid("长截图开始中断".into()))?
 }
 
+/// 贴图右键菜单的“隐藏全部贴图”。
+#[tauri::command]
+pub fn pins_toggle(app: AppHandle) {
+    shot::toggle_pins(&app);
+}
+
 /// 关闭调用方贴图（双击、Esc、右键“关闭”）。
 #[tauri::command(async)]
 pub fn pin_close(app: AppHandle, window: WebviewWindow) -> Result<(), AppError> {
@@ -216,8 +256,45 @@ pub fn pin_set_bounds(
     shot::pin_set_bounds(&window, x, y, w, h)
 }
 
+/// 贴图透明度（0.2–1），记下来供保存贴图用；窗口的视觉透明由页面做。
+#[tauri::command]
+pub fn pin_set_opacity(window: WebviewWindow, alpha: f64) -> Result<(), AppError> {
+    shot::pin_set_opacity(&window, alpha)
+}
+
 /// 鼠标主键是否按着：贴图被系统拖动时，松开后才把拖出屏的拉回来。
 #[tauri::command]
 pub fn pin_button_down() -> bool {
     xpaste_platform::mouse_button_down()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::qr_body_ok;
+
+    #[test]
+    fn qr_png_limit_rejects_oversized_body() {
+        assert!(!qr_body_ok(41 * 1024 * 1024));
+        assert!(qr_body_ok(1024 * 1024));
+    }
+}
+
+/// 历史里的图片记录钉到屏幕上（M23 规则 9、M13）：先收起面板再上屏，计一次使用。
+/// 记录已删除、不是图片或原文件不在时报错，面板不收起。
+#[tauri::command(async)]
+pub fn pin_record(
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::AppState>,
+    id: i64,
+) -> Result<(), AppError> {
+    let src = crate::commands::records::live_image(&state, id)?;
+    // 先按面板所在屏算好位置，再收起面板、上屏
+    shot::pin_record_image(&app, &src, || crate::panel::hide(&app))?;
+    let move_to_top = state.settings().move_to_top;
+    state
+        .store()
+        .bump_use(id, move_to_top, crate::clock::now_ms())?;
+    crate::events::emit_summary(&app, crate::events::RECORD_UPDATED, id);
+    log::info!("钉图 id={id}");
+    Ok(())
 }

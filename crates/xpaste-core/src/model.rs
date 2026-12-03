@@ -163,6 +163,10 @@ pub struct Settings {
     pub translate_lang: String,
     /// 划词翻译全局快捷键；空字符串表示不启用（M15、M26 规则 18）
     pub translate_hotkey: String,
+    /// 隐藏 / 显示全部贴图的全局快捷键；空字符串表示不启用，默认不设（M23 规则 9、M15）
+    pub pins_hotkey: String,
+    /// 退出时保存屏幕上的贴图、下次启动恢复，默认开（M23 规则 9、M15）
+    pub restore_pins: bool,
 }
 
 impl Default for Settings {
@@ -210,6 +214,8 @@ impl Default for Settings {
             translate_model: String::new(),
             translate_lang: "zh-Hans".into(),
             translate_hotkey: "Alt+Shift+T".into(),
+            pins_hotkey: String::new(),
+            restore_pins: true,
         }
     }
 }
@@ -316,6 +322,33 @@ impl Settings {
         if self.translate_hotkey_clash().is_some() {
             self.translate_hotkey.clear();
         }
+        if self.pins_hotkey_clash().is_some() {
+            self.pins_hotkey.clear();
+        }
+    }
+
+    /// 贴图快捷键与哪个快捷键是同一组合（按唤起、截图、录屏、翻译的顺序）；录屏只在 macOS 上比。
+    fn pins_hotkey_clash(&self) -> Option<&'static str> {
+        if self.pins_hotkey.is_empty() {
+            return None;
+        }
+        let k = hotkey_key(&self.pins_hotkey);
+        [
+            ("唤起", self.hotkey.as_str()),
+            ("截图", self.shot_hotkey.as_str()),
+            (
+                "录屏",
+                if cfg!(target_os = "macos") {
+                    self.rec_hotkey.as_str()
+                } else {
+                    ""
+                },
+            ),
+            ("翻译", self.translate_hotkey.as_str()),
+        ]
+        .into_iter()
+        .find(|(_, o)| !o.is_empty() && hotkey_key(o) == k)
+        .map(|(name, _)| name)
     }
 
     /// 翻译快捷键与哪个快捷键是同一组合（按唤起、截图、录屏的顺序）；录屏只在 macOS 上比（M24：别处不注册录屏快捷键）。
@@ -386,6 +419,12 @@ impl Settings {
         }
         if let Some(name) = self.translate_hotkey_clash() {
             return fail(&format!("翻译快捷键不能与{name}快捷键相同"));
+        }
+        if !self.pins_hotkey.is_empty() && !has_modifier(&self.pins_hotkey) {
+            return fail("贴图快捷键至少需要包含 Mod 或 Alt");
+        }
+        if let Some(name) = self.pins_hotkey_clash() {
+            return fail(&format!("贴图快捷键不能与{name}快捷键相同"));
         }
         if !matches!(self.translate_engine.as_str(), "" | "system" | "openai") {
             return fail("翻译引擎只能是系统翻译或 OpenAI 兼容接口");
@@ -543,6 +582,31 @@ pub struct SearchHit {
     pub id: i64,
     pub snippet: Option<String>,
     pub mark: Option<String>,
+    /// 片段来自二维码内容（M22）
+    pub qr: bool,
+}
+
+/// 图片里识别出的二维码（M22）。坐标是相对图片宽高的 0–1 比例，原点在左上角。
+/// `Debug` 只打印坐标：`text` 是内容。
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QrCode {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl fmt::Debug for QrCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrCode")
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .field("w", &self.w)
+            .field("h", &self.h)
+            .finish()
+    }
 }
 
 /// 列表项。`thumb`、`app.icon` 为绝对文件路径，应用层再转 asset URL。
@@ -571,6 +635,8 @@ pub struct RecordSummary {
     pub url: Option<String>,
     /// 文件记录的文件个数；不叫 files：`RecordDetail` 展平摘要后还有文件列表 `files`
     pub file_count: Option<u32>,
+    /// 图片里识别出的二维码个数，没有为 0（M22）
+    pub qr_count: u32,
 }
 
 impl fmt::Debug for RecordSummary {
@@ -612,6 +678,8 @@ pub struct RecordDetail {
     pub translation_lang: Option<String>,
     /// 翻译方式标签：`system` 或 `openai:{模型 ID}`（M26 规则 16）
     pub translation_engine: Option<String>,
+    /// 识别出的二维码，从上到下、同一行从左到右（M22）
+    pub qr: Vec<QrCode>,
 }
 
 impl fmt::Debug for RecordDetail {
@@ -1217,6 +1285,39 @@ mod tests {
         assert!(dropped.is_empty(), "{dropped:?}");
     }
 
+    /// M23 规则 9：“重启后恢复贴图”默认开；旧设置文件没有这个字段时读出为开。
+    #[test]
+    fn restore_pins_defaults_on_for_old_files() {
+        assert!(Settings::default().restore_pins);
+        let (s, _) = Settings::from_json_lenient(r#"{"maxRecords":1000}"#).unwrap();
+        assert!(s.restore_pins);
+        let (s, _) = Settings::from_json_lenient(r#"{"restorePins":false}"#).unwrap();
+        assert!(!s.restore_pins);
+    }
+
+    /// M23 规则 9：贴图快捷键默认不设；旧设置文件没有这个字段时读出为空，其余设置保留；撞上别的快捷键时校验不过。
+    #[test]
+    fn pins_hotkey_default_upgrade_and_validate() {
+        assert_eq!(Settings::default().pins_hotkey, "");
+        let (s, dropped) = Settings::from_json_lenient(r#"{"maxRecords":1000}"#).unwrap();
+        assert_eq!((s.pins_hotkey.as_str(), s.max_records), ("", 1000));
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let with = |k: &str| Settings {
+            pins_hotkey: k.into(),
+            ..Default::default()
+        };
+        assert!(with("Alt+Shift+H").validate().is_ok());
+        assert_eq!(invalid(&with("H")), "贴图快捷键至少需要包含 Mod 或 Alt");
+        assert_eq!(
+            invalid(&with("alt+shift+t")),
+            "贴图快捷键不能与翻译快捷键相同"
+        );
+        assert_eq!(
+            invalid(&with("Alt+Shift+A")),
+            "贴图快捷键不能与截图快捷键相同"
+        );
+    }
+
     #[test]
     fn disable_clashing_hotkeys_clears_rec() {
         let mut s = Settings {
@@ -1362,6 +1463,7 @@ mod tests {
             lines: None,
             url: None,
             file_count: None,
+            qr_count: 0,
         };
         let d = RecordDetail {
             summary,
@@ -1375,6 +1477,7 @@ mod tests {
             translation: None,
             translation_lang: None,
             translation_engine: None,
+            qr: vec![],
         };
         let out = format!("{d:?} {:?}", d.summary);
         assert!(!out.contains("secret"), "{out}");
