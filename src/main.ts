@@ -23,7 +23,7 @@ import {
   onShotNeedPermission,
   onTranslateDelta,
 } from './api/events';
-import { lineDragDrop, lineDragHover, lineHangFromPanel, lineHide, lineSideHint, onLineChanged, onLineHangSelected, onProLink, proActivate, proBuy, proDeactivate, proRenew, proStatus, proTakeLink, proUnbind, type LineView } from './api/line';
+import { lineDragDrop, lineDragHover, lineHangFromPanel, lineHide, lineSideHint, onLineChanged, onLineHangSelected, onProLink, proActivate, proBuy, proDeactivate, proRenew, proSite, proStatus, proTakeLink, proUnbind, type LineView } from './api/line';
 import { beltPut, onBeltPutSelected } from './api/belt';
 import { mixerDefaults, mixerPut, onMixerPutSelected } from './api/mixer';
 import { memeLibraryStats, memeOpen, memeOpenScene, memeTaskOpen, memeTasks, memeTestImage, onMemeBack, onMemeReveal, onMemeTasks, type TaskView } from './api/meme';
@@ -2538,6 +2538,8 @@ function paintProHome() {
   proLicRenew.hidden = !c.renew;
   proLicCode.hidden = !c.code;
   proLicManage.hidden = !c.manage;
+  // 有站点地址就放，授权、试用、过期都一样
+  $('#proMore').hidden = !S.line.canBuy;
   lineOnQuick.checked = draftLineEnabled;
   beltOnQuick.checked = beltOnIn.checked;
   featSummary($('#proSumLine'), draftLineEnabled, lineKey.pending, LINE_SIDE_NAME[draftLineSide] + (draftLinePinned ? ' · 一直显示' : ''));
@@ -2751,6 +2753,7 @@ proLicBuy.addEventListener('click', () => void proBuy().catch((err: AppError) =>
   proGo('proLicPage', null);
   paintProErr(err.message);
 }));
+$('#proMore').addEventListener('click', () => void proSite().catch((err: AppError) => toast(err.message, { icon: 'x' })));
 // 续费：后端带上存着的授权码打开购买页。出错写在授权页：已授权时输入框藏着，写在停用按钮下面
 proLicRenew.addEventListener('click', () => void proRenew().catch((err: AppError) => {
   proGo('proLicPage', null);

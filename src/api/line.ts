@@ -129,6 +129,8 @@ export const proUnbind = (code: string, deviceId: number) => invoke<void>('pro_u
 export const proDeactivate = () => invoke<Pro>('pro_deactivate');
 /** 用浏览器打开购买页 */
 export const proBuy = () => invoke<void>('pro_buy');
+/** 用浏览器打开官网的 Pro 介绍页 */
+export const proSite = () => invoke<void>('pro_site');
 /** 用浏览器打开续费页：后端把存着的授权码拼进地址，页面拿不到授权码 */
 export const proRenew = () => invoke<void>('pro_renew');
 /** 取走 `xpaste://activate?code=…` 带来的授权码（只给一次），没有为 null */

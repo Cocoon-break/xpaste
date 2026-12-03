@@ -47,6 +47,11 @@ pub fn buy_url() -> Option<String> {
     site().map(|s| format!("{s}/buy.html"))
 }
 
+/// 官网的 Pro 介绍页（四个功能都有能上手试的演示）
+pub fn pro_url() -> Option<String> {
+    site().map(|s| format!("{s}/pro.html"))
+}
+
 /// 续费页：购买页带上授权码（`#renew=<授权码>`，编码过），网站填好授权码、选中订阅。
 /// 放在 `#` 后面而不是查询参数里：浏览器不把这部分发给服务器，授权码不进网站的访问日志。地址里有授权码，不进日志
 pub fn renew_url(site: &str, code: &str) -> Option<String> {
