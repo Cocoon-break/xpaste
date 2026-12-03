@@ -1,7 +1,6 @@
 //! 二维码解码（M22）：rqrr 两端可测；macOS 另与 Vision 对照。
 
-use image::{DynamicImage, ImageFormat, Luma, Rgba, RgbaImage};
-use std::io::Cursor;
+use image::{DynamicImage, Luma, Rgba, RgbaImage};
 
 fn qr_luma(text: &str) -> image::GrayImage {
     qrcode::QrCode::new(text)
@@ -25,10 +24,11 @@ fn fixture() -> RgbaImage {
     img
 }
 
+#[cfg(not(windows))]
 fn png_of(img: RgbaImage) -> Vec<u8> {
     let mut out = Vec::new();
     DynamicImage::ImageRgba8(img)
-        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
         .unwrap();
     out
 }
@@ -39,7 +39,7 @@ fn blank(w: u32, h: u32) -> RgbaImage {
 
 #[test]
 fn rqrr_finds_both_codes_with_relative_boxes() {
-    let codes = xpaste_platform::decode_qr_rqrr(&fixture()).unwrap();
+    let codes = xpaste_platform::decode_qr_rqrr(&fixture());
     let mut texts: Vec<_> = codes.iter().map(|c| c.text.as_str()).collect();
     texts.sort();
     assert_eq!(texts, ["https://a.example/1", "报名编号 A-2026"]);
@@ -50,8 +50,11 @@ fn rqrr_finds_both_codes_with_relative_boxes() {
     );
 }
 
+/// Windows 上 `detect_qr` 起本程序当找码子进程，测试程序不认 `QR_CHILD_ARG`，所以只在 macOS 跑；
+/// 子进程的读写由 `child_round_trip` 两端都测。
 /// 1080×7900 的长截图，两个每小格 3 px 的码：一个落在第 1、2 块的重叠处，一个在底部。
 /// 整张缩到长边 2000 px 后小格不到 1 px 认不出；分块按短边算缩放，都找得到，重叠处的只留一个。
+#[cfg(not(windows))]
 #[test]
 fn long_image_codes_found_by_tiles() {
     let mut img = blank(1080, 7900);
@@ -87,6 +90,7 @@ fn long_image_codes_found_by_tiles() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn no_code_is_empty_not_error() {
     assert!(
@@ -96,11 +100,48 @@ fn no_code_is_empty_not_error() {
     );
 }
 
+/// 子进程协议：整批灰度图进、每张图的码的 JSON 出，顺序一致（含空图与没有码的图）。
+#[test]
+fn child_round_trip() {
+    let imgs = vec![
+        image::imageops::grayscale(&fixture()),
+        image::GrayImage::new(0, 0),
+        image::imageops::grayscale(&blank(40, 30)),
+    ];
+    let mut input = Vec::new();
+    xpaste_platform::write_qr_frames(&mut input, &imgs).unwrap();
+    let back = xpaste_platform::read_qr_frames(&mut input.as_slice()).unwrap();
+    assert_eq!(back, imgs);
+
+    let mut out = Vec::new();
+    xpaste_platform::qr_child(&mut input.as_slice(), &mut out).unwrap();
+    let codes: Vec<Vec<xpaste_core::QrCode>> = serde_json::from_slice(&out).unwrap();
+    assert_eq!(codes.len(), 3);
+    assert_eq!(codes[0], xpaste_platform::decode_qr_rqrr(&fixture()));
+    assert_eq!(codes[0].len(), 2);
+    assert!(codes[1].is_empty() && codes[2].is_empty());
+}
+
+/// 截断或尺寸写大的输入报错，不按头里的尺寸分配内存。
+#[test]
+fn child_rejects_truncated_input() {
+    let mut input = Vec::new();
+    xpaste_platform::write_qr_frames(&mut input, &[image::GrayImage::new(10, 10)]).unwrap();
+    input.truncate(input.len() - 1);
+    assert!(xpaste_platform::read_qr_frames(&mut input.as_slice()).is_err());
+    let huge = [1u32, u32::MAX, u32::MAX]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<_>>();
+    assert!(xpaste_platform::read_qr_frames(&mut huge.as_slice()).is_err());
+    assert!(xpaste_platform::qr_child(&mut huge.as_slice(), &mut Vec::new()).is_err());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn vision_matches_rqrr_on_fixture() {
     let mut vision = xpaste_platform::detect_qr(&png_of(fixture()), 2000).unwrap();
-    let mut rqrr = xpaste_platform::decode_qr_rqrr(&fixture()).unwrap();
+    let mut rqrr = xpaste_platform::decode_qr_rqrr(&fixture());
     vision.sort_by(|a, b| a.text.cmp(&b.text));
     rqrr.sort_by(|a, b| a.text.cmp(&b.text));
     assert_eq!(vision.len(), 2);

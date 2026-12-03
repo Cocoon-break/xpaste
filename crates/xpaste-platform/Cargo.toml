@@ -8,6 +8,7 @@ rust-version.workspace = true
 xpaste-core.workspace = true
 thiserror.workspace = true
 log.workspace = true
+serde_json.workspace = true
 image.workspace = true
 # 纯 Rust 二维码解码：Windows 用它，macOS 也编译以便单测（M22）
 rqrr = "0.11"

@@ -985,9 +985,73 @@ pub fn ocr_available() -> bool {
     ocr_engine().is_some()
 }
 
-/// 二维码识别（rqrr，纯 Rust）。阻塞，只在工作线程调用；返回的码未排序。
-pub fn detect_qr_rgba(img: &image::RgbaImage) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
-    crate::decode_qr_rqrr(img)
+/// 找码子进程每张图最多等多久，超时就结束它
+const QR_CHILD_WAIT: Duration = Duration::from_secs(5);
+
+/// 二维码识别（rqrr）放在子进程里跑（M22 规则 13）：发布版 `panic = "abort"`，rqrr 在本进程崩溃会带走整个应用。
+/// 以 `QR_CHILD_ARG` 启动本程序（`main` 最先识别它，不起界面与单实例），标准输入按 `write_qr_frames` 写入整批图，
+/// 标准输出读回 JSON；退出码非 0、崩溃、超时或输出不对都只算这批图识别失败。日志只记退出状态。
+/// 阻塞，只在工作线程调用；结果与输入一一对应，码未排序。
+pub(crate) fn decode_qr_in_child(
+    imgs: Vec<image::GrayImage>,
+) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let fail = |what: String| {
+        log::warn!("二维码子进程{what}");
+        OcrError::Engine("qr child".into())
+    };
+    let n = imgs.len();
+    let exe = std::env::current_exe().map_err(|e| fail(format!("找不到本程序：{:?}", e.kind())))?;
+    let mut child = Command::new(exe)
+        .arg(crate::QR_CHILD_ARG)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| fail(format!("启动失败：{:?}", e.kind())))?;
+    // 读写各放一个线程：子进程卡住时本线程照样能按时结束它
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(fail("没有管道".into()));
+    };
+    let writer = thread::spawn(move || {
+        let r = crate::write_qr_frames(&mut stdin, &imgs);
+        drop(stdin);
+        r
+    });
+    let reader = thread::spawn(move || {
+        let mut out = Vec::new();
+        stdout.read_to_end(&mut out).map(|_| out)
+    });
+    let deadline = Instant::now() + QR_CHILD_WAIT * n.max(1) as u32;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let _ = writer.join();
+    let out = reader.join().ok().and_then(Result::ok);
+    match (status, out) {
+        (None, _) => Err(fail("超时，已结束".into())),
+        (Some(s), Some(out)) if s.success() => {
+            match serde_json::from_slice::<Vec<Vec<xpaste_core::QrCode>>>(&out) {
+                Ok(codes) if codes.len() == n => Ok(codes),
+                _ => Err(fail(format!("输出不对：{} 字节", out.len()))),
+            }
+        }
+        (Some(s), _) => Err(fail(format!("退出：{s}"))),
+    }
 }
 
 /// `Windows.Media.Ocr`。阻塞（`RecognizeAsync` 在本线程 `join`），只在工作线程调用。

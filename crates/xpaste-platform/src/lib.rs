@@ -104,7 +104,21 @@ fn shrink(img: image::DynamicImage, max_w: u32, max_h: u32) -> image::RgbaImage 
 
 /// 识别选区或图片 PNG 里的二维码：长边缩到 `max_side` 以内整张找（截图找码用）。阻塞，只在工作线程调用；返回的码未排序（M22）。
 pub fn detect_qr(png: &[u8], max_side_px: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
-    detect_qr_rgba(&load_rgba(png, max_side_px)?)
+    Ok(qr_batch(vec![load_rgba(png, max_side_px)?])?
+        .pop()
+        .unwrap_or_default())
+}
+
+/// 一批图（一张图的各块）找码，结果与输入一一对应。macOS 逐张走 Vision；Windows 整批交给一个子进程
+/// 用 rqrr 解（`windows::decode_qr_in_child`），解码崩溃只算这张图失败，不带走应用（M22 规则 13）。
+#[cfg(not(windows))]
+fn qr_batch(imgs: Vec<image::RgbaImage>) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    imgs.iter().map(detect_qr_rgba).collect()
+}
+
+#[cfg(windows)]
+fn qr_batch(imgs: Vec<image::RgbaImage>) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    windows::decode_qr_in_child(imgs.iter().map(image::imageops::grayscale).collect())
 }
 
 /// 长图：长边超过短边 2 倍
@@ -176,18 +190,17 @@ pub fn detect_qr_tiled(bytes: &[u8], max_side: u32) -> Result<Vec<xpaste_core::Q
     let whole = img.dimensions();
     let tiles = qr_tiles(whole.0, whole.1);
     let found = if tiles.len() == 1 {
-        detect_qr_rgba(&img)?
+        qr_batch(vec![img])?.concat()
     } else {
-        let mut v = Vec::new();
-        for t in tiles {
-            let part = image::imageops::crop_imm(&img, t[0], t[1], t[2], t[3]).to_image();
-            v.extend(
-                detect_qr_rgba(&part)?
-                    .into_iter()
-                    .map(|c| tile_to_whole(c, t, whole)),
-            );
-        }
-        v
+        let parts = tiles
+            .iter()
+            .map(|t| image::imageops::crop_imm(&img, t[0], t[1], t[2], t[3]).to_image())
+            .collect();
+        qr_batch(parts)?
+            .into_iter()
+            .zip(&tiles)
+            .flat_map(|(codes, &t)| codes.into_iter().map(move |c| tile_to_whole(c, t, whole)))
+            .collect()
     };
     let mut out: Vec<xpaste_core::QrCode> = Vec::new();
     for c in found {
@@ -198,21 +211,15 @@ pub fn detect_qr_tiled(bytes: &[u8], max_side: u32) -> Result<Vec<xpaste_core::Q
     Ok(out)
 }
 
-/// 纯 Rust 二维码解码（rqrr）：Windows 的 `detect_qr_rgba` 用它，macOS 也编译以便单测。
+/// 纯 Rust 二维码解码（rqrr）：Windows 在找码子进程里用它（`qr_child_main`），macOS 也编译以便单测。
 /// 坐标为 `grid.bounds` 四个角点的外接矩形，换算成相对图片宽高的 0–1 比例（M22）。
-/// rqrr 解的是任意来源的图片：panic 接住当作这张图识别失败，不带走调用它的长驻线程。
-/// 注意发布版 `panic = "abort"`，接不住，整个应用会退出；这里只保护开发与测试构建。
-pub fn decode_qr_rqrr(img: &image::RgbaImage) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rqrr_codes(img))).map_err(|_| {
-        log::warn!("二维码解码 panic {}x{}", img.width(), img.height());
-        OcrError::Engine("rqrr panic".into())
-    })
+pub fn decode_qr_rqrr(img: &image::RgbaImage) -> Vec<xpaste_core::QrCode> {
+    rqrr_codes(&image::imageops::grayscale(img))
 }
 
-fn rqrr_codes(img: &image::RgbaImage) -> Vec<xpaste_core::QrCode> {
-    let (w, h) = (img.width() as f32, img.height() as f32);
-    let gray = image::DynamicImage::ImageRgba8(img.clone()).to_luma8();
-    rqrr::PreparedImage::prepare(gray)
+fn rqrr_codes(gray: &image::GrayImage) -> Vec<xpaste_core::QrCode> {
+    let (w, h) = (gray.width() as f32, gray.height() as f32);
+    rqrr::PreparedImage::prepare(gray.clone())
         .detect_grids()
         .into_iter()
         .filter_map(|g| {
@@ -236,6 +243,72 @@ fn rqrr_codes(img: &image::RgbaImage) -> Vec<xpaste_core::QrCode> {
             })
         })
         .collect()
+}
+
+/// 找码子进程的命令行参数：应用的 `main` 见到它就只跑 `qr_child_main`，不起界面、日志、数据库（M22 规则 13）。
+/// 发布版 `panic = "abort"`，rqrr 在进程内崩溃接不住，所以 Windows 把它放进子进程跑。
+pub const QR_CHILD_ARG: &str = "--xpaste-qr-decode";
+
+/// 找码子进程的输入：`u32` 图片张数，每张 `u32` 宽、`u32` 高（小端）后接宽×高字节灰度像素，行紧密排列。
+/// 输出：每张图的码（`Vec<Vec<QrCode>>`）的 JSON，顺序与输入一致。
+pub fn write_qr_frames(
+    w: &mut impl std::io::Write,
+    imgs: &[image::GrayImage],
+) -> std::io::Result<()> {
+    w.write_all(&(imgs.len() as u32).to_le_bytes())?;
+    for img in imgs {
+        w.write_all(&img.width().to_le_bytes())?;
+        w.write_all(&img.height().to_le_bytes())?;
+        w.write_all(img.as_raw())?;
+    }
+    w.flush()
+}
+
+fn read_u32(r: &mut impl std::io::Read) -> std::io::Result<u32> {
+    let mut b = [0; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+/// 读 `write_qr_frames` 写的图；像素不够或尺寸不对时报错。按实际读到的字节分配内存，不信头里的大小。
+pub fn read_qr_frames(r: &mut impl std::io::Read) -> std::io::Result<Vec<image::GrayImage>> {
+    use std::io::{Error, ErrorKind, Read};
+    let n = read_u32(r)?;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let (w, h) = (read_u32(r)?, read_u32(r)?);
+        let len = u64::from(w) * u64::from(h);
+        let mut px = Vec::new();
+        r.by_ref().take(len).read_to_end(&mut px)?;
+        if px.len() as u64 != len {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        out.push(
+            image::GrayImage::from_raw(w, h, px)
+                .ok_or_else(|| Error::from(ErrorKind::InvalidData))?,
+        );
+    }
+    Ok(out)
+}
+
+/// 找码子进程本体：读 `input` 里的图，逐张 rqrr 解码，码的 JSON 写到 `output`。
+pub fn qr_child(
+    input: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let codes: Vec<Vec<xpaste_core::QrCode>> =
+        read_qr_frames(input)?.iter().map(rqrr_codes).collect();
+    serde_json::to_writer(&mut *output, &codes)?;
+    output.flush()
+}
+
+/// 找码子进程入口（`QR_CHILD_ARG`）：标准输入读图、标准输出写结果，返回进程退出码。
+/// rqrr 崩溃时这个子进程退出，父进程只当这张图没找到码。
+pub fn qr_child_main() -> i32 {
+    match qr_child(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
 }
 
 /// 行文本与置信度拼成结果；没有行时置信度为 0。
