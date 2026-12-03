@@ -2,20 +2,27 @@
 // 的 makePin：拖动移动、滚轮以光标为锚缩放、右上角关闭按钮、双击或 Esc 关闭、右键菜单。坐标为屏幕逻辑坐标。
 import './pin.css';
 import {
-  onPinMoved, onPinReplaced, pinButtonDown, pinCanEdit, pinClose, pinCopy, pinEdit, pinImageSrc, pinMenu, pinPosition, pinSave, pinSetBounds, pinStartDrag, pinWorkArea,
+  onPinMoved, onPinReplaced, onPinsFade, pinButtonDown, pinCanEdit, pinClose, pinCopy, pinEdit, pinImageSrc, pinMenu, pinPosition, pinSave, pinSetBounds,
+  pinSetOpacity, pinStartDrag, pinsToggle, pinWorkArea,
   type MenuEntry,
 } from '../api/shot';
 import type { AppError } from '../api/types';
-import { clampPos, maxZoom, wheelSteps, zoomAt, type Wheel } from './zoom';
+import { clampPos, initialZoom, maxZoom, nextAlpha, wheelSteps, zoomAt, type Wheel } from './zoom';
 
 const $ = (id: string) => document.getElementById(id)!;
 const pin = $('pin'), img = $('img') as HTMLImageElement, chip = $('zoom');
 const q = new URLSearchParams(location.search);
-/** 原始尺寸（选区的逻辑尺寸）；当前尺寸 = 原始 × k */
+/** 原始尺寸（100% 的逻辑尺寸）；当前尺寸 = 原始 × k */
 const W0 = Number(q.get('w')) || innerWidth, H0 = Number(q.get('h')) || innerHeight;
 const isMac = /Mac/.test(navigator.userAgent);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-let k = 1;
+/** 初始缩放（URL 的 k）：缩小适配的历史贴图小于 1，可低于 20%；minK 是缩小下限 */
+const init = initialZoom(Number(q.get('k')), maxZoom(W0, H0, devicePixelRatio || 1));
+let k = init.k;
+const minK = init.min;
+/** 透明度 0.2–1（URL 的 alpha 供恢复贴图用）；页面用 CSS 变量 --a 做，不动系统窗口的 alpha */
+let alpha = nextAlpha(Number(q.get('alpha')) || 1, 0);
+pin.style.setProperty('--a', String(alpha));
 
 img.addEventListener('load', () => {
   pin.classList.add('lift');
@@ -81,6 +88,7 @@ async function settle() {
 let wheel: Wheel = { acc: 0, t: -Infinity }, pend = 0, queued = false, at = { x: 0, y: 0 };
 pin.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (e.altKey) { fade(e); return; }
   const r = wheelSteps(wheel, e.deltaY, e.deltaMode, e.timeStamp, innerHeight);
   wheel = r.next;
   if (!r.steps) return;
@@ -89,6 +97,22 @@ pin.addEventListener('wheel', (e) => {
   at = { x: e.clientX - b.left, y: e.clientY - b.top };
   if (!queued) { queued = true; run(zoom); }
 }, { passive: false });
+/** Alt（macOS ⌥）+ 滚轮：透明度每格 10%。macOS 按 ⌥ 时系统可能把纵向滚动换到 deltaX。 */
+let fadeWheel: Wheel = { acc: 0, t: -Infinity };
+function fade(e: WheelEvent) {
+  const r = wheelSteps(fadeWheel, e.deltaY || e.deltaX, e.deltaMode, e.timeStamp, innerHeight);
+  fadeWheel = r.next;
+  // 向上滚（deltaY < 0）变不透明，同缩放的“向上放大”
+  if (r.steps) setAlpha(nextAlpha(alpha, -r.steps));
+}
+function setAlpha(a: number) {
+  if (a !== alpha) {
+    alpha = a;
+    pin.style.setProperty('--a', String(a));
+    pinSetOpacity(a).catch(() => {});
+  }
+  flash(`透明度 ${Math.round(a * 100)}%`);
+}
 /** 位置每次现取（系统拖动会改它）；攒下的几格算完只改一次窗口。 */
 async function zoom() {
   queued = false;
@@ -99,7 +123,7 @@ async function zoom() {
   // 上限按窗口每边的物理像素算，在这里夹住，锚点才对得上；后端返回实际的缩小系数（正常为 1），k 以它为准
   const max = maxZoom(W0, H0, devicePixelRatio || 1);
   let z = { k, x: p.x, y: p.y, w: 0, h: 0 };
-  for (let i = 0; i < Math.abs(n); i++) z = zoomAt(z.k, n, a, { x: z.x, y: z.y, w0: W0, h0: H0 }, max);
+  for (let i = 0; i < Math.abs(n); i++) z = zoomAt(z.k, n, a, { x: z.x, y: z.y, w0: W0, h0: H0 }, max, minK);
   if (z.k !== k) k = z.k * (await pinSetBounds(z));
   flash(`${Math.round(k * 100)}%`);
 }
@@ -135,6 +159,14 @@ function close(animate: boolean) {
   window.setTimeout(() => pinClose().catch(() => { closing = false; pin.classList.remove('out'); }), ms);
 }
 
+/* 隐藏 / 显示全部贴图：复用关闭的 .out 淡出（120 ms）；淡入 200 ms 后摘掉 .out，--a 还是这张自己的透明度 */
+onPinsFade((hidden) => {
+  if (hidden) { pin.classList.remove('in'); pin.classList.add('out'); return; }
+  if (!reduced.matches) pin.classList.add('in');
+  pin.classList.remove('out');
+  window.setTimeout(() => pin.classList.remove('in'), 200);
+}).catch(() => {});
+
 pin.addEventListener('dblclick', () => close(true));
 
 /* 右上角的关闭按钮（M23 规则 9）：按下不交给拖动；贴图缩到很小时不放 */
@@ -152,6 +184,12 @@ addEventListener('contextmenu', async (e) => {
     { text: '保存', accel: 'CmdOrCtrl+S', run: () => void save() },
     ...(canEdit ? [{ text: '改字…', accel: 'CmdOrCtrl+G', run: () => void edit() }] : []),
     ...(k !== 1 ? [{ text: '恢复原始大小', accel: 'CmdOrCtrl+0', run: reset }] : []),
+    {
+      text: '透明度',
+      items: [1, 0.8, 0.6, 0.4].map((a) => ({ text: `${a * 100}%`, checked: alpha === a, run: () => setAlpha(a) })),
+    },
+    'sep',
+    { text: '隐藏全部贴图', run: () => void pinsToggle() },
     'sep',
     { text: '关闭', accel: 'Escape', run: () => close(true) },
   ];

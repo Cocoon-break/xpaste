@@ -2,6 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type {
   BeginPayload,
+  CollageOpts,
+  CollagePlan,
+  SplitPlan,
   Bootstrap,
   CopyResult,
   OcrProgress,
@@ -46,6 +49,21 @@ export const exportSnippets = (path: string) => invoke<ExportReport>('export_sni
 export const importSnippets = (path: string) => invoke<ImportReport>('import_snippets', { path });
 /** 合并粘贴（M09 规则 8）：按 ids 的顺序用换行连成一段纯文本，粘贴一次 */
 export const copyMerged = (ids: number[], paste: boolean) => invoke<CopyResult>('copy_merged', { ids, paste });
+/** 图片记录钉到屏幕上（M23 规则 9）：成功后面板已收起 */
+export const pinRecord = (id: number) => invoke<void>('pin_record', { id });
+/** 拼接预览（M09 规则 8）：只算排版，不解码图片 */
+export const collagePlan = (ids: number[], opts: CollageOpts) => invoke<CollagePlan>('collage_plan', { ids, opts });
+/** 拼接粘贴：合成一张图写回剪切板（作为新图片记录入库），各源记录使用次数 +1 */
+export const collagePaste = (ids: number[], opts: CollageOpts, paste: boolean) =>
+  invoke<CopyResult>('collage_paste', { ids, opts, paste });
+/** 分割长图（M08）：找空白带；不是长图时报错 */
+export const splitPlan = (id: number) => invoke<SplitPlan>('split_plan', { id });
+/** 分割粘贴：按切口切成几张，作为多个文件写回剪切板（不进历史）；overlap 只能是 0 / 40 */
+export const splitPaste = (id: number, cuts: number[], overlap: 0 | 40, paste: boolean) =>
+  invoke<CopyResult>('split_paste', { id, cuts, overlap, paste });
+/** 分割存图：存到截图文件夹，返回文件名 */
+export const splitSave = (id: number, cuts: number[], overlap: 0 | 40) =>
+  invoke<string[]>('split_save', { id, cuts, overlap });
 export const openUrl = (url: string) => invoke<void>('open_url', { url });
 export const revealFile = (path: string) => invoke<void>('reveal_file', { path });
 export const exportLogs = () => invoke<string>('export_logs');
@@ -75,7 +93,19 @@ export const setPaused = (on: boolean) => invoke<void>('set_paused', { on });
 export const finishOnboarding = () => invoke<void>('finish_onboarding');
 export const installedApps = () => invoke<string[]>('installed_apps');
 /** 哪些快捷键设了却没注册上（启动时被其他应用占用），打开设置时在录制框下标红 */
-export const hotkeyStatus = () => invoke<{ panel: boolean; shot: boolean; rec: boolean; translate: boolean; line: boolean; belt: boolean; mixer: boolean; meme: boolean; edit: boolean }>('hotkey_status');
+export const hotkeyStatus = () =>
+  invoke<{
+    panel: boolean;
+    shot: boolean;
+    rec: boolean;
+    translate: boolean;
+    pins: boolean;
+    line: boolean;
+    belt: boolean;
+    mixer: boolean;
+    meme: boolean;
+    edit: boolean;
+  }>('hotkey_status');
 
 /** again 为 false 且已有存库译文时直接返回它，不发请求；只有“重新翻译”传 true（M26 规则 4）。 */
 export const translateRecord = (id: number, again: boolean, engine?: 'system' | 'openai') =>

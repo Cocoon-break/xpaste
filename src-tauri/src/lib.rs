@@ -31,6 +31,7 @@ mod mixer;
 mod mixer_window;
 mod ocr;
 mod panel;
+mod pins;
 mod rec;
 mod record_image;
 mod remind;
@@ -117,15 +118,17 @@ pub fn run() {
             if timing {
                 log::info!("唤起计时已由 XPASTE_TIMING 开启");
             }
-            // 贴图只在本次运行内有效（M23 规则 9）
-            if let Err(e) = shot::clear_pins(&data_dir.join("pins")) {
-                log::warn!("清空贴图目录失败：{e}");
+            // 分割粘贴用的临时文件，同样只在本次运行内有效（M08）
+            if let Err(e) = shot::clear_dir(&data_dir.join("split")) {
+                log::warn!("清空分割目录失败：{e}");
             }
             textedit_store::clean(&data_dir.join("textedit"));
             if isolated {
                 log::info!("数据目录已由 XPASTE_DATA_DIR 覆盖，不启用单实例");
                 // tauri.conf.json 的 assetProtocol.scope 只覆盖默认数据目录
-                for sub in ["images", "thumbs", "icons", "pins", "line", "memes"] {
+                for sub in [
+                    "images", "thumbs", "icons", "pins", "split", "line", "memes",
+                ] {
                     if let Err(e) = app
                         .asset_protocol_scope()
                         .allow_directory(data_dir.join(sub), true)
@@ -147,6 +150,7 @@ pub fn run() {
                 shot_hotkey,
                 rec_hotkey,
                 tr_hotkey,
+                pins_hotkey,
                 line_hotkey,
                 belt_hotkey,
                 mixer_hotkey,
@@ -158,6 +162,7 @@ pub fn run() {
                 settings.shot_hotkey.clone(),
                 settings.rec_hotkey.clone(),
                 settings.translate_hotkey.clone(),
+                settings.pins_hotkey.clone(),
                 settings.effective_line_hotkey().to_owned(),
                 settings.effective_belt_hotkey().to_owned(),
                 settings.effective_mixer_hotkey().to_owned(),
@@ -201,6 +206,7 @@ pub fn run() {
                     shot: &shot_hotkey,
                     rec: &rec_hotkey,
                     translate: &tr_hotkey,
+                    pins: &pins_hotkey,
                     line: &line_hotkey,
                     belt: &belt_hotkey,
                     mixer: &mixer_hotkey,
@@ -215,6 +221,7 @@ pub fn run() {
                     shot_failed,
                     rec_failed,
                     tr_failed,
+                    pins_failed,
                     line_failed,
                     belt_failed,
                     mixer_failed,
@@ -225,6 +232,7 @@ pub fn run() {
                     &shot_hotkey,
                     &rec_hotkey,
                     &tr_hotkey,
+                    &pins_hotkey,
                     &line_hotkey,
                     &belt_hotkey,
                     &mixer_hotkey,
@@ -236,6 +244,7 @@ pub fn run() {
                     shot_failed,
                     rec_failed,
                     tr_failed,
+                    pins_failed,
                     line_failed,
                     belt_failed,
                     mixer_failed,
@@ -297,6 +306,15 @@ pub fn run() {
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 panel::show(app.handle(), None, panel::Trigger::Relaunch);
             }
+            // 贴图：打开“重启后恢复贴图”时放回上次退出时的位置，否则清空（M23 规则 9）
+            if app.state::<AppState>().settings().restore_pins {
+                pins::restore(app.handle());
+            } else {
+                let dir = app.state::<AppState>().data_dir.join("pins");
+                if let Err(e) = shot::clear_pins(&dir) {
+                    log::warn!("清空贴图目录失败：{e}");
+                }
+            }
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
@@ -322,7 +340,7 @@ pub fn run() {
                     if belt::back_pressed(app, shortcut) {
                         return;
                     }
-                    let (p, s, r, t, l, b, m, e, g) = {
+                    let (p, s, r, t, k, l, b, m, e, g) = {
                         let st = app.state::<AppState>();
                         let s = st.settings();
                         (
@@ -330,6 +348,7 @@ pub fn run() {
                             s.shot_hotkey.clone(),
                             s.rec_hotkey.clone(),
                             s.translate_hotkey.clone(),
+                            s.pins_hotkey.clone(),
                             s.effective_line_hotkey().to_owned(),
                             s.effective_belt_hotkey().to_owned(),
                             s.effective_mixer_hotkey().to_owned(),
@@ -337,13 +356,14 @@ pub fn run() {
                             s.effective_edit_hotkey().to_owned(),
                         )
                     };
-                    match hotkey::role_of(shortcut, &p, &s, &r, &t, &l, &b, &m, &e, &g) {
+                    match hotkey::role_of(shortcut, &p, &s, &r, &t, &k, &l, &b, &m, &e, &g) {
                         Some(hotkey::Role::Panel) => {
                             panel::toggle(app, timing.then(now_unix_ms), panel::Trigger::Hotkey)
                         }
                         Some(hotkey::Role::Shot) => hotkey::shot_pressed(app),
                         Some(hotkey::Role::Rec) => hotkey::rec_pressed(app),
                         Some(hotkey::Role::Translate) => hotkey::translate_pressed(app),
+                        Some(hotkey::Role::Pins) => hotkey::pins_pressed(app),
                         Some(hotkey::Role::Line) => line::hotkey_pressed(app),
                         Some(hotkey::Role::Belt) => belt::hotkey_pressed(app),
                         Some(hotkey::Role::Mixer) => mixer::hotkey_pressed(app),
@@ -466,6 +486,12 @@ pub fn run() {
                 mixer_window::blur();
                 events::emit_to(window.app_handle(), mixer::LABEL, events::MIXER_BLUR, ());
             }
+            // 贴图移动或缩放（窗口大小变了）：延迟存盘，关机、崩溃也留得住（M23 规则 9）
+            if shot::pin_index(window.label()).is_some()
+                && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+            {
+                pins::schedule_save(window.app_handle());
+            }
             // 截图遮罩（shot-*）与贴图（pin-*）失焦不处理
             if window.label() != "panel" {
                 return;
@@ -517,6 +543,11 @@ pub fn run() {
             commands::records::count_unpinned,
             commands::records::copy,
             commands::records::copy_merged,
+            commands::records::collage_plan,
+            commands::records::collage_paste,
+            commands::records::split_plan,
+            commands::records::split_paste,
+            commands::records::split_save,
             commands::snippets::export_snippets,
             commands::snippets::import_snippets,
             commands::records::copy_text_plain,
@@ -532,12 +563,16 @@ pub fn run() {
             commands::shot::shot_edit_card,
             commands::shot::shot_edit_clip,
             commands::shot::shot_finish,
+            commands::shot::pin_record,
+            commands::shot::shot_qr,
             commands::shot::shot_copy_text,
             commands::shot::shot_translate_again,
             commands::shot::pin_close,
             commands::shot::pin_copy,
             commands::shot::pin_save,
             commands::shot::pin_set_bounds,
+            commands::shot::pin_set_opacity,
+            commands::shot::pins_toggle,
             commands::shot::pin_button_down,
             commands::shot::rec_start,
             commands::shot::rec_frame,
@@ -717,6 +752,8 @@ pub fn run() {
             // 录制、开始或停止进行中时拦下这次退出（托盘“退出”也走这里）：rec 先停止、把文件写完再退出，
             // 不然 mp4 打不开（M24 规则 8）。守卫里的 hold_exit 每次都会执行
             tauri::RunEvent::ExitRequested { api, .. } if rec::hold_exit(app) => api.prevent_exit(),
+            // 贴图平时已延迟存盘（pins::schedule_save，⌘Q、关机不经过这里）；退出请求时再存一次兜底。录制拦下的那次不存（M23 规则 9）
+            tauri::RunEvent::ExitRequested { .. } => pins::save(app),
             _ => {}
         });
 }

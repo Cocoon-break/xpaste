@@ -4,12 +4,12 @@
 // 替身的查询参数：`?rec` 录屏模式，`?edit` 框选改字（`?edit=clip` 带“用刚复制的图”），`&mic=none` 本机不支持麦克风，`&recfail` 开始录屏失败。
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import { Menu } from '@tauri-apps/api/menu';
+import { CheckMenuItem, Menu, Submenu, type MenuOptions } from '@tauri-apps/api/menu';
 import { currentMonitor, getCurrentWindow, primaryMonitor } from '@tauri-apps/api/window';
 
 import { translateEngines } from './commands';
 import { TRANSLATE_DELTA } from './events';
-import type { BeginPayload, Engines, LRect, ShotAction, ShotClip, ShotOutcome, TranslateDelta } from './types';
+import type { BeginPayload, Engines, LRect, QrCode, ShotAction, ShotClip, ShotOutcome, TranslateDelta } from './types';
 
 export type { BeginPayload, LRect, ShotAction, ShotClip, ShotOutcome };
 /** 冻结帧：物理像素，RGBA（非预乘）。 */
@@ -62,6 +62,9 @@ export function shotFinish(png: Uint8Array, action: ShotAction, index: number, r
   const r = [rect.x, rect.y, rect.w, rect.h].map((n) => Math.round(n * 100) / 100).join(',');
   return invoke<ShotOutcome>('shot_finish', png, { headers: { 'x-action': action, 'x-index': String(index), 'x-rect': r } });
 }
+
+/** 选区里的二维码（M22、M23 规则 15）；截图已结束或没找到时为空数组。 */
+export const shotQr = (png: Uint8Array): Promise<QrCode[]> => (stub ? Promise.resolve([]) : invoke<QrCode[]>('shot_qr', png));
 
 /** 截图翻译的增量（M26 规则 5）：后端只发给发起的遮罩；面板翻译的广播（`id` 不为 null）不收。`engine` 为翻译方式标签。 */
 export async function onShotTranslateDelta(cb: (text: string, engine: string) => void): Promise<void> {
@@ -165,7 +168,7 @@ export async function onLongShot(cb: (p: LongProgress) => void): Promise<void> {
 
 /* —— 贴图：每张一个窗口 pin-<n>，命令都作用于调用方窗口；坐标为屏幕逻辑坐标 —— */
 export type Box = { x: number; y: number; w: number; h: number };
-export type MenuEntry = { text: string; accel: string; run: () => void } | 'sep';
+export type MenuEntry = { text: string; accel?: string; run?: () => void; checked?: boolean; items?: MenuEntry[] } | 'sep';
 
 /** 图片地址：后端拼好的 asset URL（`src` 参数，数据目录隔离时也对）；替身下是一张测试图。 */
 export const pinImageSrc = (q: URLSearchParams) => (stub ? devPin.image(q) : q.get('src') ?? '');
@@ -180,6 +183,14 @@ export const pinEdit = () => (stub ? Promise.resolve() : invoke<void>('te_open_p
 /** 图片换了（改字的“换掉贴图”） */
 export const onPinReplaced = async (cb: () => void) => {
   if (!stub) await listen('pin-replaced', cb, { target: getCurrentWindow().label });
+};
+/** 贴图透明度 0.2–1，记在后端供保存贴图用（M23 规则 9）；窗口本身的透明由页面的 CSS 做。 */
+export const pinSetOpacity = (alpha: number) => (stub ? Promise.resolve() : invoke<void>('pin_set_opacity', { alpha }));
+/** 隐藏全部贴图（右键菜单、面板里按了贴图快捷键）；已隐藏时再调即显示。 */
+export const pinsToggle = () => (stub ? Promise.resolve() : invoke<void>('pins_toggle'));
+/** 隐藏 / 显示全部贴图时的淡出（`true`）、淡入（`false`），只收发给本窗口的。 */
+export const onPinsFade = async (cb: (hidden: boolean) => void) => {
+  if (!stub) await listen<boolean>('pins-fade', (e) => cb(e.payload), { target: getCurrentWindow().label });
 };
 export const pinStartDrag = () => (stub ? Promise.resolve() : getCurrentWindow().startDragging());
 
@@ -208,14 +219,19 @@ export const onPinMoved = async (cb: () => void) => {
   if (!stub) await getCurrentWindow().onMoved(cb);
 };
 
+async function menuItem(it: MenuEntry): Promise<NonNullable<MenuOptions['items']>[number]> {
+  if (it === 'sep') return { item: 'Separator' as const };
+  if (it.items) return Submenu.new({ text: it.text, items: await Promise.all(it.items.map(menuItem)) });
+  if (it.checked !== undefined) return CheckMenuItem.new({ text: it.text, accelerator: it.accel, checked: it.checked, action: it.run });
+  return { text: it.text, accelerator: it.accel, action: it.run };
+}
+
 let lastMenu: Menu | null = null;
 /** 原生右键菜单，弹在光标处。上一个菜单在这里才释放：popup 返回时点击事件可能还没送到。 */
 export async function pinMenu(items: MenuEntry[]): Promise<void> {
   if (stub) return devPin.menu(items);
   void lastMenu?.close();
-  lastMenu = await Menu.new({
-    items: items.map((it) => (it === 'sep' ? { item: 'Separator' as const } : { text: it.text, accelerator: it.accel, action: it.run })),
-  });
+  lastMenu = await Menu.new({ items: await Promise.all(items.map(menuItem)) });
   await lastMenu.popup();
 }
 
@@ -320,6 +336,6 @@ const devPin = {
     return { action, chars: null, file: action === 'save' ? '截图 2026-10-28 10.24.png' : null, copied: true, text: null, engine: null };
   },
   async menu(items: MenuEntry[]) {
-    console.log('贴图菜单', items.map((it) => (it === 'sep' ? '—' : `${it.text} ${it.accel}`)).join(' | '));
+    console.log('贴图菜单', items.map((it) => (it === 'sep' ? '—' : `${it.text} ${it.accel ?? ''}${it.checked ? ' ✓' : ''}${it.items ? ' ▸' : ''}`)).join(' | '));
   },
 };

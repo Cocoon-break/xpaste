@@ -655,9 +655,30 @@ pub fn file_flavors(path: &Path) -> Vec<Flavor> {
         .unwrap_or_default()
 }
 
+/// 多个文件一次写入：第 i 个文件一个 item，编码同 `file_flavors`。
+pub fn files_flavors(paths: &[PathBuf]) -> Vec<Flavor> {
+    paths
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| {
+            file_flavors(p).into_iter().map(move |f| Flavor {
+                item: i as u32,
+                ..f
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_flavors_one_item_per_file() {
+        let f = files_flavors(&[PathBuf::from("/tmp/a 1.png"), PathBuf::from("/tmp/b.png")]);
+        assert_eq!(f.iter().map(|x| x.item).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(f[0].data, b"file:///tmp/a%201.png");
+    }
 
     #[test]
     fn file_flavors_is_one_file_url() {

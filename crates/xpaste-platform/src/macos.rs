@@ -40,8 +40,8 @@ use objc2_foundation::{
     ns_string,
 };
 use objc2_vision::{
-    VNGenerateForegroundInstanceMaskRequest, VNImageRequestHandler, VNRecognizeTextRequest,
-    VNRequest, VNRequestTextRecognitionLevel,
+    VNBarcodeSymbologyQR, VNDetectBarcodesRequest, VNGenerateForegroundInstanceMaskRequest,
+    VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use xpaste_core::{AppInfo, Flavor, Snapshot, VideoMeta};
@@ -51,7 +51,8 @@ mod macos_record;
 #[path = "macos_stream.rs"]
 mod macos_stream;
 pub use macos_record::{
-    Recorder, file_flavors, microphone_access, request_microphone, start_recording, window_number,
+    Recorder, file_flavors, files_flavors, microphone_access, request_microphone, start_recording,
+    window_number,
 };
 pub(crate) use macos_stream::start_native_stream;
 
@@ -969,6 +970,74 @@ pub fn foreground_cutout(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, h as u32, img.into_raw()))
 }
 
+/// Vision `VNDetectBarcodesRequest`（只认 QR）。`boundingBox` 是左下原点的比例，这里换成左上原点。
+/// 阻塞，只在工作线程调用；返回的码未排序（M22）。
+pub fn detect_qr_rgba(img: &image::RgbaImage) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    let engine = |what: &str| OcrError::Engine(what.into());
+    autoreleasepool(|_| {
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let provider = CGDataProvider::with_cf_data(Some(&CFData::from_bytes(img.as_raw())))
+            .ok_or_else(|| engine("CGDataProvider 创建失败"))?;
+        let space = CGColorSpace::new_device_rgb().ok_or_else(|| engine("色彩空间创建失败"))?;
+        // SAFETY: 尺寸与 RGBA8 缓冲一致；decode 传 null
+        let cg = unsafe {
+            CGImage::new(
+                w,
+                h,
+                8,
+                32,
+                w * 4,
+                Some(&space),
+                CGBitmapInfo(CGImageAlphaInfo::Last.0),
+                Some(&provider),
+                std::ptr::null(),
+                false,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        }
+        .ok_or_else(|| engine("CGImage 创建失败"))?;
+        // SAFETY: 空选项字典
+        let handler = unsafe {
+            VNImageRequestHandler::initWithCGImage_options(
+                VNImageRequestHandler::alloc(),
+                &cg,
+                &NSDictionary::new(),
+            )
+        };
+        // SAFETY: 无参数构造
+        let request = unsafe { VNDetectBarcodesRequest::new() };
+        // SAFETY: 系统导出的 QR 符号常量
+        if let Some(qr) = unsafe { VNBarcodeSymbologyQR } {
+            // SAFETY: 数组元素类型与 setter 一致
+            unsafe { request.setSymbologies(&NSArray::from_slice(&[qr])) };
+        }
+        let base: &VNRequest = &request;
+        handler
+            .performRequests_error(&NSArray::from_slice(&[base]))
+            .map_err(|e| OcrError::Engine(e.localizedDescription().to_string()))?;
+        // SAFETY: 只读属性，元素类型由系统保证
+        let codes = unsafe { request.results() }
+            .map(|obs| {
+                obs.iter()
+                    .filter_map(|o| {
+                        // SAFETY: 只读属性
+                        let text = unsafe { o.payloadStringValue() }?.to_string();
+                        let b = unsafe { o.boundingBox() };
+                        Some(xpaste_core::QrCode {
+                            text,
+                            x: b.origin.x as f32,
+                            y: (1.0 - b.origin.y - b.size.height) as f32,
+                            w: b.size.width as f32,
+                            h: b.size.height as f32,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(codes)
+    })
+}
+
 /// 系统翻译（`TranslationSession(installedSource:target:)`）需要 macOS 26（M26 规则 7）。
 pub fn translate_supported() -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
@@ -1619,6 +1688,8 @@ pub fn hide_window(_hwnd: isize) {}
 pub fn fullscreen_app() -> bool {
     false
 }
+/// Windows 上一次改窗口的位置和大小；macOS 由应用层用 `setFrame:display:` 做，无操作。
+pub fn set_window_rect(_hwnd: isize, _x: i32, _y: i32, _cx: i32, _cy: i32) {}
 
 #[cfg(test)]
 mod tests {

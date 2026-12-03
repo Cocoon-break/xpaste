@@ -1,0 +1,768 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>图片工具与贴图增强原型</title>
+<style>
+  /* 取值照 src/tokens.css（「刻度」）；面板的毛玻璃在这里换成不透明底 */
+  :root { color-scheme: dark; --page: #101012; --glass: #28282B; --sheet: #1A1A1C; --glass-2: rgb(255 255 255 / .04); --glass-3: rgb(255 255 255 / .06);
+    --line: rgb(255 255 255 / .07); --line-2: rgb(255 255 255 / .09); --fg: #ECECEE; --muted: #ABABB2; --faint: #93939A;
+    --g-text: #6F7F88; --g-link: #8DA2E6; --g-code: #6FC3A0; --g-image: #DDA65A; --c-image: #D6A35E; --c-link: #8EA3E2; --c-snip: #CF93C0;
+    --beam: #23809F; --on-beam: #fff; --danger: #C9434F; --hover: rgb(255 255 255 / .06); --sel: rgb(255 255 255 / .075); --kbd-bg: rgb(255 255 255 / .07); --search-bg: rgb(0 0 0 / .22);
+    --seg-on: rgb(255 255 255 / .12); --pop: #262629; --shadow-win: 0 30px 80px -24px rgb(0 0 0 / .6); --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / .6); --on-pill: #06101C;
+    --well: rgb(0 0 0 / .16); --img-check: rgb(255 255 255 / .04); --track-off: rgb(255 255 255 / .1); --knob: #ECECEE; --desk: #3A3A3F; --mark-bg: rgb(214 163 94 / .28); --mark-fg: #F2D9B3;
+    --ease-enter: cubic-bezier(.22, 1, .36, 1); --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace; }
+  :root[data-theme="light"] { color-scheme: light; --page: #ECECF0; --glass: #E4E5EA; --sheet: #FFFFFF; --glass-2: rgb(0 0 0 / .035); --glass-3: rgb(0 0 0 / .05);
+    --line: rgb(0 0 0 / .08); --line-2: rgb(0 0 0 / .10); --fg: #1D1D1F; --muted: #5C5C64; --faint: #6E6E76;
+    --g-text: #8A9AA3; --g-link: #5A78D6; --g-code: #28906C; --g-image: #B47A16; --c-image: #93600F; --c-link: #3E5DB5; --c-snip: #95427F;
+    --beam: #0E7FA3; --danger: #C8334A; --hover: rgb(0 0 0 / .045); --sel: rgb(0 0 0 / .055); --kbd-bg: rgb(0 0 0 / .055); --search-bg: rgb(255 255 255 / .9);
+    --seg-on: #FFFFFF; --pop: #FFFFFF; --shadow-win: 0 30px 80px -24px rgb(0 0 0 / .28); --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / .22); --on-pill: #fff;
+    --well: rgb(0 0 0 / .035); --img-check: rgb(0 0 0 / .05); --track-off: rgb(0 0 0 / .12); --knob: #FFFFFF; --desk: #C9CCD3; --mark-bg: #FBE3A6; --mark-fg: #3A2A00; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--page); color: var(--fg); font: 13px/1.5 var(--font-ui); -webkit-font-smoothing: antialiased; }
+  main { max-width: 1060px; margin: 0 auto; padding: 28px 16px 80px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; } h2 { font-size: 16px; font-weight: 600; margin: 52px 0 4px; } h3 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
+  .intro { color: var(--muted); margin: 0; max-width: 80ch; }
+  .bar { display: flex; gap: 14px; align-items: center; margin: 16px 0 6px; color: var(--faint); font-size: 12px; }
+  .seg { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--glass-2); border: 1px solid var(--line); }
+  .seg button { font: inherit; color: var(--muted); background: none; border: 0; border-radius: 5px; padding: 3px 10px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--seg-on); color: var(--fg); }
+  kbd { font: 11px var(--font-ui); padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); color: var(--muted); white-space: nowrap; }
+  .steps { margin: 10px 0 0; padding-left: 18px; color: var(--muted); max-width: 86ch; } .steps li { margin: 3px 0; }
+  .log { margin-top: 8px; min-height: 20px; color: var(--faint); font-size: 12px; }
+  .cases { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 18px; margin-top: 16px; }
+  .case > p { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+  .ic { width: 16px; height: 16px; flex: none; display: block; }
+
+  /* —— 面板（同合并粘贴原型）—— */
+  .win { border-radius: 12px; background: var(--glass); border: 1px solid var(--line-2); box-shadow: var(--shadow-win); overflow: hidden; position: relative; }
+  .titlebar { display: flex; gap: 8px; padding: 10px 18px 8px; font-size: 12px; color: var(--muted); } .titlebar b { color: var(--fg); font-weight: 600; }
+  .searchbar { padding: 2px 18px 12px; }
+  .search { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 14px; background: var(--search-bg); border: 1px solid var(--beam); border-radius: 9px; color: var(--faint); font-size: 15px; }
+  .search .q { color: var(--fg); } .search .count { margin-left: auto; font-size: 13px; color: var(--fg); font-variant-numeric: tabular-nums; }
+  .body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); background: var(--sheet); border-top: 1px solid var(--line); }
+  .list { padding: 8px; height: 420px; overflow: auto; }
+  .win.short .list { height: auto; }
+  .row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; height: 56px; padding: 0 10px; border-radius: 8px; cursor: default; user-select: none; }
+  .row[aria-selected="true"] { background: var(--sel); }
+  .row.is-multi { background: color-mix(in srgb, var(--c-snip) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-snip) 40%, transparent); }
+  .thumb { position: relative; width: 36px; height: 36px; border-radius: 8px; background: var(--glass-2); display: grid; place-items: center; color: var(--tg); overflow: hidden; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .row.is-multi .thumb::after { content: attr(data-n); position: absolute; inset: 0; display: grid; place-items: center; font: 700 15px var(--font-ui); font-variant-numeric: tabular-nums; color: var(--on-pill); background: var(--c-snip); }
+  .title, .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .title { font-size: 13.5px; } .meta { font-size: 11.5px; color: var(--faint); margin-top: 1px; }
+  .meta mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; padding: 0 2px; }
+  .meta .qrtag { display: inline-flex; align-items: center; gap: 3px; color: var(--c-image); }
+  .meta .qrtag svg { width: 11px; height: 11px; }
+  .idx { font-size: 11.5px; color: var(--faint); }
+  .preview { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; height: 420px; }
+  .win.short .preview { height: auto; }
+  .phead { display: flex; align-items: center; gap: 8px; min-height: 45px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+  .phead .sp { margin-left: auto; }
+  .tchip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 6px; background: var(--glass-2); color: var(--fg); }
+  .tchip i { width: 6px; height: 6px; border-radius: 50%; background: var(--g-image); }
+  .pbody { flex: 1; padding: 14px 16px; font-size: 13px; overflow: auto; min-height: 0; display: grid; gap: 12px; align-content: start; }
+  .pimg { position: relative; justify-self: center; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; }
+  .pimg > img { display: block; max-width: 100%; max-height: 220px; }
+  .qrbox { position: absolute; border: 1.5px solid var(--c-image); border-radius: 3px; box-shadow: 0 0 0 9999px rgb(0 0 0 / .0); transition: box-shadow 160ms ease; }
+  .qrbox b { position: absolute; left: -1.5px; top: -18px; font: 600 10.5px/16px var(--font-ui); padding: 0 5px; border-radius: 4px 4px 4px 0; background: var(--c-image); color: var(--on-pill); }
+  .pimg.focus .qrbox { box-shadow: 0 0 0 9999px rgb(0 0 0 / .38); }
+  .blk { border: 1px solid var(--line); border-radius: 9px; background: var(--glass-2); }
+  .blk-h { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px 0 12px; font-size: 12.5px; color: var(--muted); }
+  .blk-h b { color: var(--fg); font-weight: 600; } .blk-h .sp { margin-left: auto; }
+  .blk-h .chev { width: 12px; height: 12px; color: var(--faint); }
+  .qr-item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 10px 9px 12px; border-top: 1px solid var(--line); }
+  .qr-item .no { font: 600 11px/18px var(--font-ui); color: var(--c-image); text-align: center; }
+  .qr-item .val { font: 12.5px/18px var(--font-mono); overflow-wrap: anywhere; color: var(--fg); }
+  .qr-item .val small { display: block; font: 11.5px var(--font-ui); color: var(--faint); margin-top: 2px; }
+  .qr-item .acts { display: flex; gap: 6px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font: 13px var(--font-ui); color: var(--fg); background: var(--glass-3); border: 1px solid var(--line-2); border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  .btn.primary { background: var(--beam); border-color: transparent; color: var(--on-beam); } .btn.primary kbd { background: rgb(255 255 255 / .18); color: #fff; }
+  .btn.sm { height: 26px; padding: 0 9px; font-size: 12px; border-radius: 7px; } .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn svg { width: 14px; height: 14px; }
+  .status { display: flex; gap: 14px; align-items: center; padding: 7px 18px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--faint); } .status .sp { margin-right: auto; }
+  .mbar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--glass); font-size: 12px; color: var(--muted); } .mbar span { margin-right: auto; }
+  .toast { position: absolute; left: 50%; bottom: 44px; transform: translate(-50%, 6px); padding: 7px 12px; border-radius: 9px; background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); font-size: 12.5px; opacity: 0; pointer-events: none; transition: opacity 200ms ease-out, transform 240ms var(--ease-enter); white-space: nowrap; }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  /* 预览区里的工具条（拼接、分割共用） */
+  .tools { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; font-size: 12px; color: var(--muted); }
+  .tools .seg, .tools .stepper, .tools .chk { justify-self: start; } .tools .seg button { font-size: 12px; padding: 2px 9px; }
+  .pfoot { flex: none; padding: 10px 16px; border-top: 1px solid var(--line); }
+  .acts-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .acts-row .sp { margin-right: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .note { margin: 0; font-size: 12px; color: var(--faint); } .note.warn { color: var(--c-image); }
+
+  /* 拼接结果预览 */
+  .comp-wrap { justify-self: center; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; box-shadow: 0 0 0 1px var(--line-2); }
+  .comp { display: flex; align-items: flex-start; transform-origin: top left; }
+  .comp img { display: block; flex: none; }
+
+  /* 长图分割 */
+  .split { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+  .longimg { position: relative; width: 110px; border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px var(--line-2); user-select: none; touch-action: none; }
+  .longimg img { display: block; width: 100%; }
+  .cut { position: absolute; left: -2px; right: -2px; height: 0; border-top: 1.5px solid var(--c-image); cursor: ns-resize; }
+  .cut::before { content: ""; position: absolute; left: 0; right: 0; top: -7px; height: 14px; }
+  .cut::after { content: ""; position: absolute; right: 4px; top: -6px; width: 18px; height: 10px; border-radius: 5px; background: var(--c-image); box-shadow: 0 0 0 2px var(--sheet); }
+  .cut.bad { border-top-style: dashed; border-color: var(--danger); } .cut.bad::after { background: var(--danger); }
+  .cut.drag { border-top-width: 2px; }
+  .ov { position: absolute; left: 0; right: 0; background: color-mix(in srgb, var(--c-image) 22%, transparent); pointer-events: none; }
+  .pieces { display: grid; gap: 6px; }
+  .piece { display: grid; grid-template-columns: 22px 40px minmax(0, 1fr); gap: 10px; align-items: center; padding: 6px 10px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .piece b { color: var(--fg); font-weight: 600; text-align: center; }
+  .piece .pv { width: 40px; height: 40px; border-radius: 5px; overflow: hidden; background: var(--well); position: relative; }
+  .piece .pv img { position: absolute; left: 0; width: 100%; }
+  .piece.bad { border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+  .stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: 7px; background: var(--glass-2); }
+  .stepper button { width: 26px; height: 24px; border: 0; background: none; color: var(--fg); font: 15px/1 var(--font-ui); cursor: pointer; }
+  .stepper button:disabled { color: var(--faint); opacity: .5; cursor: default; }
+  .stepper span { min-width: 22px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sw { position: relative; width: 30px; height: 18px; border-radius: 9px; background: var(--track-off); border: 0; padding: 0; cursor: pointer; flex: none; transition: background 160ms ease; }
+  .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 2px rgb(0 0 0 / .3); transition: transform 200ms var(--ease-enter); }
+  .sw[aria-checked="true"] { background: var(--beam); } .sw[aria-checked="true"]::after { transform: translateX(12px); }
+  .chk { display: inline-flex; align-items: center; gap: 8px; }
+
+  /* 右键菜单（面板里是自绘菜单；贴图上是系统菜单，原型里画成同一个样子） */
+  .menu { position: absolute; z-index: 50; min-width: 200px; padding: 5px; border-radius: 10px; background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); font-size: 13px; animation: menuIn 180ms var(--ease-enter) both; }
+  @keyframes menuIn { from { opacity: 0; transform: scale(.96); } }
+  .menu .mi { position: relative; display: flex; align-items: center; gap: 9px; height: 28px; padding: 0 9px; border-radius: 6px; cursor: default; white-space: nowrap; }
+  .menu .mi kbd { margin-left: auto; background: none; padding: 0; color: var(--faint); }
+  .menu .mi:hover, .menu .mi.on { background: var(--beam); color: var(--on-beam); } .menu .mi:hover kbd, .menu .mi.on kbd { color: rgb(255 255 255 / .8); }
+  .menu .mi.new::after { content: "新"; margin-left: 6px; font-size: 10px; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--c-image) 25%, transparent); color: var(--c-image); }
+  .menu .mi.new:hover::after { color: #fff; background: rgb(255 255 255 / .2); }
+  .menu .mi.dis { color: var(--faint); } .menu .mi.dis:hover { background: none; color: var(--faint); }
+  .menu .mi .tick { width: 14px; text-align: center; }
+  .menu .mi .arr { margin-left: auto; color: var(--faint); }
+  .menu .sepr { height: 1px; background: var(--line-2); margin: 4px 6px; }
+  .menu .danger { color: var(--danger); }
+  .menu .sub { position: absolute; left: calc(100% - 4px); top: -6px; display: none; }
+  .menu .mi:hover > .sub { display: block; }
+
+  /* —— 截图遮罩（只画到能看清二维码提示为止）—— */
+  .shot { position: relative; height: 330px; border-radius: 12px; overflow: hidden; background: var(--desk); box-shadow: 0 0 0 1px var(--line-2); }
+  .shot .scr { position: absolute; inset: 0; }
+  .shot .scr img { width: 100%; height: 100%; object-fit: cover; }
+  .shot .dim { position: absolute; box-shadow: 0 0 0 9999px rgb(0 0 0 / .46); }
+  .shot .dim::before { content: ""; position: absolute; inset: -1.5px; border: 1.5px solid var(--c-image); }
+  .shot .tb { position: absolute; display: flex; gap: 2px; padding: 4px; border-radius: 10px; background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); }
+  .shot .tb i { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); }
+  .shot .tb i svg { width: 16px; height: 16px; }
+  .shot .tb .sepv { width: 1px; margin: 5px 3px; background: var(--line-2); }
+  .qrchip { position: absolute; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 10px; border-radius: 10px; background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); font-size: 12.5px; animation: chipIn 240ms var(--ease-enter) both; }
+  .qrchip svg.q { width: 14px; height: 14px; color: var(--c-image); }
+  .qrchip .u { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+  @keyframes chipIn { from { opacity: 0; transform: translateY(6px); } }
+
+  /* —— 桌面与贴图 —— */
+  .desk { position: relative; height: 520px; border-radius: 12px; overflow: hidden; background: radial-gradient(120% 90% at 20% 10%, color-mix(in srgb, var(--desk) 70%, #6b7686), var(--desk)); box-shadow: 0 0 0 1px var(--line-2); user-select: none; }
+  .mbar-os { position: absolute; left: 0; right: 0; top: 0; height: 26px; display: flex; align-items: center; gap: 16px; padding: 0 14px; font-size: 12.5px; color: var(--fg); background: color-mix(in srgb, var(--glass) 80%, transparent); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); z-index: 30; }
+  .mbar-os .tray { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+  .mbar-os .xp { width: 22px; height: 20px; display: grid; place-items: center; border-radius: 4px; cursor: default; }
+  .mbar-os .xp.on { background: var(--seg-on); }
+  .mbar-os .xp svg { width: 14px; height: 14px; }
+  .appwin { position: absolute; border-radius: 10px; background: var(--sheet); box-shadow: 0 20px 50px -20px rgb(0 0 0 / .5); overflow: hidden; }
+  .appwin .tl { height: 28px; display: flex; gap: 6px; align-items: center; padding: 0 10px; background: var(--glass); }
+  .appwin .tl i { width: 10px; height: 10px; border-radius: 50%; background: var(--line-2); }
+  .appwin .ln { height: 8px; margin: 12px 16px 0; border-radius: 4px; background: var(--glass-3); }
+  .pin { position: absolute; border-radius: 6px; cursor: grab; box-shadow: 0 18px 44px -14px rgb(0 0 0 / .65); transition: opacity 160ms ease-out; touch-action: none; }
+  .pin img { display: block; width: 100%; height: 100%; border-radius: inherit; pointer-events: none; }
+  .pin::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14); transition: box-shadow 160ms ease; }
+  .pin:hover::after, .pin.drag::after { box-shadow: inset 0 0 0 1.5px var(--c-image); }
+  .pin.drag { cursor: grabbing; }
+  .pin.lift::after { animation: lift 240ms var(--ease-enter) both; }
+  @keyframes lift { from { box-shadow: inset 0 0 0 1.5px var(--c-image); } }
+  .pin.hide { opacity: 0 !important; transform: scale(.96); transition: opacity 120ms ease-out, transform 120ms ease-out; pointer-events: none; }
+  .pin.show { animation: pinIn 200ms var(--ease-enter) both; }
+  @keyframes pinIn { from { opacity: 0; transform: scale(.96); } }
+  .pin .zoom { position: absolute; right: 8px; top: 8px; pointer-events: none; white-space: nowrap; font: 500 11px/1 var(--font-ui); font-variant-numeric: tabular-nums; padding: 5px 7px; border-radius: 6px; color: var(--fg); background: var(--pop); border: 1px solid var(--line-2); opacity: 0; transition: opacity 200ms ease-out, right 140ms ease-out; }
+  .pin .zoom.on { opacity: 1; transition-duration: 0s; }
+  .pin .x { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: rgb(0 0 0 / .55); opacity: 0; transform: scale(.9); transition: opacity 140ms ease-out, transform 140ms ease-out; }
+  .pin .x svg { width: 10px; height: 10px; }
+  .pin:hover:not(.drag) .x { opacity: 1; transform: none; }
+  .pin:hover:not(.drag) .zoom { right: 32px; }
+  .deskhint { position: absolute; left: 14px; bottom: 12px; font-size: 12px; color: var(--fg); opacity: .8; text-shadow: 0 1px 2px rgb(0 0 0 / .4); z-index: 25; }
+  .desk-toast { position: absolute; left: 14px; bottom: 36px; padding: 7px 12px; border-radius: 9px; background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); font-size: 12.5px; z-index: 40; opacity: 0; transform: translateY(6px); transition: opacity 200ms ease-out, transform 240ms var(--ease-enter); }
+  .desk-toast.on { opacity: 1; transform: none; }
+
+  /* 设置（截图标签的几行） */
+  .dlg { border-radius: 12px; background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-win); padding: 6px 18px 14px; }
+  .dlg .sttabs { display: flex; gap: 2px; padding: 6px 0 10px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+  .dlg .sttabs span { padding: 3px 10px; border-radius: 6px; } .dlg .sttabs span[data-on] { background: var(--seg-on); color: var(--fg); }
+  .dlg .grp { font-size: 11.5px; color: var(--faint); margin: 12px 0 0; }
+  .line { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 26px; padding: 9px 0; }
+  .line + .line { border-top: 1px solid var(--line); }
+  .line b { display: block; font-weight: 500; font-size: 13px; } .line small { display: block; font-size: 12px; color: var(--faint); }
+  .line.new b::after { content: "新"; margin-left: 6px; font-size: 10px; font-weight: 500; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--c-image) 25%, transparent); color: var(--c-image); }
+  .hk { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--glass-2); font-size: 12px; color: var(--faint); }
+
+  .decide { margin-top: 56px; padding: 16px 20px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--glass-2); }
+  .decide h2 { margin-top: 0; } .decide ol { margin: 8px 0 0; padding-left: 20px; color: var(--muted); } .decide li { margin: 5px 0; } .decide b { color: var(--fg); font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0s !important; transition-duration: 0s !important; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>图片工具与贴图增强原型</h1>
+  <p class="intro">四项都进免费版：二维码识别、多张图片拼成一张、长图切成几张、贴图增强（透明度、一键隐藏、从历史钉图、重启后恢复）。图里的内容都是画出来的示意，不是真截图。每节上面能点，下面几张是不同情况的静态样子。末尾列了原型里我替你定的几处，看完请逐条确认或改。</p>
+  <div class="bar">
+    <span>主题 <span class="seg" id="themeSeg"><button data-v="dark" aria-pressed="true">暗</button><button data-v="light">亮</button></span></span>
+    <span>平台 <span class="seg" id="osSeg"><button data-v="mac" aria-pressed="true">macOS</button><button data-v="win">Windows</button></span></span>
+  </div>
+
+  <!-- ———————————————— 一、二维码 ———————————————— -->
+  <h2 style="margin-top:22px">一、二维码识别</h2>
+  <p class="intro">和“图中文字”走同一条后台识别：截图、复制的图片、图片文件进历史后顺带找二维码。找到了，列表第二行多一个“二维码”标记，预览里图片上框出位置，下面一块“二维码”列出内容。码里的内容能搜到。</p>
+  <div id="qrLive" style="margin-top:12px"></div>
+  <ol class="steps">
+    <li>第一条（海报截图）里有一个链接码：预览里框出位置，“二维码”区块默认展开（“图中文字”照旧默认收起）。悬停某一条时图片上只亮这个码。</li>
+    <li>链接有“打开”和“复制”，其他内容只有“复制”。不会自动打开链接，完整网址一直显示出来，防止钓鱼短链看不清。“复制”只写剪切板，不新增记录（同“复制文字”）。</li>
+    <li>第二条（群聊截图）里有两个码，按从上到下、从左到右编号 1、2，图上的框带同样的编号。</li>
+    <li>上面搜索框里打 <kbd>mp.weixin</kbd> 试试：命中的是二维码里的内容，第二行写“二维码中含……”（同“识别文字中含……”）。</li>
+  </ol>
+  <div class="cases">
+    <div class="case"><h3>截图时选区里有二维码</h3><p>选区停下来 300 ms 后在本机识别，找到了就在工具栏上方浮出一条：内容、打开、复制。点了不退出截图。没找到什么都不显示。</p><div id="qrShot"></div></div>
+    <div class="case"><h3>内容不是链接（文本、Wi‑Fi）</h3><p>原样显示，只给“复制”。Wi‑Fi 码按格式拆开，复制的是密码。</p><div id="qrText"></div></div>
+  </div>
+
+  <!-- ———————————————— 二、拼接 ———————————————— -->
+  <h2>二、多张图片拼成一张</h2>
+  <p class="intro">扩展现在的多选：选中的全是图片时，“合并粘贴”变成“拼接图片”。右边预览换成拼好的样子和几个选项，按 <kbd>Enter</kbd> 拼成一张粘贴出去，拼好的图同时作为新的一条进历史。</p>
+  <div class="bar" style="margin-top:12px">
+    <span>面板 <span class="seg" id="cmpMode"><button data-v="full" aria-pressed="true">完整</button><button data-v="compact">精简</button></span></span>
+    <button class="btn sm" id="cmpDemo">替我选：⌘ 点第 1、3、4 行</button>
+    <button class="btn sm ghost" id="cmpReset">清除多选</button>
+  </div>
+  <div id="cmpLive"></div>
+  <p class="log" id="cmpLog" aria-live="polite"></p>
+  <ol class="steps">
+    <li>按住 <kbd class="k-mod">⌘</kbd> 点几张图片：行上的序号就是拼接的先后顺序（同合并粘贴）。</li>
+    <li>排列：竖排（聊天记录、长文档最常用）、横排、两列。间距：无、小（8 px）、大（24 px），有间距时才出现“底色”。尺寸：“对齐”把竖排的每张缩放到同一宽度（横排为同一高度），“原大小”不缩放、按左边（顶边）对齐。</li>
+    <li>选项记住上一次的；拼成的图按最清晰的那张的倍率输出，不缩小原图。下面实时显示结果尺寸。</li>
+    <li>选中的里混着文本、链接：按钮变灰并写明原因。只选文本时照旧是合并粘贴。</li>
+  </ol>
+  <div class="cases">
+    <div class="case"><h3>混着文本</h3><p>不能拼也不能合并，说清楚为什么。删除照常可用。</p><div id="cmpMixed"></div></div>
+    <div class="case"><h3>精简模式</h3><p>没有预览区：底部操作栏写“已选 3 张图片 · 拼接 Enter”，按上次的选项（默认竖排、无间距、对齐）直接拼。</p><div id="cmpCompact"></div></div>
+  </div>
+
+  <!-- ———————————————— 三、分割 ———————————————— -->
+  <h2>三、长图切成几张</h2>
+  <p class="intro">长截图、手机长截屏发到微信、飞书会被压糊。很长的图片（高至少是宽的 2.5 倍）预览区头部多一个“分割”，右键菜单多一项“分割长图…”。切口自动落在空白处，不切开文字。</p>
+  <div id="spLive" style="margin-top:12px"></div>
+  <p class="log" id="spLog" aria-live="polite"></p>
+  <ol class="steps">
+    <li>点预览头部的“分割”进入分割：左边整张图缩略显示，橙线是切口；右边是切出来的几张。</li>
+    <li>张数默认按“每张不超过宽的 1.8 倍”（约一屏手机）算，用 − + 改。每道切口自动吸到附近的空白行。</li>
+    <li>拖动切口可以手动调；拖到文字上会变成红色虚线，右边那张标红并提示“会切开文字”，仍然允许。</li>
+    <li>“相邻两张重叠 40 px”：打开后每张顶部多带上一张最后 40 px，看图的人能接上。</li>
+    <li><kbd>Enter</kbd> 把切好的几张一起粘贴（作为几个图片文件，聊天软件会发成几张图）；“存到截图文件夹”存成 <code>原名-1.png</code>…；<kbd>Esc</kbd> 回到普通预览。切出来的图不进历史（原图已经在了）。</li>
+  </ol>
+  <div class="cases">
+    <div class="case"><h3>右键菜单</h3><p>只对够长的图片出现，放在按类型的动作那一组。</p><div id="spMenu"></div></div>
+    <div class="case"><h3>不够长的图片</h3><p>预览头部没有“分割”，右键菜单也没有这项。</p><div id="spShort"></div></div>
+  </div>
+
+  <!-- ———————————————— 四、贴图 ———————————————— -->
+  <h2>四、贴图增强</h2>
+  <p class="intro">四件事：贴图能调透明度；一键隐藏、显示全部贴图；历史里的图片直接钉到屏幕上；退出再打开 xPaste，贴图还在原处。</p>
+  <div class="desk" id="desk" style="margin-top:12px"></div>
+  <p class="log" id="deskLog" aria-live="polite"></p>
+  <ol class="steps">
+    <li>透明度：按住 <kbd class="k-alt">⌥</kbd> 在贴图上滚轮，每格 10%，范围 20%–100%，右上角显示“透明度 60%”（不按住时滚轮照旧缩放）。右键菜单里也有“透明度”，可选 100 / 80 / 60 / 40%。</li>
+    <li>隐藏全部：点菜单栏的 xPaste 图标 › “隐藏全部贴图（2）”，再点变成“显示全部贴图（2）”。也可以在设置里给它设一个全局快捷键（默认不设）。贴图右键菜单里也有这一项。隐藏期间新钉的贴图照常显示，并把其他贴图一起显示出来。</li>
+    <li>贴图之间的上下层次、位置、缩放、透明度在“显示全部”后不变。</li>
+  </ol>
+  <div class="cases">
+    <div class="case"><h3>从历史钉到屏幕上</h3><p>图片记录的右键菜单、预览头部各多一个“钉在屏幕上”（<kbd class="k-mod">⌘</kbd><kbd>⇧</kbd><kbd>P</kbd>）。面板收起，贴图出现在面板所在那块屏的中间，按 100% 显示，超过屏幕的 60% 时缩小。</p><div id="pinHist"></div></div>
+    <div class="case"><h3>设置 › 截图</h3><p>“重启后恢复贴图”默认打开：退出时留在屏幕上的贴图下次启动放回原位（原来的屏不在了就放到主屏）。关掉后和现在一样，退出就没了。</p><div id="pinSet"></div></div>
+  </div>
+
+  <section class="decide">
+    <h2>我替你定的，请确认</h2>
+    <ol>
+      <li><b>二维码只在本机识别</b>：macOS 用系统自带的识别，Windows 用一个开源解码库，不联网。识别结果和图中文字存在一起，删记录一起删。</li>
+      <li><b>截图时也提示二维码</b>（第一节左下）。不想在截图里多一个浮层的话可以只在历史里做。</li>
+      <li><b>拼接的入口借用多选</b>，没有单独的“拼图”窗口；不能拖动调整每张的位置，顺序靠点选的先后。拼好的图作为新的一条进历史。</li>
+      <li><b>分割的输出</b>：粘贴成几个图片文件、或存到截图文件夹；切出来的几张不进历史。</li>
+      <li><b>分割张数的默认算法</b>：每张不超过宽的 1.8 倍，切口吸附空白行；还可以加“按固定高度”切。</li>
+      <li><b>透明度</b>用 <kbd class="k-alt">⌥</kbd> + 滚轮和右键菜单，最低 20%。没有做“鼠标穿透”（点贴图落到下面的窗口），需要的话再加。</li>
+      <li><b>一键隐藏的全局快捷键默认不设</b>，避免和别的软件冲突。</li>
+      <li><b>重启后恢复默认打开</b>；贴图存在数据目录的 <code>pins/</code> 里（现在启动时会清空，改成按设置决定）。</li>
+      <li><b>从历史钉图的快捷键</b>是 <kbd class="k-mod">⌘</kbd><kbd>⇧</kbd><kbd>P</kbd>（<kbd class="k-mod">⌘</kbd><kbd>P</kbd> 已经是置顶）。</li>
+    </ol>
+  </section>
+</main>
+
+<script>
+/* ———————————— 工具 ———————————— */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const svgUrl = (s) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s);
+let OS = 'mac';
+const MOD = () => (OS === 'mac' ? '⌘' : 'Ctrl'), ALT = () => (OS === 'mac' ? '⌥' : 'Alt');
+const ICON = {
+  image: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="m2.5 11 3-3 2.5 2.5 2-2 3.5 3.5"/></svg>',
+  text: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>',
+  link: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.6.6M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.6-.6"/></svg>',
+  search: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>',
+  qr: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><path d="M9.5 9.5h1.5v1.5M13.5 9.5v4h-4" stroke-linecap="round"/></svg>',
+  open: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h4v4M13 3 7.5 8.5M12 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.5"/></svg>',
+  copy: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5"/></svg>',
+  split: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="3.5" y="1.5" width="9" height="13" rx="1.5"/><path d="M1.5 6h13M1.5 10h13" stroke-dasharray="1.6 1.6"/></svg>',
+  pin: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h4l-.6 4.2 2.2 2.2H4.4l2.2-2.2z"/><path d="M8 9v4.8"/></svg>',
+  x: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m2 2 6 6M8 2 2 8"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m3.5 4.5 2.5 2.5 2.5-2.5"/></svg>',
+  chevr: '<svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m4.5 3.5 2.5 2.5-2.5 2.5"/></svg>',
+  rect: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="11" height="9" rx="1"/></svg>',
+  arrow: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 13 13 3M7 3h6v6"/></svg>',
+  pen: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3 13 1-3.5L11 2.5l2.5 2.5L6.5 12z"/></svg>',
+  ocr: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 5V3a1 1 0 0 1 1-1h2M11 2h2a1 1 0 0 1 1 1v2M14 11v2a1 1 0 0 1-1 1h-2M5 14H3a1 1 0 0 1-1-1v-2M5.5 6h5M8 6v5"/></svg>',
+  long: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4" y="1.5" width="8" height="13" rx="1.5"/><path d="M8 5v6M6 9l2 2 2-2"/></svg>',
+  check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8.5 3 3 7-7"/></svg>',
+  xp: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="2.5" width="10" height="12" rx="2"/><path d="M6 2.5V2h4v.5M5.5 7h5M5.5 10h3" stroke-linecap="round"/></svg>',
+};
+
+/* ———————————— 示意图（SVG 画出来，不是真截图） ———————————— */
+function qrSvg(seed, n = 25) {
+  let s = seed; const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const cells = [];
+  const finder = (x, y) => (x >= 0 && x < 7 && y >= 0 && y < 7) ? ((x === 0 || x === 6 || y === 0 || y === 6) || (x >= 2 && x <= 4 && y >= 2 && y <= 4)) : null;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let f = finder(x, y) ?? finder(x - (n - 7), y) ?? finder(x, y - (n - 7));
+    const inF = (x < 8 && y < 8) || (x >= n - 8 && y < 8) || (x < 8 && y >= n - 8);
+    if (f === null) f = inF ? false : rnd() > .52;
+    if (f) cells.push(`M${x} ${y}h1v1h-1z`);
+  }
+  return `<path d="${cells.join('')}" fill="#111"/>`;
+}
+function qrBlock(x, y, size, seed) {
+  return `<g transform="translate(${x} ${y})"><rect width="${size}" height="${size}" rx="6" fill="#fff"/><g transform="translate(${size * .08} ${size * .08}) scale(${size * .84 / 25})">${qrSvg(seed)}</g></g>`;
+}
+const POSTER = (() => {
+  const w = 640, h = 400;
+  return { w, h, qr: [{ x: 452, y: 168, s: 148 }], src: svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1F3B4D"/><stop offset="1" stop-color="#2E5E6E"/></linearGradient></defs>
+    <rect width="${w}" height="${h}" fill="url(#g)"/>
+    <rect x="40" y="48" width="300" height="34" rx="6" fill="#F3E6C8"/><rect x="40" y="98" width="340" height="14" rx="7" fill="#C9D7DD" opacity=".8"/><rect x="40" y="122" width="300" height="14" rx="7" fill="#C9D7DD" opacity=".6"/>
+    <rect x="40" y="170" width="150" height="40" rx="20" fill="#E8A33C"/><rect x="62" y="184" width="106" height="12" rx="6" fill="#3A2A00" opacity=".6"/>
+    <rect x="40" y="250" width="260" height="10" rx="5" fill="#C9D7DD" opacity=".5"/><rect x="40" y="270" width="220" height="10" rx="5" fill="#C9D7DD" opacity=".4"/>
+    ${qrBlock(452, 168, 148, 7)}
+    <rect x="462" y="330" width="128" height="10" rx="5" fill="#C9D7DD" opacity=".6"/>
+  </svg>`) };
+})();
+const CHAT2 = (() => {
+  const w = 600, h = 420;
+  const bub = (x, y, bw, bh, me) => `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="10" fill="${me ? '#95EC69' : '#fff'}"/>`;
+  return { w, h, qr: [{ x: 96, y: 112, s: 118 }, { x: 386, y: 262, s: 118 }], src: svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+    <rect width="${w}" height="${h}" fill="#EDEDED"/><rect width="${w}" height="40" fill="#F7F7F7"/><rect x="250" y="14" width="100" height="12" rx="6" fill="#999" opacity=".6"/>
+    <circle cx="40" cy="80" r="16" fill="#8AA"/>${bub(64, 62, 200, 34, false)}
+    <circle cx="40" cy="130" r="16" fill="#8AA"/><rect x="64" y="100" width="182" height="150" rx="8" fill="#fff"/>${qrBlock(96, 112, 118, 3)}
+    <circle cx="560" cy="290" r="16" fill="#C96"/><rect x="354" y="250" width="182" height="150" rx="8" fill="#fff"/>${qrBlock(386, 262, 118, 11)}
+    ${bub(300, 200, 236, 34, true)}
+  </svg>`) };
+})();
+function shotSvg(w, h, kind) {
+  let body = '';
+  if (kind === 'code') {
+    body = `<rect width="${w}" height="${h}" fill="#1E1F24"/><rect width="${w}" height="30" fill="#2A2B31"/>` +
+      Array.from({ length: Math.floor((h - 46) / 22) }, (_, i) => `<rect x="${24 + (i % 4) * 18}" y="${46 + i * 22}" width="${80 + ((i * 53) % 260)}" height="9" rx="4" fill="${['#C792EA', '#82AAFF', '#C3E88D', '#89DDFF'][i % 4]}" opacity=".75"/>`).join('');
+  } else if (kind === 'chart') {
+    const bars = Array.from({ length: 9 }, (_, i) => { const bh = 40 + ((i * 37) % 150); return `<rect x="${40 + i * ((w - 80) / 9)}" y="${h - 40 - bh}" width="${(w - 80) / 9 - 12}" height="${bh}" rx="4" fill="${i === 6 ? '#E8A33C' : '#5C8DD6'}"/>`; }).join('');
+    body = `<rect width="${w}" height="${h}" fill="#FBFBFC"/><rect x="40" y="26" width="200" height="16" rx="8" fill="#333" opacity=".7"/><rect x="40" y="52" width="140" height="10" rx="5" fill="#999" opacity=".5"/>${bars}<rect x="40" y="${h - 40}" width="${w - 80}" height="1.5" fill="#ccc"/>`;
+  } else if (kind === 'chat') {
+    body = `<rect width="${w}" height="${h}" fill="#EDEDED"/>` + Array.from({ length: Math.floor((h - 20) / 70) }, (_, i) => {
+      const me = i % 2 === 1, bw = 140 + ((i * 61) % 160), y = 20 + i * 70;
+      return me ? `<rect x="${w - 60 - bw}" y="${y}" width="${bw}" height="40" rx="10" fill="#95EC69"/><circle cx="${w - 30}" cy="${y + 18}" r="14" fill="#C96"/>` : `<circle cx="30" cy="${y + 18}" r="14" fill="#8AA"/><rect x="56" y="${y}" width="${bw}" height="40" rx="10" fill="#fff"/>`;
+    }).join('');
+  } else if (kind === 'doc') {
+    body = `<rect width="${w}" height="${h}" fill="#fff"/><rect x="32" y="28" width="${w * .5}" height="18" rx="5" fill="#222" opacity=".8"/>` + Array.from({ length: Math.floor((h - 70) / 20) }, (_, i) => `<rect x="32" y="${66 + i * 20}" width="${(w - 64) * (i % 5 === 4 ? .55 : .95)}" height="8" rx="4" fill="#666" opacity=".35"/>`).join('');
+  }
+  return { w, h, src: svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${body}</svg>`) };
+}
+// 长聊天截图：记下每条消息之间的空白，切口吸附到这些位置
+const LONG = (() => {
+  const w = 1170; let y = 140; const parts = [], gaps = [];
+  for (let i = 0; i < 46; i++) {
+    const me = (i * 7) % 3 === 0, lines = 1 + ((i * 5) % 4), bh = 30 + lines * 44, bw = 380 + ((i * 97) % 420);
+    if (i % 9 === 4) { parts.push(`<rect x="${w / 2 - 110}" y="${y + 18}" width="220" height="26" rx="13" fill="#D8D8D8"/>`); gaps.push(y + 8); y += 62; gaps.push(y - 6); }
+    const x = me ? w - 120 - bw : 120;
+    parts.push(`<circle cx="${me ? w - 62 : 62}" cy="${y + 34}" r="34" fill="${me ? '#C96' : '#8AA'}"/>`);
+    parts.push(`<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="18" fill="${me ? '#95EC69' : '#fff'}"/>`);
+    for (let l = 0; l < lines; l++) parts.push(`<rect x="${x + 28}" y="${y + 26 + l * 44}" width="${(bw - 56) * (l === lines - 1 ? .6 : 1)}" height="16" rx="8" fill="#333" opacity=".55"/>`);
+    y += bh; gaps.push(y + 24); y += 48;
+  }
+  const h = y + 40;
+  return { w, h, gaps: gaps.filter((g) => g > 80 && g < h - 80), src: svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="#EDEDED"/><rect width="${w}" height="120" fill="#F7F7F7"/><rect x="${w / 2 - 120}" y="50" width="240" height="26" rx="13" fill="#333" opacity=".6"/>${parts.join('')}</svg>`) };
+})();
+const SHOTS = { a: shotSvg(1280, 760, 'code'), b: shotSvg(1280, 640, 'chart'), c: shotSvg(900, 1120, 'chat'), d: shotSvg(1280, 980, 'doc'), e: shotSvg(980, 600, 'chart') };
+
+/* ———————————— 面板 ———————————— */
+const TYPES = { text: ['--g-text', '文本'], link: ['--g-link', '链接'], image: ['--g-image', '图片'] };
+function rowHtml(r, i, st) {
+  const n = st.multi?.indexOf(r.id) ?? -1, multi = (st.multi?.length ?? 0) >= 2 && n >= 0;
+  const th = r.img ? `<img src="${r.img.src}" alt="">` : ICON[r.kind];
+  return `<div class="row ${multi ? 'is-multi' : ''}" data-id="${r.id}" aria-selected="${!multi && st.sel === r.id}" style="--tg:var(${TYPES[r.kind][0]})">
+    <div class="thumb" data-n="${n + 1}">${th}</div>
+    <div><div class="title">${esc(r.title)}</div><div class="meta">${r.metaHtml ?? esc(r.meta)}</div></div>
+    <span class="idx">${i < 9 ? MOD() + (OS === 'mac' ? '' : '+') + (i + 1) : ''}</span></div>`;
+}
+function panel(host, o) {
+  host.innerHTML = `<div class="win ${o.short ? 'short' : ''}">
+    <div class="titlebar"><b>xPaste</b>剪切板历史</div>
+    <div class="searchbar"><div class="search">${ICON.search}<span class="q">${o.q ? esc(o.q) : ''}</span>${o.q ? '' : '<span>搜索内容或来源应用…</span>'}<span class="count">${o.count ?? ''}</span></div></div>
+    <div class="body"><div class="list">${o.rows.map((r, i) => rowHtml(r, i, o.st)).join('')}</div>
+    <div class="preview">${o.preview}</div></div>
+    ${o.mbar ? `<div class="mbar">${o.mbar}</div>` : ''}
+    <div class="status"><span class="sp">${o.status ?? '↵ 粘贴　' + MOD() + ' P 置顶　' + MOD() + ' ⇧ P 钉在屏幕上'}</span><span>${o.rows.length} 条</span></div>
+    <div class="toast"></div></div>`;
+  return host.firstElementChild;
+}
+function toast(win, msg) { const t = $('.toast', win); t.textContent = msg; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), 1600); }
+
+/* ———————————— 一、二维码 ———————————— */
+const QR_POSTER = [{ v: 'https://mp.weixin.qq.com/s/8KxQe2fY0aJ9mZTr5wLqVg', link: true }];
+const QR_CHAT = [{ v: 'https://u.wechat.com/EH4m9bXkQ0Wn7cZpYlV3a2s', link: true, note: '微信群名片' }, { v: 'https://work.weixin.qq.com/ca/cawcde5c1d8a7b3f', link: true }];
+const QR_ROWS = [
+  { id: 0, kind: 'image', img: POSTER, title: '截图 2026-12-02 10.32.png', meta: '截图 · 640 × 400', qr: 1, codes: QR_POSTER, ocr: '46 字' },
+  { id: 1, kind: 'image', img: CHAT2, title: '截图 2026-12-02 10.18.png', meta: '微信 · 600 × 420', qr: 2, codes: QR_CHAT, ocr: '31 字' },
+  { id: 2, kind: 'text', title: '周五下午 3 点在 12 楼大会议室', meta: '飞书 · 12分钟前' },
+  { id: 3, kind: 'link', title: 'https://github.com/Cocoon-break/xpaste/releases', meta: 'Chrome · 20分钟前' },
+  { id: 4, kind: 'image', img: SHOTS.b, title: '截图 2026-12-02 09.40.png', meta: '截图 · 1280 × 640' },
+];
+function qrMeta(r) { return r.qr ? `${esc(r.meta)} · <span class="qrtag">${ICON.qr}二维码${r.qr > 1 ? ' ' + r.qr : ''}</span>` : esc(r.meta); }
+function qrPreview(r, focus = -1) {
+  if (r.kind !== 'image') return `<div class="phead"><span class="tchip" style=""><i style="background:var(${TYPES[r.kind][0]})"></i>${TYPES[r.kind][1]}</span></div><div class="pbody"><div style="font-size:14px">${esc(r.title)}</div></div>`;
+  const codes = r.codes ?? [];
+  const k = 280 / r.img.w;
+  const boxes = (r.img.qr ?? []).map((q, i) => `<div class="qrbox" data-q="${i}" style="left:${q.x * k}px;top:${q.y * k}px;width:${q.s * k}px;height:${q.s * k}px">${codes.length > 1 ? `<b>${i + 1}</b>` : ''}</div>`).join('');
+  const items = codes.map((c, i) => `<div class="qr-item" data-q="${i}"><span class="no">${codes.length > 1 ? i + 1 : ICON.qr.replace('<svg', '<svg width="14" height="14" style="margin-top:2px;color:var(--c-image)"')}</span>
+    <div class="val">${esc(c.v)}${c.note ? `<small>${esc(c.note)}</small>` : ''}</div>
+    <div class="acts">${c.link ? `<button class="btn sm" data-act="open">${ICON.open}打开</button>` : ''}<button class="btn sm" data-act="copy">${ICON.copy}复制</button></div></div>`).join('');
+  return `<div class="phead"><span class="tchip"><i></i>图片</span><span>${r.img.w} × ${r.img.h}</span><span class="sp"></span>
+      <button class="btn sm ghost" data-act="pin" title="钉在屏幕上 ${MOD()} ⇧ P">${ICON.pin}钉在屏幕上</button></div>
+    <div class="pbody">
+      <div class="pimg ${focus >= 0 ? 'focus' : ''}" style="width:280px"><img src="${r.img.src}" alt="" style="width:280px">${boxes}</div>
+      ${codes.length ? `<div class="blk"><div class="blk-h"><b>二维码</b><span>${codes.length} 个</span><span class="sp"></span>${ICON.chev}</div>${items}</div>` : ''}
+      <div class="blk"><div class="blk-h"><b>图中文字</b><span>${r.ocr ?? '12 字'}</span><span class="sp"></span>${ICON.chevr}</div></div>
+    </div>`;
+}
+function qrLive() {
+  const host = $('#qrLive'); let sel = 0, q = '';
+  const paint = () => {
+    const rows = QR_ROWS.filter((r) => !q || (r.codes ?? []).some((c) => c.v.includes(q)) || r.title.includes(q)).map((r) => {
+      const hit = q && (r.codes ?? []).find((c) => c.v.includes(q));
+      return { ...r, metaHtml: hit ? `二维码中含“…${esc(hit.v.slice(Math.max(0, hit.v.indexOf(q) - 8), hit.v.indexOf(q)))}<mark>${esc(q)}</mark>${esc(hit.v.slice(hit.v.indexOf(q) + q.length, hit.v.indexOf(q) + q.length + 12))}…”` : qrMeta(r) };
+    });
+    if (!rows.some((r) => r.id === sel)) sel = rows[0]?.id ?? -1;
+    const cur = rows.find((r) => r.id === sel);
+    const w = panel(host, { rows, st: { sel }, q, count: `${rows.length} / ${QR_ROWS.length}`, preview: cur ? qrPreview(cur) : '<div class="pbody"></div>' });
+    w.querySelectorAll('.row').forEach((el) => el.addEventListener('click', () => { sel = +el.dataset.id; paint(); }));
+    w.querySelectorAll('.qr-item').forEach((el) => {
+      el.addEventListener('mouseenter', () => { const p = $('.pimg', w); p.classList.add('focus'); p.querySelectorAll('.qrbox').forEach((b) => b.style.visibility = b.dataset.q === el.dataset.q ? '' : 'hidden'); });
+      el.addEventListener('mouseleave', () => { const p = $('.pimg', w); p.classList.remove('focus'); p.querySelectorAll('.qrbox').forEach((b) => b.style.visibility = ''); });
+    });
+    w.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => toast(w, { open: '已在浏览器中打开', copy: '已复制二维码里的内容', pin: '已钉在屏幕上（见第四节）' }[b.dataset.act])));
+    const s = $('.search', w); s.style.cursor = 'text'; s.title = '点这里输入';
+    s.addEventListener('click', () => { const v = prompt('搜索（试试 mp.weixin）', q || 'mp.weixin'); if (v !== null) { q = v.trim(); paint(); } });
+  };
+  paint();
+}
+
+function qrShot() {
+  const W = 480, H = 330;
+  $('#qrShot').innerHTML = `<div class="shot"><div class="scr"><img src="${POSTER.src}" alt=""></div>
+    <div class="dim" style="left:${W * .18}px;top:${H * .12}px;width:${W * .76}px;height:${H * .62}px"></div>
+    <div class="qrchip" style="left:${W * .18}px;top:${H * .12 + H * .62 + 8}px">${ICON.qr.replace('<svg', '<svg class="q"')}<span class="u">mp.weixin.qq.com/s/8KxQe2fY0aJ9</span><button class="btn sm">${ICON.open}打开</button><button class="btn sm">${ICON.copy}复制</button></div>
+    <div class="tb" style="left:${W * .18}px;top:${H * .12 + H * .62 + 50}px"><i>${ICON.rect}</i><i>${ICON.arrow}</i><i>${ICON.pen}</i><span class="sepv"></span><i>${ICON.ocr}</i><i>${ICON.long}</i><i>${ICON.pin}</i><span class="sepv"></span><i>${ICON.copy}</i></div></div>`;
+}
+function qrText() {
+  const host = $('#qrText');
+  host.innerHTML = `<div class="win short"><div class="preview" style="border:0;height:auto"><div class="pbody">
+    <div class="blk"><div class="blk-h"><b>二维码</b><span>2 个</span><span class="sp"></span>${ICON.chev}</div>
+      <div class="qr-item"><span class="no">1</span><div class="val">Wi‑Fi：Office-5G<small>WPA · 密码 xpaste2026</small></div><div class="acts"><button class="btn sm">${ICON.copy}复制密码</button></div></div>
+      <div class="qr-item"><span class="no">2</span><div class="val">报名编号 A-2026-1207-0381，请凭此码入场</div><div class="acts"><button class="btn sm">${ICON.copy}复制</button></div></div>
+    </div></div></div></div>`;
+}
+
+/* ———————————— 二、拼接 ———————————— */
+const CMP_ROWS = [
+  { id: 0, kind: 'image', img: SHOTS.a, title: '截图 2026-12-02 11.05.png', meta: '截图 · 1280 × 760' },
+  { id: 1, kind: 'text', title: '这三张拼起来发群里', meta: '微信 · 2分钟前' },
+  { id: 2, kind: 'image', img: SHOTS.c, title: '截图 2026-12-02 10.58.png', meta: '微信 · 900 × 1120' },
+  { id: 3, kind: 'image', img: SHOTS.b, title: '截图 2026-12-02 10.51.png', meta: '截图 · 1280 × 640' },
+  { id: 4, kind: 'image', img: SHOTS.d, title: '周报-第48周.png', meta: '访达 · 1280 × 980' },
+  { id: 5, kind: 'link', title: 'https://grafana.internal/d/latency', meta: 'Chrome · 15分钟前' },
+];
+const cmpOpt = { lay: 'v', gap: 0, fit: 'fit', bg: 'white' };
+function compose(imgs, o) {
+  const g = { 0: 0, 8: 8, 24: 24 }[o.gap];
+  let boxes = [], W = 0, H = 0;
+  if (o.lay === 'v') {
+    const tw = Math.max(...imgs.map((i) => i.w)); let y = 0;
+    for (const im of imgs) { const k = o.fit === 'fit' ? tw / im.w : 1; boxes.push({ im, x: 0, y, w: im.w * k, h: im.h * k }); y += im.h * k + g; }
+    W = tw; H = y - g;
+  } else if (o.lay === 'h') {
+    const th = Math.max(...imgs.map((i) => i.h)); let x = 0;
+    for (const im of imgs) { const k = o.fit === 'fit' ? th / im.h : 1; boxes.push({ im, x, y: 0, w: im.w * k, h: im.h * k }); x += im.w * k + g; }
+    W = x - g; H = th;
+  } else {
+    const cw = Math.max(...imgs.map((i) => i.w)); let rowH = 0, y = 0;
+    imgs.forEach((im, i) => {
+      const k = o.fit === 'fit' ? cw / im.w : 1, c = i % 2;
+      if (c === 0 && i) { y += rowH + g; rowH = 0; }
+      boxes.push({ im, x: c * (cw + g), y, w: im.w * k, h: im.h * k }); rowH = Math.max(rowH, im.h * k);
+    });
+    W = cw * Math.min(2, imgs.length) + (imgs.length > 1 ? g : 0); H = y + rowH;
+  }
+  return { boxes, W: Math.round(W), H: Math.round(H) };
+}
+function compHtml(imgs, o, maxW, maxH) {
+  const c = compose(imgs, o), k = Math.min(maxW / c.W, maxH / c.H, 1);
+  const bg = { white: '#fff', black: '#000', none: 'transparent' }[o.gap ? o.bg : 'none'];
+  return { html: `<div class="comp-wrap" style="width:${c.W * k}px;height:${c.H * k}px;background-color:${bg === 'transparent' ? '' : bg}"><div style="position:relative;width:${c.W * k}px;height:${c.H * k}px">${c.boxes.map((b) => `<img src="${b.im.src}" style="position:absolute;left:${b.x * k}px;top:${b.y * k}px;width:${b.w * k}px;height:${b.h * k}px">`).join('')}</div></div>`, c };
+}
+function segHtml(key, opts, cur) { return `<span class="seg" data-k="${key}">${opts.map(([v, l]) => `<button data-v="${v}" aria-pressed="${String(v) === String(cur)}">${l}</button>`).join('')}</span>`; }
+function cmpPreview(rows, multi) {
+  const sel = multi.map((id) => rows.find((r) => r.id === id));
+  const imgs = sel.filter((r) => r.kind === 'image'), others = sel.length - imgs.length;
+  if (others && imgs.length) {
+    return `<div class="phead"><span class="tchip">已选 ${sel.length} 条</span></div><div class="pbody">
+      <p class="note warn">有 ${others} 条${others && sel.some((r) => r.kind === 'link') ? '文本或链接' : '文本'}，不能拼接图片；只选图片时可以拼成一张，只选文本时可以合并粘贴。</p></div>
+      <div class="pfoot"><div class="acts-row"><span class="sp"></span><button class="btn">删除 ${sel.length} 条</button><button class="btn primary" disabled>拼接图片 <kbd>Enter</kbd></button></div></div>`;
+  }
+  if (!imgs.length) return `<div class="phead"><span class="tchip">已选 ${sel.length} 条</span></div><div class="pbody"><p class="note">（全是文本：照旧合并粘贴）</p></div>`;
+  const { html, c } = compHtml(imgs.map((r) => r.img), cmpOpt, 330, 230);
+  return `<div class="phead"><span class="tchip"><i></i>已选 ${imgs.length} 张图片</span><span class="sp"></span><button class="btn sm ghost">删除 ${imgs.length} 条</button></div>
+    <div class="pbody">
+      <div class="tools">
+        <span>排列</span>${segHtml('lay', [['v', '竖排'], ['h', '横排'], ['g', '两列']], cmpOpt.lay)}
+        <span>间距</span>${segHtml('gap', [[0, '无'], [8, '小'], [24, '大']], cmpOpt.gap)}
+        <span>尺寸</span>${segHtml('fit', [['fit', '对齐'], ['raw', '原大小']], cmpOpt.fit)}
+        ${cmpOpt.gap ? `<span>底色</span>${segHtml('bg', [['white', '白'], ['black', '黑'], ['none', '透明']], cmpOpt.bg)}` : ''}
+      </div>
+      ${html}
+    </div>
+    <div class="pfoot"><div class="acts-row"><span class="sp">拼成 ${c.W} × ${c.H} px</span><button class="btn primary" data-act="go">拼接并粘贴 <kbd>Enter</kbd></button></div></div>`;
+}
+function cmpLive() {
+  const host = $('#cmpLive'); let sel = 0, multi = [], compact = false;
+  const log = (m) => { $('#cmpLog').textContent = m; };
+  const paint = () => {
+    const imgsOnly = multi.length >= 2 && multi.every((id) => CMP_ROWS[id].kind === 'image');
+    const w = panel(host, {
+      rows: CMP_ROWS, st: { sel, multi },
+      preview: multi.length >= 2 ? cmpPreview(CMP_ROWS, multi) : qrPreview(CMP_ROWS[sel]),
+      mbar: compact && multi.length >= 2 ? `<span>已选 ${multi.length} ${imgsOnly ? '张图片' : '条'}</span><button class="btn sm primary" ${imgsOnly ? '' : 'disabled'}>拼接 <kbd>Enter</kbd></button><button class="btn sm">取消 <kbd>Esc</kbd></button>` : '',
+      status: multi.length >= 2 ? `已选 ${multi.length} 条　${MOD()} 点击加选或取消　Esc 取消多选` : undefined,
+    });
+    if (compact) { w.querySelector('.body').style.gridTemplateColumns = '1fr'; w.querySelector('.preview').hidden = true; w.querySelector('.titlebar').hidden = true; }
+    w.querySelectorAll('.row').forEach((el) => el.addEventListener('click', (e) => {
+      const id = +el.dataset.id;
+      if (e.metaKey || e.ctrlKey) {
+        if (!multi.length) multi = [sel];
+        multi = multi.includes(id) ? multi.filter((x) => x !== id) : [...multi, id];
+        if (multi.length < 2) { sel = multi[0] ?? id; multi = []; }
+        log(multi.length ? `多选：${multi.map((x, i) => `${i + 1}. ${CMP_ROWS[x].title}`).join('　')}` : '');
+      } else { sel = id; multi = []; log('提示：按住 ⌘（Windows Ctrl）再点，才是多选。'); }
+      paint();
+    }));
+    w.querySelectorAll('.seg[data-k] button').forEach((b) => b.addEventListener('click', () => { const k = b.parentElement.dataset.k; cmpOpt[k] = k === 'gap' ? +b.dataset.v : b.dataset.v; paint(); }));
+    w.querySelector('[data-act="go"]')?.addEventListener('click', () => { toast(w, '已拼接并粘贴，拼好的图在历史第一条'); });
+  };
+  $('#cmpDemo').onclick = () => { sel = 0; multi = [0, 2, 3]; log('多选：1. 截图 11.05　2. 截图 10.58（聊天）　3. 截图 10.51（图表）'); paint(); };
+  $('#cmpReset').onclick = () => { multi = []; log(''); paint(); };
+  $('#cmpMode').querySelectorAll('button').forEach((b) => b.onclick = () => { compact = b.dataset.v === 'compact'; $('#cmpMode').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b)); paint(); });
+  paint();
+}
+function cmpCases() {
+  const rows = CMP_ROWS.slice(0, 4);
+  panel($('#cmpMixed'), { rows, st: { multi: [0, 1, 2] }, short: true, preview: cmpPreview(rows, [0, 1, 2]), status: `已选 3 条　Esc 取消多选` });
+  const w = panel($('#cmpCompact'), { rows, st: { multi: [0, 2, 3] }, short: true, preview: '', mbar: `<span>已选 3 张图片</span><button class="btn sm primary">拼接 <kbd>Enter</kbd></button><button class="btn sm">取消 <kbd>Esc</kbd></button>`, status: ' ' });
+  w.querySelector('.body').style.gridTemplateColumns = '1fr'; w.querySelector('.preview').hidden = true; w.querySelector('.titlebar').hidden = true; w.querySelector('.status').hidden = true;
+}
+
+/* ———————————— 三、分割 ———————————— */
+const SP_ROWS = [
+  { id: 0, kind: 'image', img: LONG, title: '长截图 2026-12-02 11.20.png', meta: `长截图 · ${LONG.w} × ${LONG.h}` },
+  { id: 1, kind: 'image', img: SHOTS.e, title: '截图 2026-12-02 11.02.png', meta: '截图 · 980 × 600' },
+  { id: 2, kind: 'text', title: '把聊天记录切几张发给财务', meta: '微信 · 5分钟前' },
+];
+const isLong = (im) => im.h >= im.w * 2.5;
+function snap(y) { let best = null; for (const g of LONG.gaps) if (best === null || Math.abs(g - y) < Math.abs(best - y)) best = g; return best; }
+function autoCuts(n) { return Array.from({ length: n - 1 }, (_, i) => snap(LONG.h * (i + 1) / n)); }
+const goodCut = (y) => LONG.gaps.some((g) => Math.abs(g - y) <= 6);
+function spLive() {
+  const host = $('#spLive'); let sel = 0, mode = 'view', n = Math.ceil(LONG.h / (LONG.w * 1.8)), cuts = autoCuts(n), overlap = false, menu = null;
+  const log = (m) => { $('#spLog').textContent = m; };
+  const preview = () => {
+    const r = SP_ROWS[sel];
+    if (r.kind !== 'image') return qrPreview(r);
+    if (mode === 'view') {
+      return `<div class="phead"><span class="tchip"><i></i>图片</span><span>${r.img.w} × ${r.img.h}</span><span class="sp"></span>
+        ${isLong(r.img) ? `<button class="btn sm" data-act="split">${ICON.split}分割</button>` : ''}<button class="btn sm ghost">${ICON.pin}钉在屏幕上</button></div>
+        <div class="pbody"><div class="pimg" style="width:${r.img.w > r.img.h ? 300 : 120}px"><img src="${r.img.src}" style="width:100%;max-height:none" alt=""></div></div>`;
+    }
+    const k = 110 / LONG.w, ys = [0, ...cuts, LONG.h], OV = 40;
+    const pieces = ys.slice(0, -1).map((y0, i) => ({ y0: i && overlap ? y0 - OV : y0, y1: ys[i + 1], bad: i > 0 && !goodCut(y0) || (i < cuts.length && !goodCut(ys[i + 1])) }));
+    return `<div class="phead"><span class="tchip"><i></i>分割长图</span><span>${LONG.w} × ${LONG.h}</span><span class="sp"></span><button class="btn sm ghost" data-act="back">取消 <kbd>Esc</kbd></button></div>
+      <div class="pbody"><div class="split">
+        <div class="longimg" style="height:${LONG.h * k}px"><img src="${LONG.src}" alt="">
+          ${overlap ? cuts.map((y) => `<div class="ov" style="top:${(y - OV) * k}px;height:${OV * k}px"></div>`).join('') : ''}
+          ${cuts.map((y, i) => `<div class="cut ${goodCut(y) ? '' : 'bad'}" data-i="${i}" style="top:${y * k}px" title="拖动调整切口"></div>`).join('')}</div>
+        <div style="display:grid;gap:12px;align-content:start">
+          <div class="tools"><span>张数</span><span class="stepper"><button data-act="dec" ${n <= 2 ? 'disabled' : ''}>−</button><span>${n}</span><button data-act="inc" ${n >= 12 ? 'disabled' : ''}>+</button></span>
+            <span></span><label class="chk"><button class="sw" role="switch" aria-checked="${overlap}" data-act="ov"></button>相邻两张重叠 40 px</label></div>
+          <div class="pieces">${pieces.map((p, i) => `<div class="piece ${p.bad ? 'bad' : ''}"><b>${i + 1}</b><div class="pv"><img src="${LONG.src}" style="top:${-p.y0 * 40 / LONG.w}px"></div><span>${LONG.w} × ${Math.round(p.y1 - p.y0)}${p.bad ? '　<span style="color:var(--danger)">会切开文字</span>' : ''}</span></div>`).join('')}</div>
+        </div></div></div>
+      <div class="pfoot"><div class="acts-row"><span class="sp">${pieces.some((p) => p.bad) ? '<span style="color:var(--danger)">有切口会切开文字</span>' : '切口都在空白处'}</span><button class="btn" data-act="save">存到截图文件夹</button><button class="btn primary" data-act="paste">粘贴 ${n} 张 <kbd>Enter</kbd></button></div></div>`;
+  };
+  const paint = () => {
+    const w = panel(host, { rows: SP_ROWS, st: { sel }, preview: preview() });
+    w.querySelectorAll('.row').forEach((el) => {
+      el.addEventListener('click', () => { sel = +el.dataset.id; mode = 'view'; paint(); });
+      el.addEventListener('contextmenu', (e) => { e.preventDefault(); sel = +el.dataset.id; paint(); openMenu(e); });
+    });
+    const act = (a) => {
+      if (a === 'split') { mode = 'split'; log('进入分割：切口已自动落在消息之间的空白处。'); }
+      if (a === 'back') { mode = 'view'; log(''); }
+      if (a === 'inc' || a === 'dec') { n += a === 'inc' ? 1 : -1; cuts = autoCuts(n); log(`分成 ${n} 张，切口重新按空白处排布。`); }
+      if (a === 'ov') overlap = !overlap;
+      if (a === 'paste') { paint(); toast($('.win', host), `已粘贴 ${n} 张图片`); return; }
+      if (a === 'save') { paint(); toast($('.win', host), `已存到截图文件夹：长截图 2026-12-02 11.20-1.png 等 ${n} 张`); return; }
+      paint();
+    };
+    w.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => act(b.dataset.act)));
+    const li = $('.longimg', w);
+    if (li) li.querySelectorAll('.cut').forEach((c) => c.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); c.setPointerCapture(e.pointerId); c.classList.add('drag');
+      const i = +c.dataset.i, k = 110 / LONG.w, top = li.getBoundingClientRect().top;
+      const lo = (i ? cuts[i - 1] : 0) + 120, hi = (i < cuts.length - 1 ? cuts[i + 1] : LONG.h) - 120;
+      const mv = (ev) => { let y = Math.max(lo, Math.min(hi, (ev.clientY - top) / k)); const s = snap(y); if (Math.abs(s - y) * k < 5) y = s; cuts[i] = y; c.style.top = y * k + 'px'; c.classList.toggle('bad', !goodCut(y)); };
+      const up = () => { c.removeEventListener('pointermove', mv); c.removeEventListener('pointerup', up); log(goodCut(cuts[i]) ? `第 ${i + 1} 道切口在空白处。` : `第 ${i + 1} 道切口会切开文字（红色虚线），拖到附近的空白处会自动吸住。`); paint(); };
+      c.addEventListener('pointermove', mv); c.addEventListener('pointerup', up);
+    }));
+    function openMenu(e) {
+      const w2 = $('.win', host), box = w2.getBoundingClientRect(), r = SP_ROWS[sel];
+      const m = document.createElement('div'); m.className = 'menu';
+      m.innerHTML = `<div class="mi">粘贴<kbd>↵</kbd></div><div class="mi">置顶<kbd>${MOD()} P</kbd></div>
+        ${r.kind === 'image' ? `<div class="mi new" data-m="pin">钉在屏幕上<kbd>${MOD()} ⇧ P</kbd></div>${isLong(r.img) ? '<div class="mi new" data-m="split">分割长图…</div>' : ''}` : ''}
+        <div class="mi">存为片段…<kbd>${MOD()} S</kbd></div><div class="sepr"></div><div class="mi danger">删除<kbd>${MOD()} ⌫</kbd></div>`;
+      m.style.left = Math.min(e.clientX - box.left, box.width - 220) + 'px'; m.style.top = Math.min(e.clientY - box.top, box.height - 200) + 'px';
+      w2.appendChild(m);
+      m.querySelector('[data-m="split"]')?.addEventListener('click', () => { mode = 'split'; paint(); });
+      setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }));
+    }
+  };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mode === 'split') { mode = 'view'; paint(); } });
+  paint();
+}
+function spCases() {
+  const host = $('#spMenu');
+  host.innerHTML = `<div style="position:relative;height:250px"><div class="menu" style="left:0;top:0;animation:none">
+    <div class="mi">粘贴<kbd>↵</kbd></div><div class="mi">置顶<kbd>${MOD()} P</kbd></div>
+    <div class="mi new">钉在屏幕上<kbd>${MOD()} ⇧ P</kbd></div><div class="mi new on">分割长图…</div>
+    <div class="mi">存为片段…<kbd>${MOD()} S</kbd></div><div class="sepr"></div><div class="mi danger">删除<kbd>${MOD()} ⌫</kbd></div></div></div>`;
+  const r = SP_ROWS[1];
+  panel($('#spShort'), { rows: [r], st: { sel: 1 }, short: true, preview: `<div class="phead"><span class="tchip"><i></i>图片</span><span>${r.img.w} × ${r.img.h}</span><span class="sp"></span><button class="btn sm ghost">${ICON.pin}钉在屏幕上</button></div><div class="pbody"><div class="pimg" style="width:220px"><img src="${r.img.src}" style="width:100%" alt=""></div></div>` });
+}
+
+/* ———————————— 四、贴图 ———————————— */
+const PINS = [
+  { id: 0, img: SHOTS.b, x: 470, y: 64, k: .34, a: 1 },
+  { id: 1, img: SHOTS.a, x: 120, y: 250, k: .3, a: 1 },
+];
+function deskLive() {
+  const desk = $('#desk'); let hidden = false, menu = null, z = 20;
+  const log = (m) => { $('#deskLog').textContent = m; };
+  desk.innerHTML = `<div class="mbar-os"><b></b><span>文件</span><span>编辑</span><span>显示</span>
+      <span class="tray"><span style="opacity:.7">12月2日 周二 11:42</span><span class="xp" id="xpTray" title="xPaste">${ICON.xp}</span></span></div>
+    <div class="appwin" style="left:60px;top:60px;width:520px;height:300px"><div class="tl"><i></i><i></i><i></i></div>${'<div class="ln"></div>'.repeat(9)}</div>
+    <div class="appwin" style="left:420px;top:200px;width:400px;height:270px"><div class="tl"><i></i><i></i><i></i></div>${'<div class="ln"></div>'.repeat(7)}</div>
+    <div class="deskhint">拖动贴图；滚轮缩放；按住 <kbd class="k-alt">${ALT()}</kbd> 滚轮调透明度；右键看菜单；点右上角菜单栏的 xPaste 图标</div>
+    <div class="desk-toast" id="deskToast"></div>`;
+  $('.mbar-os b', desk).textContent = OS === 'mac' ? '' : '';
+  const dt = (m) => { const t = $('#deskToast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), 1600); };
+  const els = PINS.map((p) => {
+    const el = document.createElement('div'); el.className = 'pin lift'; el.style.zIndex = z++;
+    el.innerHTML = `<img src="${p.img.src}" alt=""><span class="zoom"></span><span class="x">${ICON.x}</span>`;
+    desk.appendChild(el); p.el = el; place(p); return el;
+  });
+  function place(p) { Object.assign(p.el.style, { left: p.x + 'px', top: p.y + 'px', width: p.img.w * p.k + 'px', height: p.img.h * p.k + 'px', opacity: hidden ? '' : p.a }); }
+  function label(p, txt) { const z = $('.zoom', p.el); z.textContent = txt; z.classList.add('on'); clearTimeout(z._t); z._t = setTimeout(() => z.classList.remove('on'), 900); }
+  function setHidden(v) {
+    hidden = v; PINS.forEach((p) => { p.el.classList.toggle('hide', v); if (!v) { p.el.classList.remove('show'); void p.el.offsetWidth; p.el.classList.add('show'); place(p); } });
+    log(v ? `已隐藏 ${PINS.length} 张贴图；再点菜单栏图标 › 显示全部贴图。` : `已显示 ${PINS.length} 张贴图，位置、大小、透明度不变。`);
+  }
+  PINS.forEach((p) => {
+    const el = p.el;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('.x')) return; e.preventDefault(); el.style.zIndex = z++;
+      const sx = e.clientX - p.x, sy = e.clientY - p.y, ox = e.clientX, oy = e.clientY; let moved = false;
+      const mv = (ev) => { if (!moved && Math.hypot(ev.clientX - ox, ev.clientY - oy) < 3) return; moved = true; el.classList.add('drag'); p.x = ev.clientX - sx; p.y = ev.clientY - sy; place(p); };
+      const up = () => { el.classList.remove('drag'); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    });
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (e.altKey) { p.a = Math.round(Math.max(.2, Math.min(1, p.a + (e.deltaY > 0 ? -.1 : .1))) * 10) / 10; place(p); label(p, `透明度 ${Math.round(p.a * 100)}%`); }
+      else { const k0 = p.k; p.k = Math.max(.08, Math.min(1.2, p.k * (e.deltaY > 0 ? 1 / 1.1 : 1.1))); const r = el.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height; p.x -= p.img.w * (p.k - k0) * fx; p.y -= p.img.h * (p.k - k0) * fy; place(p); label(p, `${Math.round(p.k / .34 * 100)}%`); }
+    }, { passive: false });
+    el.querySelector('.x').addEventListener('click', () => { el.classList.add('hide'); log('（原型里关闭后刷新页面可以恢复）'); });
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault(); closeMenu();
+      const b = desk.getBoundingClientRect(); menu = document.createElement('div'); menu.className = 'menu'; menu.style.zIndex = 60;
+      const op = [1, .8, .6, .4].map((a) => `<div class="mi" data-a="${a}"><span class="tick">${Math.abs(p.a - a) < .05 ? '✓' : ''}</span>${a * 100}%</div>`).join('');
+      menu.innerHTML = `<div class="mi">复制<kbd>${MOD()} C</kbd></div><div class="mi">保存<kbd>${MOD()} S</kbd></div><div class="mi">恢复原始大小<kbd>${MOD()} 0</kbd></div>
+        <div class="mi new">透明度<span class="arr">›</span><div class="menu sub" style="animation:none">${op}</div></div>
+        <div class="sepr"></div><div class="mi new" data-m="hide">隐藏全部贴图</div><div class="sepr"></div><div class="mi">关闭<kbd>Esc</kbd></div>`;
+      menu.style.left = Math.min(e.clientX - b.left, b.width - 380) + 'px'; menu.style.top = Math.min(e.clientY - b.top, b.height - 230) + 'px';
+      desk.appendChild(menu);
+      menu.querySelectorAll('[data-a]').forEach((m) => m.addEventListener('click', () => { p.a = +m.dataset.a; place(p); label(p, `透明度 ${Math.round(p.a * 100)}%`); closeMenu(); }));
+      menu.querySelector('[data-m="hide"]').addEventListener('click', () => { closeMenu(); setHidden(true); });
+    });
+  });
+  function closeMenu() { menu?.remove(); menu = null; $('#xpTray')?.classList.remove('on'); }
+  desk.addEventListener('pointerdown', (e) => { if (menu && !menu.contains(e.target) && !e.target.closest('#xpTray')) closeMenu(); });
+  $('#xpTray').addEventListener('click', (e) => {
+    e.stopPropagation(); if (menu) { closeMenu(); return; }
+    const b = desk.getBoundingClientRect(), t = e.currentTarget.getBoundingClientRect(); t; e.currentTarget.classList.add('on');
+    menu = document.createElement('div'); menu.className = 'menu'; menu.style.zIndex = 60; menu.style.minWidth = '230px';
+    menu.innerHTML = `<div class="mi">打开 xPaste<kbd>${MOD()} ⇧ V</kbd></div><div class="mi">截图<kbd>${ALT()} ⇧ A</kbd></div><div class="mi">录屏<kbd>${ALT()} ⇧ R</kbd></div>
+      <div class="sepr"></div><div class="mi new" data-m="toggle">${hidden ? '显示' : '隐藏'}全部贴图（${PINS.length}）</div>
+      <div class="sepr"></div><div class="mi">设置…<kbd>${MOD()} ,</kbd></div><div class="mi">退出 xPaste<kbd>${MOD()} Q</kbd></div>`;
+    menu.style.right = (b.right - t.right) + 'px'; menu.style.top = '28px';
+    desk.appendChild(menu);
+    menu.querySelector('[data-m="toggle"]').addEventListener('click', () => { closeMenu(); setHidden(!hidden); });
+  });
+}
+function pinCases() {
+  const r = { ...QR_ROWS[4], id: 4 };
+  const host = $('#pinHist');
+  const w = panel(host, { rows: [QR_ROWS[0], r], st: { sel: 4 }, short: true, preview: `<div class="phead"><span class="tchip"><i></i>图片</span><span>${r.img.w} × ${r.img.h}</span><span class="sp"></span><button class="btn sm">${ICON.pin}钉在屏幕上</button></div><div class="pbody"><div class="pimg" style="width:220px"><img src="${r.img.src}" style="width:100%" alt=""></div></div>` });
+  const m = document.createElement('div'); m.className = 'menu'; m.style.cssText = 'left:120px;top:150px;animation:none';
+  m.innerHTML = `<div class="mi">粘贴<kbd>↵</kbd></div><div class="mi">置顶<kbd>${MOD()} P</kbd></div><div class="mi new on">钉在屏幕上<kbd>${MOD()} ⇧ P</kbd></div><div class="mi">存为片段…<kbd>${MOD()} S</kbd></div><div class="sepr"></div><div class="mi danger">删除<kbd>${MOD()} ⌫</kbd></div>`;
+  w.appendChild(m);
+  $('#pinSet').innerHTML = `<div class="dlg"><div class="sttabs"><span>通用</span><span>记录</span><span>快捷键</span><span data-on>截图</span><span>翻译</span></div>
+    <p class="grp">贴图</p>
+    <div class="line new"><div><b>重启后恢复贴图</b><small>退出时留在屏幕上的贴图，下次启动放回原处</small></div><button class="sw" role="switch" aria-checked="true" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')"></button></div>
+    <div class="line new"><div><b>隐藏 / 显示全部贴图</b><small>全局快捷键，默认不设</small></div><span class="hk">点击录制</span></div>
+    <p class="grp">长截图</p>
+    <div class="line"><div><b>自动滚动</b><small>按 L 后自动往下滚到底；关着时自己滚，可按空格开始自动滚动</small></div><button class="sw" role="switch" aria-checked="false"></button></div></div>`;
+}
+
+/* ———————————— 主题、平台 ———————————— */
+function bindSeg(id, fn) { $(id).querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { $(id).querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b)); fn(b.dataset.v); })); }
+function renderAll() {
+  document.querySelectorAll('.k-mod').forEach((k) => k.textContent = MOD()); document.querySelectorAll('.k-alt').forEach((k) => k.textContent = ALT());
+  qrLive(); qrShot(); qrText(); cmpLive(); cmpCases(); spLive(); spCases(); deskLive(); pinCases();
+}
+bindSeg('#themeSeg', (v) => { document.documentElement.dataset.theme = v; });
+bindSeg('#osSeg', (v) => { OS = v; renderAll(); });
+renderAll();
+</script>
+</body>
+</html>

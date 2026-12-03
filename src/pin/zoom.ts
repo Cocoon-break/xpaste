@@ -6,6 +6,15 @@ const clamp = (v: number, a: number, b: number) => Math.min(Math.max(v, a), b);
 /** 窗口每边不超过的物理像素（webview 的纹理上限），同后端 `MAX_PIN_PX`。 */
 const MAX_PX = 16384;
 
+/**
+ * 页面初始缩放（URL 的 `k`，缺省或非法为 1）：缩小适配的历史贴图（长截图）可以低于 20%，原样接受，只夹在 `max` 以内；
+ * `min` 是此后缩小的下限 = min(20%, 初始缩放)，滚轮能回到打开时的大小，通用下限仍是 20%。
+ */
+export function initialZoom(raw: number, max: number): { k: number; min: number } {
+  const k = Math.min(raw > 0 && Number.isFinite(raw) ? raw : 1, max);
+  return { k, min: Math.min(0.2, k) };
+}
+
 /** 缩放上限：400%，且长边不超过 `MAX_PX` 物理像素（`dpr` 为窗口所在屏的缩放）。 */
 export const maxZoom = (w0: number, h0: number, dpr: number) => Math.min(4, MAX_PX / dpr / Math.max(w0, h0));
 
@@ -19,8 +28,9 @@ export function zoomAt(
   anchor: { x: number; y: number },
   win: { x: number; y: number; w0: number; h0: number },
   max = 4,
+  min = 0.2,
 ): { k: number; x: number; y: number; w: number; h: number } {
-  const nk0 = clamp(k * (deltaY < 0 ? 1.1 : 1 / 1.1), 0.2, max);
+  const nk0 = clamp(k * (deltaY < 0 ? 1.1 : 1 / 1.1), min, max);
   const nk = Math.abs(nk0 - 1) < 0.04 ? 1 : nk0;
   const fx = (anchor.x - win.x) / (win.w0 * k), fy = (anchor.y - win.y) / (win.h0 * k);
   const w = Math.round(win.w0 * nk), h = Math.round(win.h0 * nk);
@@ -49,3 +59,6 @@ export function wheelSteps(s: Wheel, deltaY: number, deltaMode: number, t: numbe
   const rest = acc - steps * STEP_PX;
   return { steps, next: { acc: Math.abs(rest) < STEP_PX ? rest : 0, t } };
 }
+
+/** 透明度每格 10%，夹在 20%–100%，保留一位小数（M23 规则 9）。 */
+export const nextAlpha = (a: number, steps: number) => Math.round(clamp(a + steps * 0.1, 0.2, 1) * 10) / 10;

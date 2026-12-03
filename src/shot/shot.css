@@ -228,6 +228,25 @@ kbd {
 .toast .t-ic.danger { color: var(--danger); }
 .toast .t-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
+/* 选区里的二维码提示（M22、M23 规则 15）：工具栏上方，内容单行省略 */
+.qrchip {
+  position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 4px 0 10px;
+  border-radius: 10px; background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop);
+  -webkit-backdrop-filter: blur(20px) saturate(150%); backdrop-filter: blur(20px) saturate(150%);
+  font-size: 12.5px; cursor: default;
+}
+.qrchip.pop-in { animation: chipIn 240ms var(--ease-enter) both; }
+.qrchip .ic { width: 14px; height: 14px; flex: none; }
+.qrchip .ic.q { color: var(--c-image); margin-right: 4px; }
+.qrchip .u { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; margin-right: 4px; }
+.qrchip button {
+  display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--fg); font: inherit; cursor: pointer; transition: background-color 130ms ease;
+}
+@media (hover: hover) and (pointer: fine) { .qrchip button:hover { background: var(--hover); } }
+@keyframes chipIn { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .qrchip.pop-in { animation: none; } }
+
 /* 录屏倒计时（M24）：选区中心，圆环一秒走完一圈 */
 .count { position: absolute; display: grid; place-items: center; width: 150px; height: 150px; pointer-events: none; }
 .count svg { position: absolute; inset: 0; transform: rotate(-90deg); }

@@ -3,7 +3,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use xpaste_core::{RecordDetail, RecordSummary};
+use xpaste_core::{FileEntry, Kind, RecordDetail, RecordSummary};
 
 pub fn asset_url(path: &Path) -> String {
     let mut out = String::from(if cfg!(windows) {
@@ -30,6 +30,12 @@ pub fn encode_component(s: &str) -> String {
 
 fn url(p: String) -> String {
     asset_url(Path::new(&p))
+}
+
+/// 来自文件的图片记录（没有位图）在预览里显示的那个文件：第一个文件，仍存在时（M08）。
+/// 二维码也只在这张图上找，框才对得上预览（M22 规则 13）。
+pub fn preview_image_file(kind: Kind, files: &[FileEntry]) -> Option<&FileEntry> {
+    files.first().filter(|f| kind == Kind::Image && f.exists)
 }
 
 pub fn summary_dto(mut s: RecordSummary) -> RecordSummary {
@@ -101,6 +107,7 @@ mod tests {
                 url: None,
                 file_count: None,
                 meme: None,
+                qr_count: 0,
             },
             text: None,
             truncated: false,
@@ -118,6 +125,7 @@ mod tests {
             translation: None,
             translation_lang: None,
             translation_engine: None,
+            qr: vec![],
         };
         let src = |s| detail_dto(d(s)).video.unwrap().src;
         assert_eq!(
@@ -125,5 +133,26 @@ mod tests {
             Some("asset://localhost/%2Fa%20b.mp4")
         );
         assert_eq!(src(None), None);
+    }
+
+    #[test]
+    fn preview_image_file_is_first_existing_entry_of_image_records() {
+        let f = |name: &str, exists: bool| xpaste_core::FileEntry {
+            path: format!("/x/{name}"),
+            name: name.into(),
+            ext: "png".into(),
+            size: 1,
+            exists,
+        };
+        let files = [f("a.png", true), f("b.png", true)];
+        assert_eq!(
+            preview_image_file(xpaste_core::Kind::Image, &files).map(|f| f.name.as_str()),
+            Some("a.png")
+        );
+        // 预览只看第一个文件：它不在了就没有图，不往后找
+        let gone = [f("a.png", false), f("b.png", true)];
+        assert!(preview_image_file(xpaste_core::Kind::Image, &gone).is_none());
+        assert!(preview_image_file(xpaste_core::Kind::File, &files).is_none());
+        assert!(preview_image_file(xpaste_core::Kind::Image, &[]).is_none());
     }
 }

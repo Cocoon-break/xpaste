@@ -96,24 +96,6 @@ pub fn cf_html_fragment(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(fragment).into_owned())
 }
 
-/// `CF_HDROP` 数据：20 字节 DROPFILES 头（fWide=1）+ UTF-16 路径逐个 NUL 结尾 + 结尾空串
-pub fn dropfiles(paths: &[PathBuf]) -> Vec<u8> {
-    let mut v = Vec::new();
-    v.extend(20u32.to_le_bytes());
-    v.extend([0; 12]); // pt、fNC
-    v.extend(1u32.to_le_bytes()); // fWide
-    for p in paths {
-        v.extend(
-            p.to_string_lossy()
-                .encode_utf16()
-                .chain([0])
-                .flat_map(u16::to_le_bytes),
-        );
-    }
-    v.extend([0, 0]);
-    v
-}
-
 /// `CF_HDROP`（DROPFILES）：`pFiles` 处起逐个 NUL 结尾的路径，空串结束；`fWide` 决定 UTF-16LE 还是单字节。
 pub fn parse_hdrop(bytes: &[u8]) -> Vec<PathBuf> {
     let dword = |at: usize| {
@@ -142,6 +124,23 @@ pub fn parse_hdrop(bytes: &[u8]) -> Vec<PathBuf> {
             .collect()
     };
     names.into_iter().map(PathBuf::from).collect()
+}
+
+/// `parse_hdrop` 的逆：20 字节 DROPFILES 头（`pFiles = 20`、`fWide = 1`）+ UTF-16LE 路径列表，以空串结尾。
+pub fn encode_hdrop(paths: &[PathBuf]) -> Vec<u8> {
+    let mut v = Vec::from(20u32.to_le_bytes());
+    v.extend([0; 12]); // pt、fNC
+    v.extend(1u32.to_le_bytes());
+    for p in paths {
+        v.extend(
+            p.to_string_lossy()
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes),
+        );
+    }
+    v.extend([0, 0]);
+    v
 }
 
 /// 头部声称解码后超过这个字节数（读取上限的 4 倍，200 MiB）就不解码：
@@ -509,9 +508,88 @@ pub fn is_user_input(msg: u32, injected: bool, extra_info: usize) -> bool {
         )
 }
 
+/// 要让客户区落在屏幕上 (x, y)、大小 `cx`×`cy` 时窗口外框该设的矩形 (x, y, w, h)（`set_window_rect`，M23 规则 9）：
+/// 外框 `win` 与客户区 `cli` 都是屏幕坐标的 `[left, top, right, bottom]`，四边之差是没关阴影的无边框窗口看不见的阴影边。
+/// 量不到或某边差值为负（量的瞬间窗口正在变）时那一边不补。DPI 变了以后用重新量的两个矩形再算一次。
+pub fn window_rect_for_client(
+    win: Option<[i32; 4]>,
+    cli: Option<[i32; 4]>,
+    x: i32,
+    y: i32,
+    cx: i32,
+    cy: i32,
+) -> (i32, i32, i32, i32) {
+    let [l, t, r, b] = match (win, cli) {
+        (Some(w), Some(c)) => {
+            [c[0] - w[0], c[1] - w[1], w[2] - c[2], w[3] - c[3]].map(|d| d.max(0))
+        }
+        _ => [0; 4],
+    };
+    (
+        x - l,
+        y - t,
+        cx.saturating_add(l + r),
+        cy.saturating_add(t + b),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 贴图、表情包、改字按客户区摆（M23 规则 9）：外框比客户区多出的阴影边补上，左边、上边的补在位置上；
+    /// 量不到、差值为负（量的时候窗口正在变）时不补。DPI 变了以后重新量的两个矩形（阴影边随 DPI 变宽）给出新的外框。
+    #[test]
+    fn window_rect_adds_measured_insets() {
+        // 100%：左右下各 7 px 阴影边（外框 414×307，客户区 400×300）
+        let win = Some([100, 100, 514, 407]);
+        let cli = Some([107, 100, 507, 400]);
+        assert_eq!(
+            window_rect_for_client(win, cli, 50, 60, 800, 600),
+            (43, 60, 814, 607)
+        );
+        // 挪到 200% 的屏后重新量：阴影边变成 14 px
+        let win = Some([2000, 100, 2828, 714]);
+        let cli = Some([2014, 100, 2814, 700]);
+        assert_eq!(
+            window_rect_for_client(win, cli, 2014, 100, 800, 600),
+            (2000, 100, 828, 614)
+        );
+        // 没有阴影边（关了阴影或系统不画）
+        let r = Some([0, 0, 400, 300]);
+        assert_eq!(
+            window_rect_for_client(r, r, 10, 20, 640, 480),
+            (10, 20, 640, 480)
+        );
+        // 负坐标的屏（主屏左上方）：只看差值
+        let win = Some([-1920, -300, -1506, 7]);
+        let cli = Some([-1913, -300, -1513, 0]);
+        assert_eq!(
+            window_rect_for_client(win, cli, -1913, -300, 400, 300),
+            (-1920, -300, 414, 307)
+        );
+        // 外框比客户区小（量的瞬间窗口正在变）：不补，也不缩小
+        assert_eq!(
+            window_rect_for_client(
+                Some([0, 0, 390, 290]),
+                Some([0, 0, 400, 300]),
+                0,
+                0,
+                400,
+                300
+            ),
+            (0, 0, 400, 300)
+        );
+        // 量不到（窗口已失效）
+        assert_eq!(
+            window_rect_for_client(None, Some([0, 0, 400, 300]), 5, 5, 400, 300),
+            (5, 5, 400, 300)
+        );
+        assert_eq!(
+            window_rect_for_client(Some([0, 0, 414, 307]), None, 5, 5, 400, 300),
+            (5, 5, 400, 300)
+        );
+    }
 
     /// 滚轮与按下算用户输入；移动、松开、注入的、带本进程标记的不算（M23 规则 13）
     #[test]
@@ -673,9 +751,14 @@ mod tests {
         );
     }
     #[test]
-    fn dropfiles_roundtrip() {
+    fn encode_hdrop_round_trips_with_parse() {
         let p = PathBuf::from(r"C:\a\表情包.gif");
-        assert_eq!(parse_hdrop(&dropfiles(std::slice::from_ref(&p))), [p]);
+        assert_eq!(parse_hdrop(&encode_hdrop(std::slice::from_ref(&p))), [p]);
+        let p = vec![
+            PathBuf::from(r"C:\临时\长截图-1.png"),
+            PathBuf::from(r"C:\临时\长截图-2.png"),
+        ];
+        assert_eq!(parse_hdrop(&encode_hdrop(&p)), p);
     }
     #[test]
     fn parse_hdrop_wide_and_ansi() {

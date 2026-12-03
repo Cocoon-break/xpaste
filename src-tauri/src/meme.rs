@@ -717,7 +717,7 @@ fn file_flavors(paths: &[PathBuf]) -> Vec<xpaste_core::Flavor> {
     vec![xpaste_core::Flavor {
         item: 0,
         format: "CF_HDROP".into(),
-        data: xpaste_platform::winfmt::dropfiles(paths),
+        data: xpaste_platform::winfmt::encode_hdrop(paths),
     }]
 }
 

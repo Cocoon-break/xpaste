@@ -30,6 +30,7 @@ export const mk = (kind: Kind, title: string, app: string | null, ago: number, e
   image: null,
   video: null,
   ocrText: null,
+  qr: [],
   translation: null,
   translationLang: null,
   translationEngine: null,
@@ -37,6 +38,7 @@ export const mk = (kind: Kind, title: string, app: string | null, ago: number, e
   url: null,
   fileCount: null,
   meme: null,
+  qrCount: 0,
   ...extra,
 });
 
@@ -47,6 +49,7 @@ const withCounts = (d: Demo): Demo => ({
   url: d.kind === 'link' ? d.text : null,
   fileCount: d.kind === 'file' ? d.files.length : null,
   meme: null,
+  qrCount: 0,
 });
 
 const img = (file: string, w: number, h: number, ocr: string | null, bytes: number): Extra => ({

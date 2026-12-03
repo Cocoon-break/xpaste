@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import type { RecordSummary } from './api/types.ts';
 import { rel, type Filter } from './format.ts';
 import {
-  armUndo, canUndo, counts, cycleFilter, ensureSelection, groupOf, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, rangeIds, snippetTextChange, tabFilters, visible,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groupOf, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, rangeIds, snippetTextChange, tabFilters, visible,
 } from './view.ts';
 
 const mk = (id: number, over: Partial<RecordSummary>): RecordSummary => ({
   id, kind: 'text', title: '', app: null, copiedAt: 0, uses: 0, pinned: false,
-  size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, lines: null, url: null, fileCount: null, meme: null, ...over,
+  size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, lines: null, url: null, fileCount: null, meme: null, qrCount: 0, ...over,
 });
 
 test('visible：分类 ∩ 搜索 → 置顶优先、时间倒序', () => {
@@ -200,4 +200,11 @@ test('meme category hidden when off', () => {
   assert.equal(cycleFilter('text', -1, true), 'meme');
   assert.equal(cycleFilter('snip', 1, false), 'text');
   assert.equal(cycleFilter('text', -1, false), 'snip');
+});
+
+test('collageable：至少两条且全是图片（M09 规则 8）', () => {
+  const img = (id: number) => mk(id, { kind: 'image' });
+  assert.equal(collageable([img(1), img(2)]), true);
+  assert.equal(collageable([img(1)]), false);
+  assert.equal(collageable([img(1), mk(2, {})]), false);
 });

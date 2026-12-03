@@ -179,6 +179,8 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
             "translateHotkey",
             old.translate_hotkey != new.translate_hotkey,
         ),
+        ("pinsHotkey", old.pins_hotkey != new.pins_hotkey),
+        ("restorePins", old.restore_pins != new.restore_pins),
         ("lineHotkey", old.line_hotkey != new.line_hotkey),
         ("lineStyle", old.line_style != new.line_style),
         ("lineEnabled", old.line_enabled != new.line_enabled),
@@ -209,8 +211,8 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HotkeyAction {
-    /// 唤起、截图、录屏或翻译快捷键改了：先注册新的四个，失败则恢复旧的四个并返回
-    /// `HotkeyTaken` / `ShotHotkeyTaken` / `RecHotkeyTaken` / `TranslateHotkeyTaken`，不保存
+    /// 唤起、截图、录屏、翻译或贴图快捷键改了：先注册新的五个，失败则恢复旧的五个并返回
+    /// `HotkeyTaken` / `ShotHotkeyTaken` / `RecHotkeyTaken` / `TranslateHotkeyTaken` / `PinsHotkeyTaken`，不保存
     Register,
     /// 没改但唤起快捷键启动时注册失败过，或截图、录屏、翻译快捷键没注册上：保存之后顺带重试，失败不算保存失败
     RetryBestEffort,
@@ -237,6 +239,7 @@ fn hotkeys_changed(changed: &[&str]) -> bool {
         "shotHotkey",
         "recHotkey",
         "translateHotkey",
+        "pinsHotkey",
         "lineHotkey",
         "lineEnabled",
         "beltHotkey",
@@ -273,10 +276,10 @@ fn set_autostart(app: &AppHandle, on: bool) {
     }
 }
 
-/// 注册九个快捷键。
+/// 注册十个快捷键。
 type RegisterFn<'a> = dyn FnMut(&Keys) -> Result<(), AppError> + 'a;
 
-/// 校验 → 快捷键改了就注册新的唤起、截图、录屏、翻译与便签快捷键（失败恢复旧的五个）→ 持久化（失败也恢复）；返回变化的字段名。
+/// 校验 → 快捷键改了就注册新的唤起、截图、录屏、翻译、贴图与 Pro 各快捷键（失败恢复旧的）→ 持久化（失败也恢复）；返回变化的字段名。
 /// `register(Keys)` 是唯一注入点（正式为 `hotkey::register`），测试借此模拟快捷键被占用。
 pub fn commit_settings(
     state: &AppState,
@@ -363,6 +366,7 @@ pub fn save_settings(
         shot_hotkey,
         rec_hotkey,
         tr_hotkey,
+        pins_hotkey,
         line_hotkey,
         belt_hotkey,
         mixer_hotkey,
@@ -373,6 +377,7 @@ pub fn save_settings(
         settings.shot_hotkey.clone(),
         settings.rec_hotkey.clone(),
         settings.translate_hotkey.clone(),
+        settings.pins_hotkey.clone(),
         settings.effective_line_hotkey().to_owned(),
         settings.effective_belt_hotkey().to_owned(),
         settings.effective_mixer_hotkey().to_owned(),
@@ -383,11 +388,12 @@ pub fn save_settings(
         let s = state.settings();
         (s.belt_enabled, s.belt_auto)
     };
-    let (appearance, launch, ocr_on, upd_on) = (
+    let (appearance, launch, ocr_on, upd_on, restore_pins) = (
         settings.appearance,
         settings.launch_at_login,
         settings.ocr_enabled,
         settings.update_check,
+        settings.restore_pins,
     );
     let changed = commit_settings(&state, settings, |k| crate::hotkey::register(&app, k))
         // 注册失败时 register 恢复了旧的快捷键，传送带开着的话把退回快捷键也补回来
@@ -397,6 +403,7 @@ pub fn save_settings(
         shot_missing,
         rec_missing,
         tr_missing,
+        pins_missing,
         line_missing,
         belt_missing,
         mixer_missing,
@@ -407,6 +414,7 @@ pub fn save_settings(
         &shot_hotkey,
         &rec_hotkey,
         &tr_hotkey,
+        &pins_hotkey,
         &line_hotkey,
         &belt_hotkey,
         &mixer_hotkey,
@@ -419,6 +427,7 @@ pub fn save_settings(
         shot_missing
             || rec_missing
             || tr_missing
+            || pins_missing
             || line_missing
             || belt_missing
             || mixer_missing
@@ -447,6 +456,7 @@ pub fn save_settings(
                         shot: &shot_hotkey,
                         rec: &rec_hotkey,
                         translate: &tr_hotkey,
+                        pins: &pins_hotkey,
                         line: &line_hotkey,
                         belt: &belt_hotkey,
                         mixer: &mixer_hotkey,
@@ -540,6 +550,10 @@ pub fn save_settings(
     // 打开“自动检查更新”后立刻查一次（M28 规则 1）
     if changed.contains(&"updateCheck") && upd_on {
         crate::update::check_now(&app);
+    }
+    // 打开“重启后恢复贴图”后立刻存一次屏幕上已有的贴图，不等下次贴图变化（M23 规则 9、M15）
+    if changed.contains(&"restorePins") && restore_pins {
+        crate::pins::schedule_save(&app);
     }
     // 回填线程自己再看 ocrEnabled 与 ocrBackfill 是否都开着
     if changed.contains(&"ocrEnabled") || changed.contains(&"ocrBackfill") {
@@ -810,6 +824,8 @@ mod tests {
             rec_quality: xpaste_core::RecQuality::High,
             rec_fps: 60,
             translate_hotkey: "Alt+Shift+U".into(),
+            pins_hotkey: "Alt+Shift+H".into(),
+            restore_pins: false,
             line_hotkey: "Alt+Shift+J".into(),
             ..Settings::default()
         };
@@ -838,6 +854,8 @@ mod tests {
                 "recQuality",
                 "recFps",
                 "translateHotkey",
+                "pinsHotkey",
+                "restorePins",
                 "lineHotkey"
             ]
         );
@@ -1029,6 +1047,47 @@ mod tests {
     }
 
     #[test]
+    fn pins_hotkey_change_restores_all_five_on_failure() {
+        let state = AppState::for_test();
+        let old = state.settings().clone();
+        let new = Settings {
+            pins_hotkey: "Alt+Shift+H".into(),
+            ..Settings::default()
+        };
+        let mut calls = Vec::new();
+        let r = commit_settings(&state, new, |k| {
+            calls.push([k.panel, k.shot, k.rec, k.translate, k.pins].map(String::from));
+            if k.pins == "Alt+Shift+H" {
+                Err(AppError::PinsHotkeyTaken)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(r, Err(AppError::PinsHotkeyTaken)));
+        assert_eq!(*state.settings(), old);
+        let [p, s, r, t] = [
+            &old.hotkey,
+            &old.shot_hotkey,
+            &old.rec_hotkey,
+            &old.translate_hotkey,
+        ]
+        .map(Clone::clone);
+        assert_eq!(
+            calls,
+            [
+                [
+                    p.clone(),
+                    s.clone(),
+                    r.clone(),
+                    t.clone(),
+                    "Alt+Shift+H".into()
+                ],
+                [p, s, r, t, String::new()]
+            ]
+        );
+    }
+
+    #[test]
     fn unchanged_hotkey_is_not_reregistered() {
         let state = normalized_state();
         let new = Settings {
@@ -1086,6 +1145,7 @@ pub struct HotkeyStatus {
     shot: bool,
     rec: bool,
     translate: bool,
+    pins: bool,
     line: bool,
     belt: bool,
     mixer: bool,
@@ -1095,12 +1155,13 @@ pub struct HotkeyStatus {
 
 #[tauri::command]
 pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus {
-    let (shot, rec, tr, line, belt, mixer, meme, edit) = {
+    let (shot, rec, tr, pins, line, belt, mixer, meme, edit) = {
         let s = state.settings();
         (
             s.shot_hotkey.clone(),
             s.rec_hotkey.clone(),
             s.translate_hotkey.clone(),
+            s.pins_hotkey.clone(),
             s.effective_line_hotkey().to_owned(),
             s.effective_belt_hotkey().to_owned(),
             s.effective_mixer_hotkey().to_owned(),
@@ -1108,13 +1169,15 @@ pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus
             s.effective_edit_hotkey().to_owned(),
         )
     };
-    let (shot, rec, translate, line, belt, mixer, meme, edit) =
-        crate::hotkey::unregistered(&app, &shot, &rec, &tr, &line, &belt, &mixer, &meme, &edit);
+    let (shot, rec, translate, pins, line, belt, mixer, meme, edit) = crate::hotkey::unregistered(
+        &app, &shot, &rec, &tr, &pins, &line, &belt, &mixer, &meme, &edit,
+    );
     HotkeyStatus {
         panel: crate::tray::hotkey_failed(),
         shot,
         rec,
         translate,
+        pins,
         line,
         belt,
         mixer,

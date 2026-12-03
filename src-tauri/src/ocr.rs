@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use image::ImageReader;
 use tauri::{AppHandle, Manager};
-use xpaste_core::detect;
 use xpaste_core::ocr_state::{EMPTY, FAILED, PENDING, SKIPPED, TEXT, UNSUPPORTED};
+use xpaste_core::{QrCode, detect};
 use xpaste_platform::OcrError;
 
 use crate::events::{RECORD_UPDATED, emit_summary};
@@ -27,6 +27,8 @@ const MAX_SIDE: u32 = 8000;
 const MAX_IMAGES: usize = 10;
 /// 交给引擎前缩到的长边
 const OCR_SIDE: u32 = 2000;
+/// 一条记录最多保留的二维码个数（M22）
+const MAX_CODES: usize = 20;
 const MIN_CONFIDENCE: f32 = 0.3;
 /// 软超时：只记日志。macOS 每个进程首次调用要加载模型（约 8 s），慢但成功的结果照常记录
 const SLOW: Duration = Duration::from_secs(10);
@@ -206,7 +208,7 @@ pub fn start(app: AppHandle) -> Handle {
     h
 }
 
-/// 处理一张；返回是否调用了识别引擎或改了状态（回填据此歇 500 ms，引擎不可用时成批改“不支持”也不刷屏）。
+/// 处理一张；返回是否调用了识别引擎、找过二维码或改了状态（回填据此歇 500 ms，引擎不可用时成批改“不支持”也不刷屏）。
 fn process(app: &AppHandle, supported: bool, id: i64) -> bool {
     let state = app.state::<AppState>();
     // 只处理待识别、已跳过、本机不支持的：重复入队或已被处理、已删除的直接丢弃
@@ -231,17 +233,37 @@ fn process(app: &AppHandle, supported: bool, id: i64) -> bool {
     };
     let ms = t0.elapsed().as_millis();
     log::info!("ocr id={id} state={k} ms={ms}");
-    if k == prior {
-        return ran;
+    // 二维码（M22）：识别开着就找，不依赖文字识别本机是否支持
+    let (codes, scanned) = if enabled {
+        find_codes(&state, id)
+    } else {
+        (Vec::new(), false)
+    };
+    let mut changed = false;
+    if !codes.is_empty() {
+        let written = state.store().set_qr(id, &codes);
+        match written {
+            Ok(w) => {
+                if w {
+                    log::info!("ocr id={id} qr={}", codes.len());
+                }
+                changed |= w;
+            }
+            Err(e) => log::warn!("ocr id={id} 二维码写入失败：{e}"),
+        }
     }
-    // 记录在识别期间被删除时 set_ocr 返回 false，结果丢弃。先绑定再 match：store 锁在本语句末释放，emit 不在锁内
-    let written = state.store().set_ocr(id, k, text.as_deref());
-    match written {
-        Ok(true) => emit_summary(app, RECORD_UPDATED, id),
-        Ok(false) => {}
-        Err(e) => log::warn!("ocr id={id} 写入失败：{e}"),
+    if k != prior {
+        // 记录在识别期间被删除时 set_ocr 返回 false，结果丢弃。先绑定再 match：store 锁在本语句末释放，emit 不在锁内
+        let written = state.store().set_ocr(id, k, text.as_deref());
+        match written {
+            Ok(w) => changed |= w,
+            Err(e) => log::warn!("ocr id={id} 写入失败：{e}"),
+        }
     }
-    true
+    if changed {
+        emit_summary(app, RECORD_UPDATED, id);
+    }
+    k != prior || ran || scanned
 }
 
 /// 按内容识别格式读尺寸（只读文件头），不信扩展名。
@@ -304,6 +326,69 @@ fn recognize(state: &AppState, id: i64) -> (u8, Option<String>, bool) {
     (worst, None, ran)
 }
 
+/// 找预览里那张图的二维码（M22 规则 13）：位图记录找 `images/<id>.png`，来自文件的图片记录找预览显示的文件；
+/// 文件记录不找（预览里没有码的区块，多张图的坐标也合不到一起）。长图分块找（`detect_qr_tiled`）。
+/// 过大的图跳过，失败只记类别。第二项为是否真的解码过图片（回填据此歇口气）。
+fn find_codes(state: &AppState, id: i64) -> (Vec<QrCode>, bool) {
+    let Some(path) = qr_source(state, id).filter(|p| !too_big(p)) else {
+        return (Vec::new(), false);
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return (Vec::new(), false);
+    };
+    let found = detect_with_retry(
+        || xpaste_platform::detect_qr_tiled(&bytes, OCR_SIDE),
+        || std::thread::sleep(QR_RETRY_PAUSE),
+    );
+    match found {
+        Some(mut codes) => {
+            codes.truncate(MAX_CODES);
+            (codes, true)
+        }
+        None => {
+            log::info!("ocr id={id} 二维码识别失败 {QR_ATTEMPTS} 次，不再找");
+            (Vec::new(), true)
+        }
+    }
+}
+
+/// 找码失败（Windows 找码子进程启动失败、超时、崩溃）时，同一次处理里一共试几次（M22 规则 13）：
+/// 杀毒软件头一回扫描本程序这类临时原因第二次多半就好；每次都崩的图也只试这么多次，不会一直重试。
+const QR_ATTEMPTS: u32 = 2;
+/// 两次之间歇多久
+const QR_RETRY_PAUSE: Duration = Duration::from_secs(2);
+
+/// 找码，失败时歇一下再试，最多 `QR_ATTEMPTS` 次（`detect`、`pause` 注入以便单测）；都失败时为 `None`。
+/// 找到 0 个码不算失败，不重试。
+fn detect_with_retry<E>(
+    mut detect: impl FnMut() -> Result<Vec<QrCode>, E>,
+    mut pause: impl FnMut(),
+) -> Option<Vec<QrCode>> {
+    for attempt in 1..=QR_ATTEMPTS {
+        match detect() {
+            Ok(codes) => return Some(codes),
+            Err(_) if attempt < QR_ATTEMPTS => pause(),
+            Err(_) => {}
+        }
+    }
+    None
+}
+
+/// 预览里显示的那张图：位图，或来自文件的图片记录的第一个文件（同 `get_record`）。
+fn qr_source(state: &AppState, id: i64) -> Option<PathBuf> {
+    let bitmap = state.data_dir.join("images").join(format!("{id}.png"));
+    if bitmap.exists() {
+        return Some(bitmap);
+    }
+    let d = state.store().detail(id).ok()??;
+    crate::assets::preview_image_file(d.summary.kind, &d.files).map(|f| PathBuf::from(&f.path))
+}
+
+fn too_big(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES)
+        || dimensions(path).is_some_and(|(w, h)| w.max(h) > MAX_SIDE)
+}
+
 /// 多张都没有文字时的状态合并：识别失败 > 本机不支持 > 已跳过 > 无文字
 fn fold_state(a: u8, b: u8) -> u8 {
     const ORDER: [u8; 4] = [EMPTY, SKIPPED, UNSUPPORTED, FAILED];
@@ -313,9 +398,7 @@ fn fold_state(a: u8, b: u8) -> u8 {
 
 /// 单张：`Ok(Some)` 有文字，`Ok(None)` 无文字，`Err(状态)` 为跳过 / 不支持 / 失败。
 fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
-    let too_big = std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES)
-        || dimensions(path).is_some_and(|(w, h)| w.max(h) > MAX_SIDE);
-    if too_big {
+    if too_big(path) {
         return Err(SKIPPED);
     }
     match xpaste_platform::ocr_png(path, OCR_SIDE) {
@@ -340,6 +423,26 @@ fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 找码失败只再试一次：临时失败第二次找到；每次都失败的图一共只试 2 次；没有码不算失败（M22 规则 13）
+    #[test]
+    fn qr_retry_is_bounded() {
+        let run = |results: Vec<Result<Vec<QrCode>, ()>>| {
+            let (mut calls, mut pauses) = (0, 0);
+            let mut it = results.into_iter();
+            let got = detect_with_retry(
+                || {
+                    calls += 1;
+                    it.next().unwrap_or(Err(()))
+                },
+                || pauses += 1,
+            );
+            (got.map(|c| c.len()), calls, pauses)
+        };
+        assert_eq!(run(vec![Ok(vec![])]), (Some(0), 1, 0));
+        assert_eq!(run(vec![Err(()), Ok(vec![])]), (Some(0), 2, 1));
+        assert_eq!(run(vec![Err(()); 10]), (None, 2, 1));
+    }
 
     #[test]
     fn fold_state_prefers_failed_then_unsupported_then_skipped() {

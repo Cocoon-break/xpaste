@@ -2,10 +2,13 @@
 
 pub mod autoscroll;
 pub mod capture;
+pub mod collage;
 pub mod detect;
 pub mod error;
 pub mod model;
+pub mod orient;
 pub mod pinyin;
+pub mod split;
 pub mod stitch;
 #[cfg(feature = "store")]
 pub mod store;

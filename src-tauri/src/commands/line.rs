@@ -981,6 +981,7 @@ mod tests {
                 url: None,
                 file_count: None,
                 meme: None,
+                qr_count: 0,
             },
             text: None,
             truncated: false,
@@ -992,6 +993,7 @@ mod tests {
             translation: None,
             translation_lang: None,
             translation_engine: None,
+            qr: Vec::new(),
         }
     }
 

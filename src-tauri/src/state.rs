@@ -108,7 +108,10 @@ impl AppState {
     /// 测试用：内存数据库、无人接收的补全通道、没有识别线程的队列。
     #[cfg(test)]
     pub fn for_test() -> Self {
-        let dir = std::env::temp_dir().join(format!("xpaste-app-test-{}", std::process::id()));
+        // 每次调用独立目录：内存库的记录 id 都从 1 起，共用目录会让并行测试互相覆盖 images/<id>.png。
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xpaste-app-test-{}-{n}", std::process::id()));
         let store = Store::open_in_memory(&dir).expect("内存数据库");
         Self::new(
             Settings::default(),

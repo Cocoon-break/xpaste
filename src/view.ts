@@ -134,6 +134,9 @@ export const isTextKind = (k: RecordSummary['kind']): boolean => k === 'text' ||
 /** 选中的这几条能不能合并粘贴（M09 规则 8）：都是文字类（含这几类的片段），图片、视频、文件不行 */
 export const mergeable = (rs: RecordSummary[]): boolean => rs.length > 0 && rs.every((r) => isTextKind(r.kind));
 
+/** 选中的这几条能不能拼成一张图（M09 规则 8）：至少 2 条，且全是图片 */
+export const collageable = (rs: RecordSummary[]): boolean => rs.length >= 2 && rs.every((r) => r.kind === 'image');
+
 /** Shift 连选（M25 规则 6）：从锚点到 `to` 的连续几行，顺序从锚点往 `to`（就是合并粘贴的先后）；往回按会收回 */
 export const extendRange = (vis: RecordSummary[], anchor: number, to: number): number[] => {
   const ids = rangeIds(vis, anchor, to);

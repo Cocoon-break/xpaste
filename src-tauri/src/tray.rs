@@ -21,8 +21,9 @@ struct Handles {
     /// “停止录制”：只在录制中插在第一项（M24）
     rec_stop: MenuItem<Wry>,
     version: MenuItem<Wry>,
-    translate: MenuItem<Wry>,
-    /// “改字…”“表情包制作…”“改字设置…”：各自开着时依次插在“翻译…”后面
+    /// “隐藏 / 显示全部贴图（n）”（M23 规则 9）
+    pins: MenuItem<Wry>,
+    /// “改字…”“表情包制作…”“改字设置…”：各自开着时依次插在“隐藏全部贴图”后面
     edit: MenuItem<Wry>,
     meme: MenuItem<Wry>,
     edit_settings: MenuItem<Wry>,
@@ -61,6 +62,15 @@ pub fn meme_label(hotkey_label: &str) -> String {
         "表情包制作…".into()
     } else {
         format!("表情包制作…（{hotkey_label}）")
+    }
+}
+
+/// 菜单“隐藏全部贴图（n）”或“显示全部贴图（n）”；没有贴图时为“隐藏全部贴图”（菜单项禁用）。
+pub fn pins_label(n: usize, hidden: bool) -> String {
+    match (n, hidden) {
+        (0, _) => "隐藏全部贴图".into(),
+        (n, true) => format!("显示全部贴图（{n}）"),
+        (n, false) => format!("隐藏全部贴图（{n}）"),
     }
 }
 
@@ -105,6 +115,16 @@ pub fn set_paused(app: &AppHandle, on: bool) {
         if let Err(e) = r {
             log::warn!("更新托盘图标失败：{e}");
         }
+    }
+}
+
+/// 贴图张数或隐藏状态变化：换菜单文字，没有贴图时禁用。
+pub fn set_pins(n: usize, hidden: bool) {
+    set_text(|h| &h.pins, &pins_label(n, hidden));
+    if let Some(h) = TRAY.get()
+        && let Err(e) = h.pins.set_enabled(n > 0)
+    {
+        log::warn!("更新托盘菜单可用状态失败：{e}");
     }
 }
 
@@ -176,7 +196,7 @@ pub fn refresh_menu(app: &AppHandle) {
     let update = || -> tauri::Result<()> {
         h.meme.set_text(meme_label(&key))?;
         let items = h.menu.items()?;
-        let after = items.iter().position(|i| i.id() == h.translate.id());
+        let after = items.iter().position(|i| i.id() == h.pins.id());
         let mut at = after.map_or(0, |i| i + 1);
         for (item, on) in [(&h.edit, edit), (&h.meme, meme), (&h.edit_settings, edit)] {
             let shown = h.menu.get(item.id()).is_some();
@@ -228,6 +248,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "导出日志", true, None::<&str>)?;
     let translate = MenuItem::with_id(app, "translate", "翻译…", true, None::<&str>)?;
+    let pins = MenuItem::with_id(app, "pins", pins_label(0, false), false, None::<&str>)?;
     let version = MenuItem::with_id(
         app,
         "version",
@@ -247,6 +268,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             &open,
             &PredefinedMenuItem::separator(app)?,
             &translate,
+            &pins,
             &PredefinedMenuItem::separator(app)?,
             &pause,
             &clear,
@@ -287,6 +309,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             }
             // 输入卡片（M26 规则 20）
             "translate" => crate::trcard::open_input(app),
+            "pins" => crate::shot::toggle_pins(app),
             "rec-stop" => crate::rec::stop(app),
             "meme" => {
                 // 空白打开不读库，也不会失败
@@ -333,9 +356,9 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         menu,
         open,
         pause,
+        pins,
         rec_stop,
         version,
-        translate,
         edit,
         meme,
         edit_settings,
@@ -354,6 +377,9 @@ mod tests {
         assert_eq!(open_label("⌘ + Shift + V"), "打开 xPaste（⌘ + Shift + V）");
         assert_eq!(pause_label(true), "继续记录");
         assert_eq!(pause_label(false), "暂停记录");
+        assert_eq!(pins_label(2, false), "隐藏全部贴图（2）");
+        assert_eq!(pins_label(2, true), "显示全部贴图（2）");
+        assert_eq!(pins_label(0, false), "隐藏全部贴图");
         assert_eq!(version_label("0.1.0"), "xPaste 0.1.0");
         assert_eq!(update_label("0.8.0"), "下载新版本 0.8.0…");
         assert_eq!(rec_stop_label("⌥ + Shift + R"), "停止录制（⌥ + Shift + R）");

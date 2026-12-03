@@ -62,6 +62,8 @@ test('保存失败的快捷键错误落到对应录制框（出错标签跟着�
   assert.equal(errorControl('invalidSettings', '翻译快捷键至少需要包含 Mod 或 Alt'), 'trHotkey');
   assert.equal(errorControl('lineHotkeyTaken', '便签快捷键已被其他应用占用，请换一个'), 'lineHotkey');
   assert.equal(errorControl('invalidSettings', '便签快捷键不能与唤起快捷键相同'), 'lineHotkey');
+  assert.equal(errorControl('pinsHotkeyTaken', '贴图快捷键已被其他应用占用，请换一个'), 'pinsHotkey');
+  assert.equal(errorControl('invalidSettings', '贴图快捷键不能与翻译快捷键相同'), 'pinsHotkey');
   // 其余错误走提示条
   assert.equal(errorControl('invalidSettings', '请输入 2 到 99 之间的整数'), null);
   assert.equal(errorControl('internal', '录屏快捷键'), null);

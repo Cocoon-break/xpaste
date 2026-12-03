@@ -105,15 +105,326 @@ pub fn ocr_png(path: &Path, max_side_px: u32) -> Result<Option<OcrText>, OcrErro
     ocr_png_bytes(&bytes, max_side_px)
 }
 
-/// 解码图片字节（按内容识别格式）并把长边缩到 `max_side` 以内（不放大），RGBA8。
+/// 解码图片字节（按内容识别格式，按 EXIF 方向摆正：识别结果与二维码框对得上预览）并把长边缩到 `max_side` 以内（不放大），RGBA8。
 fn load_rgba(bytes: &[u8], max_side: u32) -> Result<image::RgbaImage, OcrError> {
-    let img = image::load_from_memory(bytes).map_err(|_| OcrError::Decode)?;
-    let img = if img.width().max(img.height()) > max_side {
-        img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+    let img = xpaste_core::orient::load_oriented(bytes).map_err(|_| OcrError::Decode)?;
+    Ok(shrink(img, max_side, max_side))
+}
+
+/// 等比缩到 `max_w`×`max_h` 以内（不放大），RGBA8。
+fn shrink(img: image::DynamicImage, max_w: u32, max_h: u32) -> image::RgbaImage {
+    if img.width() > max_w || img.height() > max_h {
+        img.resize(max_w, max_h, image::imageops::FilterType::Triangle)
+            .to_rgba8()
     } else {
-        img
+        img.to_rgba8()
+    }
+}
+
+/// 识别选区或图片 PNG 里的二维码：长边缩到 `max_side` 以内整张找（截图找码用）。阻塞，只在工作线程调用；返回的码未排序（M22）。
+pub fn detect_qr(png: &[u8], max_side_px: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    Ok(qr_batch(vec![load_rgba(png, max_side_px)?])?
+        .pop()
+        .unwrap_or_default())
+}
+
+/// 一批图（一张图的各块）找码，结果与输入一一对应。macOS 逐张走 Vision；Windows 整批交给一个子进程
+/// 用 rqrr 解（`windows::decode_qr_in_child`），解码崩溃只算这张图失败，不带走应用（M22 规则 13）。
+#[cfg(not(windows))]
+fn qr_batch(imgs: Vec<image::RgbaImage>) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    imgs.iter().map(detect_qr_rgba).collect()
+}
+
+#[cfg(windows)]
+fn qr_batch(imgs: Vec<image::RgbaImage>) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    windows::decode_qr_in_child(imgs.iter().map(image::imageops::grayscale).collect())
+}
+
+/// 长图：长边超过短边 2 倍
+fn qr_long(w: u32, h: u32) -> bool {
+    w.max(h) > w.min(h).saturating_mul(2)
+}
+
+/// 一张长图最多分几块找码
+const QR_MAX_TILES: u32 = 12;
+
+/// 长图分块找码的块（`[x, y, 宽, 高]`，像素），不是长图时为整张一块。块沿长边排、宽（或高）同短边，
+/// 长约为短边的 1.5 倍、相邻重叠至少 1/4（码落在接缝上也有一块整个包住它）；块数超过 `QR_MAX_TILES` 时加长每块。
+pub fn qr_tiles(w: u32, h: u32) -> Vec<[u32; 4]> {
+    if w == 0 || h == 0 || !qr_long(w, h) {
+        return vec![[0, 0, w, h]];
+    }
+    let (short, long) = (w.min(h), w.max(h));
+    // 块长 ≥ 长边 / 9 时，步长取块长 3/4 最多 12 块
+    let tile = (short + short / 2).max(long.div_ceil(9)).min(long);
+    let step = (tile * 3 / 4).max(1);
+    let n = ((long - tile).div_ceil(step) + 1).min(QR_MAX_TILES);
+    (0..n)
+        .map(|i| {
+            let p = if n == 1 {
+                0
+            } else {
+                (u64::from(long - tile) * u64::from(i) / u64::from(n - 1)) as u32
+            };
+            if w > h {
+                [p, 0, tile, h]
+            } else {
+                [0, p, w, tile]
+            }
+        })
+        .collect()
+}
+
+/// 块内相对块宽高的码位置换成相对整张图（`whole` 为整张宽高）。
+fn tile_to_whole(c: xpaste_core::QrCode, t: [u32; 4], whole: (u32, u32)) -> xpaste_core::QrCode {
+    let (tx, ty, tw, th) = (t[0] as f32, t[1] as f32, t[2] as f32, t[3] as f32);
+    let (w, h) = (whole.0 as f32, whole.1 as f32);
+    xpaste_core::QrCode {
+        x: (tx + c.x * tw) / w,
+        y: (ty + c.y * th) / h,
+        w: c.w * tw / w,
+        h: c.h * th / h,
+        text: c.text,
+    }
+}
+
+/// 图片记录找二维码（文字识别线程用，M22 规则 13）。普通图片长边缩到 `max_side` 以内整张找；
+/// 长图（长边超过短边 2 倍，如长截图）改为短边缩到 `max_side` 以内、按 `qr_tiles` 分块逐块找，
+/// 免得整张按长边缩小后码的小格只剩一两个像素；坐标换回整张图的 0–1 比例，内容相同的只留第一个。
+/// 阻塞，只在工作线程调用；返回的码未排序。
+pub fn detect_qr_tiled(bytes: &[u8], max_side: u32) -> Result<Vec<xpaste_core::QrCode>, OcrError> {
+    let img = xpaste_core::orient::load_oriented(bytes).map_err(|_| OcrError::Decode)?;
+    let img = if qr_long(img.width(), img.height()) {
+        let k = f64::from(max_side) / f64::from(img.width().min(img.height()));
+        let fit = |v: u32| ((f64::from(v) * k).round() as u32).max(1);
+        if k < 1.0 {
+            let (w, h) = (fit(img.width()), fit(img.height()));
+            shrink(img, w, h)
+        } else {
+            img.to_rgba8()
+        }
+    } else {
+        shrink(img, max_side, max_side)
     };
-    Ok(img.to_rgba8())
+    let whole = img.dimensions();
+    let tiles = qr_tiles(whole.0, whole.1);
+    let found = if tiles.len() == 1 {
+        qr_batch(vec![img])?.concat()
+    } else {
+        let parts = tiles
+            .iter()
+            .map(|t| image::imageops::crop_imm(&img, t[0], t[1], t[2], t[3]).to_image())
+            .collect();
+        qr_batch(parts)?
+            .into_iter()
+            .zip(&tiles)
+            .flat_map(|(codes, &t)| codes.into_iter().map(move |c| tile_to_whole(c, t, whole)))
+            .collect()
+    };
+    let mut out: Vec<xpaste_core::QrCode> = Vec::new();
+    for c in found {
+        if !out.iter().any(|o| o.text == c.text) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// 纯 Rust 二维码解码（rqrr）：Windows 在找码子进程里用它（`qr_child_main`），macOS 也编译以便单测。
+/// 坐标为 `grid.bounds` 四个角点的外接矩形，换算成相对图片宽高的 0–1 比例（M22）。
+pub fn decode_qr_rqrr(img: &image::RgbaImage) -> Vec<xpaste_core::QrCode> {
+    rqrr_codes(&image::imageops::grayscale(img))
+}
+
+fn rqrr_codes(gray: &image::GrayImage) -> Vec<xpaste_core::QrCode> {
+    let (w, h) = (gray.width() as f32, gray.height() as f32);
+    rqrr::PreparedImage::prepare(gray.clone())
+        .detect_grids()
+        .into_iter()
+        .filter_map(|g| {
+            let (_, text) = g.decode().ok()?;
+            let xs = g.bounds.map(|p| p.x as f32);
+            let ys = g.bounds.map(|p| p.y as f32);
+            let (x0, x1) = (
+                xs.into_iter().fold(f32::MAX, f32::min),
+                xs.into_iter().fold(f32::MIN, f32::max),
+            );
+            let (y0, y1) = (
+                ys.into_iter().fold(f32::MAX, f32::min),
+                ys.into_iter().fold(f32::MIN, f32::max),
+            );
+            Some(xpaste_core::QrCode {
+                text,
+                x: (x0 / w).clamp(0.0, 1.0),
+                y: (y0 / h).clamp(0.0, 1.0),
+                w: ((x1 - x0) / w).clamp(0.0, 1.0),
+                h: ((y1 - y0) / h).clamp(0.0, 1.0),
+            })
+        })
+        .collect()
+}
+
+/// 找码子进程的命令行参数：应用的 `main` 见到它就只跑 `qr_child_main`，不起界面、日志、数据库（M22 规则 13）。
+/// 发布版 `panic = "abort"`，rqrr 在进程内崩溃接不住，所以 Windows 把它放进子进程跑。
+pub const QR_CHILD_ARG: &str = "--xpaste-qr-decode";
+
+/// 找码子进程的输入：`u32` 图片张数，每张 `u32` 宽、`u32` 高（小端）后接宽×高字节灰度像素，行紧密排列。
+/// 输出：每张图的码（`Vec<Vec<QrCode>>`）的 JSON，顺序与输入一致。
+pub fn write_qr_frames(
+    w: &mut impl std::io::Write,
+    imgs: &[image::GrayImage],
+) -> std::io::Result<()> {
+    w.write_all(&(imgs.len() as u32).to_le_bytes())?;
+    for img in imgs {
+        w.write_all(&img.width().to_le_bytes())?;
+        w.write_all(&img.height().to_le_bytes())?;
+        w.write_all(img.as_raw())?;
+    }
+    w.flush()
+}
+
+fn read_u32(r: &mut impl std::io::Read) -> std::io::Result<u32> {
+    let mut b = [0; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+/// 一批最多几张图（长图最多 `QR_MAX_TILES` 块，留余量）
+const QR_CHILD_MAX_FRAMES: u32 = 64;
+/// 一张图最多多少像素
+const QR_CHILD_MAX_PIXELS: u64 = 50_000_000;
+
+/// 读 `write_qr_frames` 写的图；张数超过 `QR_CHILD_MAX_FRAMES`、单张超过 `QR_CHILD_MAX_PIXELS`、
+/// 像素不够或尺寸不对时报错。按实际读到的字节分配内存，不信头里的大小。
+pub fn read_qr_frames(r: &mut impl std::io::Read) -> std::io::Result<Vec<image::GrayImage>> {
+    use std::io::{Error, ErrorKind, Read};
+    let n = read_u32(r)?;
+    if n > QR_CHILD_MAX_FRAMES {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let (w, h) = (read_u32(r)?, read_u32(r)?);
+        let len = u64::from(w) * u64::from(h);
+        if len > QR_CHILD_MAX_PIXELS {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let mut px = Vec::new();
+        r.by_ref().take(len).read_to_end(&mut px)?;
+        if px.len() as u64 != len {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        out.push(
+            image::GrayImage::from_raw(w, h, px)
+                .ok_or_else(|| Error::from(ErrorKind::InvalidData))?,
+        );
+    }
+    Ok(out)
+}
+
+/// 找码子进程本体：读 `input` 里的图，逐张 rqrr 解码，码的 JSON 写到 `output`。
+pub fn qr_child(
+    input: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let codes: Vec<Vec<xpaste_core::QrCode>> =
+        read_qr_frames(input)?.iter().map(rqrr_codes).collect();
+    serde_json::to_writer(&mut *output, &codes)?;
+    output.flush()
+}
+
+/// 找码子进程入口（`QR_CHILD_ARG`）：标准输入读图、标准输出写结果，返回进程退出码。
+/// rqrr 崩溃时这个子进程退出，父进程只当这张图没找到码。
+pub fn qr_child_main() -> i32 {
+    match qr_child(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}
+
+/// 找码子进程启动的余量（含杀毒软件扫描本程序），另加每张图（块）`QR_CHILD_WAIT`
+const QR_CHILD_START: std::time::Duration = std::time::Duration::from_secs(3);
+/// 找码子进程每张图（块）最多等多久
+const QR_CHILD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// 子进程输出最多收多少字节；正常一批的 JSON 远小于此，超了算输出不对（M22 规则 13）
+pub const QR_CHILD_MAX_OUTPUT: u64 = 4 << 20;
+
+/// 一批 `n` 张图（块）的找码子进程总限时（含启动）：`QR_CHILD_START` 加每张 `QR_CHILD_WAIT`（M22 规则 13）。
+pub fn qr_child_timeout(n: usize) -> std::time::Duration {
+    QR_CHILD_WAIT
+        .saturating_mul(u32::try_from(n).unwrap_or(u32::MAX))
+        .saturating_add(QR_CHILD_START)
+}
+
+/// 跑一次找码子进程（M22 规则 13）：`cmd` 的标准输入按 `write_qr_frames` 写入整批图，标准输出读回 JSON。
+/// 读写各放一个线程，本线程按 `timeout` 等它退出，到点结束并回收（不留僵尸进程）。
+/// 退出码非 0、被信号结束或崩溃、超时、输出超过 `QR_CHILD_MAX_OUTPUT`、不是 JSON 或张数对不上都只算这批图识别失败；
+/// 子进程提前关掉输入（写端 broken pipe）只是写失败，不 panic。日志只记退出状态与字节数。
+/// Windows 用它跑本程序（`windows::decode_qr_in_child`）；两端都编译，macOS 上用 /bin/sh 单测各种失败。
+pub fn run_qr_child(
+    mut cmd: std::process::Command,
+    imgs: Vec<image::GrayImage>,
+    timeout: std::time::Duration,
+) -> Result<Vec<Vec<xpaste_core::QrCode>>, OcrError> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let fail = |what: String| {
+        log::warn!("二维码子进程{what}");
+        OcrError::Engine("qr child".into())
+    };
+    let n = imgs.len();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| fail(format!("启动失败：{:?}", e.kind())))?;
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(fail("没有管道".into()));
+    };
+    // 子进程卡住时本线程照样能按时结束它
+    let writer = std::thread::spawn(move || write_qr_frames(&mut stdin, &imgs));
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        stdout
+            .by_ref()
+            .take(QR_CHILD_MAX_OUTPUT + 1)
+            .read_to_end(&mut out)?;
+        // 超出上限的部分读掉丢弃：不读的话子进程写满管道会卡到超时
+        std::io::copy(&mut stdout, &mut std::io::sink())?;
+        Ok::<_, std::io::Error>(out)
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // 超时不等读写线程：管道关掉后它们自己结束（子进程留下的孙进程占着管道时 join 会一直等）
+    let Some(status) = status else {
+        return Err(fail(format!("整批 {n} 张超时（含启动），已结束")));
+    };
+    let _ = writer.join();
+    let out = reader.join().ok().and_then(Result::ok);
+    match out {
+        Some(out) if status.success() && out.len() as u64 <= QR_CHILD_MAX_OUTPUT => {
+            match serde_json::from_slice::<Vec<Vec<xpaste_core::QrCode>>>(&out) {
+                Ok(codes) if codes.len() == n => Ok(codes),
+                _ => Err(fail(format!("输出不对：{} 字节", out.len()))),
+            }
+        }
+        Some(out) if status.success() => Err(fail(format!("输出超过 {} 字节", out.len() - 1))),
+        _ => Err(fail(format!("退出：{status}"))),
+    }
 }
 
 /// 带位置的一行识别结果。含用户文字，所以不派生 `Debug`。
@@ -357,6 +668,59 @@ mod tests {
             1000
         ));
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn qr_tiles_single_tile_unless_long() {
+        assert_eq!(super::qr_tiles(1000, 1500), vec![[0, 0, 1000, 1500]]);
+        assert_eq!(super::qr_tiles(2000, 1000), vec![[0, 0, 2000, 1000]]);
+        assert_eq!(super::qr_tiles(0, 50), vec![[0, 0, 0, 50]]);
+    }
+
+    /// 相邻块至少重叠 1/4，首块从 0 开始、末块到边
+    fn assert_covers(t: &[[u32; 4]], long: u32, axis: usize) {
+        let len = t[0][axis + 2];
+        assert!(t.len() > 1 && t.len() <= 12, "{}", t.len());
+        assert_eq!(t[0][axis], 0);
+        assert_eq!(t.last().unwrap()[axis] + len, long);
+        for p in t.windows(2) {
+            assert!((p[1][axis] - p[0][axis]) * 4 <= len * 3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn qr_tiles_cover_long_images_with_overlap() {
+        let tall = super::qr_tiles(1080, 7900);
+        assert!(
+            tall.iter()
+                .all(|r| r[0] == 0 && r[2] == 1080 && r[3] == 1620)
+        );
+        assert_covers(&tall, 7900, 1);
+        let wide = super::qr_tiles(7900, 1080);
+        assert!(
+            wide.iter()
+                .all(|r| r[1] == 0 && r[3] == 1080 && r[2] == 1620)
+        );
+        assert_covers(&wide, 7900, 0);
+        // 极窄的图块数到上限：块加长，仍重叠
+        let thin = super::qr_tiles(100, 8000);
+        assert!(thin[0][3] > 150);
+        assert_covers(&thin, 8000, 1);
+    }
+
+    #[test]
+    fn tile_code_maps_back_to_whole_image() {
+        let c = xpaste_core::QrCode {
+            text: "a".into(),
+            x: 0.5,
+            y: 0.25,
+            w: 0.1,
+            h: 0.2,
+        };
+        let m = super::tile_to_whole(c, [0, 1000, 1000, 2000], (1000, 4000));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(near(m.x, 0.5) && near(m.y, 0.375), "{m:?}");
+        assert!(near(m.w, 0.1) && near(m.h, 0.1), "{m:?}");
     }
 
     #[test]

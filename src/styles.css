@@ -818,6 +818,10 @@ dialog > form { display: contents; }
 /* 翻译提示让位给选中项说明（M19 规则 1）：900px 以下、或撤销提示出现时不显示 */
 @media (max-width: 900px) { #trHint { display: none; } }
 .statusbar:has(#undoHint:not([hidden])) #trHint { display: none; }
+/* 钉在屏幕上的提示（M23 规则 9）约 144px，最先让位：1120px 以下（含默认 960px 面板）、或撤销提示出现时不显示，
+   选中项说明至少保持加这条提示之前的宽度；快捷键在预览头部按钮的悬停提示和右键菜单里仍看得到 */
+@media (max-width: 1120px) { #pinScreenHint { display: none; } }
+.statusbar:has(#undoHint:not([hidden])) #pinScreenHint { display: none; }
 
 /* —— 窄窗口（720–760px）：列表与预览上下叠放 —— */
 @media (max-width: 760px) {
@@ -905,7 +909,7 @@ dialog > form { display: contents; }
 :root[data-style="compact"] .phead { min-height: 38px; padding: 4px 10px 4px 12px; }
 :root[data-style="compact"] .peek-hint { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11.5px; color: var(--faint); }
 :root[data-style="compact"] .peek-hint kbd { margin-left: 6px; }
-:root[data-style="compact"] .pbody { padding: 12px 14px; }
+:root[data-style="compact"] .pbody { padding: 12px 14px; --pbx: 14px; --pby: 12px; }
 :root[data-style="compact"] .pmeta { padding: 8px 12px; }
 
 /* 设置铺满精简窗口，不留遮罩边（M27 规则 12） */
@@ -921,3 +925,76 @@ dialog > form { display: contents; }
   .poster:hover .play { transform: none; }
   .sp-beam, .sp-mini .win { transition-property: opacity; }
 }
+
+/* 图片里的二维码（M22）：图上的框、预览区块、列表标记 */
+.qr-wrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; overflow: hidden; border-radius: 6px; }
+.qr-wrap > img { max-width: 100%; }
+.qr-box { position: absolute; border: 1.5px solid var(--c-image); border-radius: 3px; box-shadow: 0 0 0 9999px rgb(0 0 0 / 0); transition: box-shadow 160ms ease; pointer-events: none; }
+.qr-box b { position: absolute; left: -1.5px; top: -18px; font: 600 10.5px/16px var(--font-ui); padding: 0 5px; border-radius: 4px 4px 4px 0; background: var(--c-image); color: var(--on-pill); }
+.qr-wrap.focus .qr-box { box-shadow: 0 0 0 9999px rgb(0 0 0 / .38); }
+.qr-block { margin-bottom: 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--glass-2); min-width: 0; }
+.qr-block summary { padding: 9px 14px; font-size: 13px; line-height: 26px; cursor: pointer; border-radius: 9px; }
+.qr-block summary:focus-visible { outline-offset: -2px; }
+.qr-block .muted { margin-left: 4px; font-size: 12px; color: var(--faint); }
+.qr-item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 10px 9px 12px; border-top: 1px solid var(--line); }
+.qr-item .no { font: 600 11px/18px var(--font-ui); color: var(--c-image); text-align: center; }
+.qr-item .no .ic { width: 14px; height: 14px; margin-top: 2px; }
+.qr-item .val { font: 12.5px/18px var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; min-width: 0; }
+.qr-item .val small { display: block; font: 11.5px var(--font-ui); color: var(--faint); margin-top: 2px; }
+.qr-item .acts { display: flex; gap: 6px; }
+.meta .qrtag { display: inline-flex; align-items: center; gap: 3px; color: var(--c-image); vertical-align: bottom; }
+.meta .qrtag .ic { width: 11px; height: 11px; }
+.qr-boxes { display: contents; }
+.qr-item .btn .ic { width: 14px; height: 14px; }
+
+/* 多选图片拼接（M09 规则 8）：选项条、棋盘格预览、固定在底部的结果行 */
+.co-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 选项按钮沿用 .btn.sm：按钮不描边（M16），展开时底色同悬停 */
+.co-chip { gap: 5px; padding-right: 6px; }
+.co-chip span { color: var(--faint); }
+.co-chip .ic { width: 12px; height: 12px; color: var(--faint); transform: rotate(180deg); transition: transform 200ms var(--ease-enter); }
+.co-chip[aria-expanded="true"] { background: var(--hover); }
+.co-chip[aria-expanded="true"] .ic { transform: none; }
+.co-menu { min-width: 112px; }
+.co-menu button { height: 30px; font-size: 12.5px; gap: 7px; }
+.co-menu .ic { width: 14px; height: 14px; color: var(--beam); visibility: hidden; }
+.co-menu [aria-checked="true"] .ic { visibility: visible; }
+.co-stage { display: grid; justify-items: center; min-height: 40px; }
+.co-wrap { position: relative; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; box-shadow: 0 0 0 1px var(--line-2); }
+.co-miss { box-sizing: border-box; background: var(--kbd-bg); box-shadow: inset 0 0 0 1px var(--line-2); }
+.co-foot { position: sticky; bottom: calc(-1 * var(--pby, 14px)); margin: 0 calc(-1 * var(--pbx, 16px)) calc(-1 * var(--pby, 14px)); padding: 10px var(--pbx, 16px); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--pop-solid); z-index: 1; }
+.co-size { margin-right: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+/* 长图分割（M08 分割）：左边缩略图带切口，右边张数、重叠与每张的清单，底部固定一行操作 */
+.preview[data-split] .pact > :not(#splitBack) { display: none; }
+.split { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.longimg { position: relative; width: 110px; border-radius: 6px; box-shadow: 0 0 0 1px var(--line-2); user-select: none; touch-action: none; }
+.longimg img { display: block; width: 100%; border-radius: 6px; }
+.cut { position: absolute; left: -2px; right: -2px; height: 0; border-top: 1.5px solid var(--c-image); cursor: ns-resize; }
+.cut::before { content: ""; position: absolute; left: 0; right: 0; top: -7px; height: 14px; }
+.cut::after { content: ""; position: absolute; right: 4px; top: -6px; width: 18px; height: 10px; border-radius: 5px; background: var(--c-image); box-shadow: 0 0 0 2px var(--sheet); }
+.cut.bad { border-top-style: dashed; border-color: var(--danger); }
+.cut.bad::after { background: var(--danger); }
+.cut.drag { border-top-width: 2px; }
+.ov { position: absolute; left: 0; right: 0; background: color-mix(in srgb, var(--c-image) 22%, transparent); pointer-events: none; }
+.sp-side { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.sp-tools { display: grid; grid-template-columns: auto auto; gap: 8px 12px; align-items: center; justify-content: start; font-size: 12.5px; color: var(--muted); }
+.sp-tools .chk { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.pieces { display: grid; gap: 6px; }
+.piece { display: grid; grid-template-columns: 22px 40px minmax(0, 1fr); gap: 10px; align-items: center; padding: 6px 10px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.piece b { color: var(--fg); font-weight: 600; text-align: center; }
+.piece .pv { width: 40px; height: 40px; border-radius: 5px; overflow: hidden; background: var(--well); position: relative; }
+.piece .pv img { position: absolute; left: 0; width: 100%; }
+.piece.bad { border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+.warn { color: var(--danger); }
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: 7px; background: var(--glass-2); }
+.stepper button { width: 26px; height: 24px; border: 0; background: none; color: var(--fg); font: 15px/1 var(--font-ui); cursor: pointer; }
+.stepper button:disabled { color: var(--faint); opacity: .5; cursor: default; }
+.stepper > span { min-width: 22px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sw { position: relative; width: 30px; height: 18px; border-radius: 9px; background: var(--track-off); border: 0; padding: 0; cursor: pointer; flex: none; transition: background-color 160ms ease; }
+.sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 2px rgb(0 0 0 / .3); transition: transform 200ms var(--ease-enter); }
+.sw[aria-checked="true"] { background: var(--beam); }
+.sw[aria-checked="true"]::after { transform: translateX(12px); }
+.sp-foot { position: sticky; bottom: -14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px -16px -14px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--sheet); backdrop-filter: blur(8px); }
+.sp-state { margin-right: auto; font-size: 12px; color: var(--faint); }
+.sp-state.warn { color: var(--danger); }
