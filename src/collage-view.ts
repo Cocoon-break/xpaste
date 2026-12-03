@@ -50,8 +50,12 @@ const px = (n: number) => +n.toFixed(2);
 export const collagePreviewHTML = (plan: CollagePlan, srcs: string[], maxW: number, maxH: number, bg: CollageOpts['bg'] = 'none'): string => {
   const k = Math.min(maxW / plan.w, maxH / plan.h, 1);
   const color = bg === 'white' ? '#fff' : bg === 'black' ? '#000' : '';
+  // 取不到预览图的（文件引用的图片第一个文件不在了、别的文件还在，M09 规则 8）画占位框，不放空 src 的 img
   const imgs = plan.boxes
-    .map((b, i) => `<img src="${esc(srcs[i] ?? '')}" alt="" style="position:absolute;left:${px(b.x * k)}px;top:${px(b.y * k)}px;width:${px(b.w * k)}px;height:${px(b.h * k)}px">`)
+    .map((b, i) => {
+      const pos = `style="position:absolute;left:${px(b.x * k)}px;top:${px(b.y * k)}px;width:${px(b.w * k)}px;height:${px(b.h * k)}px"`;
+      return srcs[i] ? `<img src="${esc(srcs[i])}" alt="" ${pos}>` : `<span class="co-miss" ${pos}></span>`;
+    })
     .join('');
   return `<div class="co-wrap" style="width:${px(plan.w * k)}px;height:${px(plan.h * k)}px${color ? `;background-color:${color}` : ''}">${imgs}</div>`;
 };

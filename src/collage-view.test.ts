@@ -37,6 +37,13 @@ test('预览不放大，底色按选项', () => {
   const h = collagePreviewHTML({ w: 100, h: 50, boxes: [] }, [], 330, 230, 'black');
   assert.ok(h.includes('width:100px') && h.includes('background-color:#000'));
 });
+test('取不到图的格子画占位框，不放空 src 的 img', () => {
+  const plan = { w: 200, h: 100, boxes: [{ x: 0, y: 0, w: 100, h: 100 }, { x: 100, y: 0, w: 100, h: 100 }] };
+  const h = collagePreviewHTML(plan, ['a.png', ''], 330, 230);
+  assert.equal(h.match(/<img /g)?.length, 1);
+  assert.ok(h.includes('class="co-miss"') && h.includes('left:100px'));
+  assert.equal(collagePreviewHTML(plan, [], 330, 230).match(/class="co-miss"/g)?.length, 2);
+});
 test('混选原因', () => {
   assert.match(mixedReason([img, txt]), /^有 1 条文本，不能拼接图片/);
   assert.match(mixedReason([img, txt, link]), /^有 2 条文本或链接，/);
