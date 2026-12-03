@@ -430,9 +430,69 @@ pub fn is_user_input(msg: u32, injected: bool, extra_info: usize) -> bool {
         )
 }
 
+/// 要让客户区为 `cx`×`cy` 时窗口外框该设多大（`set_window_rect`，M23 规则 9）：外框 `win` 与客户区 `cli`
+/// 都是 `[left, top, right, bottom]`（`GetWindowRect` / `GetClientRect` 量到的），差值是没关阴影的无边框窗口
+/// 看不见的阴影边。量不到或差值为负（量的瞬间窗口正在变）时那一边不补。DPI 变了以后用重新量的两个矩形再算一次。
+pub fn window_size_for_client(
+    win: Option<[i32; 4]>,
+    cli: Option<[i32; 4]>,
+    cx: i32,
+    cy: i32,
+) -> (i32, i32) {
+    let (dw, dh) = match (win, cli) {
+        (Some(w), Some(c)) => (
+            ((w[2] - w[0]) - (c[2] - c[0])).max(0),
+            ((w[3] - w[1]) - (c[3] - c[1])).max(0),
+        ),
+        _ => (0, 0),
+    };
+    (cx.saturating_add(dw), cy.saturating_add(dh))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 贴图按客户区设尺寸（M23 规则 9）：外框比客户区多出的阴影边补上；量不到、差值为负（量的时候窗口正在变）时不补。
+    /// DPI 变了以后重新量的外框与客户区（阴影边随 DPI 变宽）给出新的外框尺寸。
+    #[test]
+    fn window_size_adds_measured_insets() {
+        let cli = |w, h| Some([0, 0, w, h]);
+        // 100%：左右下各 7 px 阴影边（外框 414×307，客户区 400×300）
+        assert_eq!(
+            window_size_for_client(Some([100, 100, 514, 407]), cli(400, 300), 800, 600),
+            (814, 607)
+        );
+        // 挪到 200% 的屏后重新量：阴影边变成 14 px
+        assert_eq!(
+            window_size_for_client(Some([2000, 100, 2828, 714]), cli(800, 600), 800, 600),
+            (828, 614)
+        );
+        // 没有阴影边（关了阴影或系统不画）
+        assert_eq!(
+            window_size_for_client(Some([0, 0, 400, 300]), cli(400, 300), 640, 480),
+            (640, 480)
+        );
+        // 负坐标的屏（主屏左上方）：只看差值
+        assert_eq!(
+            window_size_for_client(Some([-1920, -300, -1506, 7]), cli(400, 300), 400, 300),
+            (414, 307)
+        );
+        // 外框比客户区小（量的瞬间窗口正在变）：不补，也不缩小
+        assert_eq!(
+            window_size_for_client(Some([0, 0, 390, 290]), cli(400, 300), 400, 300),
+            (400, 300)
+        );
+        // 量不到（窗口已失效）
+        assert_eq!(
+            window_size_for_client(None, cli(400, 300), 400, 300),
+            (400, 300)
+        );
+        assert_eq!(
+            window_size_for_client(Some([0, 0, 414, 307]), None, 400, 300),
+            (400, 300)
+        );
+    }
 
     /// 滚轮与按下算用户输入；移动、松开、注入的、带本进程标记的不算（M23 规则 13）
     #[test]
