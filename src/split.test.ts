@@ -33,7 +33,9 @@ test('拖动吸附与夹住', () => {
   assert.equal(clampCut(1, 990, [400, 700], 1000), 880);
   assert.equal(clampCut(1, 450, [400, 700], 1000), 520);
 });
-test('长图门槛与后端一致：高至少是宽的 2.5 倍', () => {
+test('长图门槛与后端一致：高至少是宽的 2.5 倍，且至少 2 × MIN_GAP 高', () => {
+  assert.equal(isLong(10, 239), false);
+  assert.equal(isLong(96, 240), true);
   assert.equal(isLong(400, 1000), true);
   assert.equal(isLong(400, 999), false);
   assert.equal(isLong(0, 0), false, '宽为 0（尺寸未知）不算长图');

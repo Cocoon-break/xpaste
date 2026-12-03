@@ -10,9 +10,12 @@ const EDGE: u32 = 40;
 /// 一行里每个采样像素与首像素各分量的最大差。
 const TOLERANCE: u8 = 6;
 
-/// 高至少是宽的 2.5 倍才算长图。
+/// 每张至少多高（像素），同前端 `src/split.ts` 的 `MIN_GAP`
+const MIN_GAP: u32 = 120;
+
+/// 高至少是宽的 2.5 倍、且至少能切成两张各 `MIN_GAP` 高的图才算长图（M08 规则 6）。
 pub fn is_long(w: u32, h: u32) -> bool {
-    w > 0 && h as u64 * 2 >= w as u64 * 5
+    w > 0 && h >= 2 * MIN_GAP && h as u64 * 2 >= w as u64 * 5
 }
 
 fn row_blank(img: &RgbaImage, y: u32) -> bool {
@@ -153,6 +156,9 @@ mod tests {
         assert!(!is_long(400, 999));
         assert!(!is_long(0, 0), "宽为 0（尺寸未知）不算长图");
         assert!(!is_long(0, 500));
+        // 太矮的切不出两张各 MIN_GAP 高的图
+        assert!(!is_long(10, 239));
+        assert!(is_long(96, 240));
     }
 
     #[test]

@@ -2,8 +2,8 @@
 export const RATIO = 1.8, SNAP_PX = 5, MIN_GAP = 120, OVERLAP = 40;
 type Bands = [number, number][];
 
-/** 入口门槛，与后端 `is_long` 一致：高至少是宽的 2.5 倍；宽为 0（尺寸未知）不算 */
-export const isLong = (w: number, h: number) => w > 0 && h * 2 >= w * 5;
+/** 入口门槛，与后端 `is_long` 一致：高至少是宽的 2.5 倍，且至少 2 × MIN_GAP 高（切得出两张）；宽为 0（尺寸未知）不算 */
+export const isLong = (w: number, h: number) => w > 0 && h >= 2 * MIN_GAP && h * 2 >= w * 5;
 /** 张数上限：最多 12 张，且每张至少 MIN_GAP 高（否则切口会违反拖动时的夹住规则） */
 export const maxCount = (h: number) => Math.max(2, Math.min(12, Math.floor(h / MIN_GAP)));
 /** 默认张数：每张不超过宽的 1.8 倍，至少两张，不超过上限 */

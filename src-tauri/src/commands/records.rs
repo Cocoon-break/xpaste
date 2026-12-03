@@ -464,7 +464,9 @@ fn split_pngs(path: &Path, cuts: &[u32], overlap: u32) -> Result<Vec<Vec<u8>>, A
         .collect()
 }
 
-/// 分割粘贴：切好的几张写到 `split/<id>-<k>.png`，作为多个文件写剪切板（标记为自身写入，不进历史）。
+/// 分割粘贴：切好的几张写到这次粘贴自己的目录 `split/<id>-<毫秒>/<k>.png`，作为多个文件写剪切板（标记为自身写入，不进历史）。
+/// 每次新目录：之前粘贴出去的文件可能还被别的应用引用或打开着（Windows 上打开着的文件写不进去），不覆盖它们；
+/// `split/` 在启动时清空（M08 规则 6）。
 #[tauri::command(async)]
 pub async fn split_paste(
     app: AppHandle,
@@ -475,14 +477,17 @@ pub async fn split_paste(
     paste: bool,
 ) -> Result<CopyResult, AppError> {
     let path = live_image(&state, id)?;
-    let dir = state.data_dir.join("split");
+    let dir = state
+        .data_dir
+        .join("split")
+        .join(format!("{id}-{}", now_ms()));
     let files = tauri::async_runtime::spawn_blocking(move || {
         let pngs = split_pngs(&path, &cuts, overlap)?;
         std::fs::create_dir_all(&dir)?;
         pngs.iter()
             .enumerate()
             .map(|(i, png)| {
-                let f = dir.join(format!("{id}-{}.png", i + 1));
+                let f = dir.join(format!("{}.png", i + 1));
                 std::fs::write(&f, png).map(|()| f)
             })
             .collect::<Result<Vec<_>, _>>()
@@ -502,16 +507,48 @@ pub async fn split_paste(
     .await
 }
 
-/// 记录标题去掉扩展名，路径分隔符换成 `_`、控制字符去掉，做分割存图的文件名前缀。
+/// 分割存图的文件名前缀上限（字节），后面还要接 `-k n.png`
+const SPLIT_BASE_MAX: usize = 150;
+
+/// 记录标题做分割存图的文件名前缀（M08 规则 6）：去掉扩展名，两端文件名里不能用的 `\ / : * ? " < > |` 换成 `_`、
+/// 控制字符去掉，末尾的点和空格去掉（Windows 会悄悄去掉，名字就对不上了），第一段是 Windows 设备名
+/// （CON、PRN、AUX、NUL、COM1–9、LPT1–9，不分大小写，带扩展名也算）时前面加 `_`，按字符截到 150 字节以内；
+/// 什么都不剩时用“长图”。
 fn split_base(title: &str) -> String {
     let clean: String = title
         .chars()
         .filter(|c| !c.is_control())
-        .map(|c| if "/\\:".contains(c) { '_' } else { c })
+        .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
-    match clean.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 5 => stem.to_string(),
+    let mut base = match clean.rsplit_once('.') {
+        Some((stem, ext)) if ext.len() <= 5 => stem.to_string(),
         _ => clean,
+    };
+    if base.len() > SPLIT_BASE_MAX {
+        let mut end = SPLIT_BASE_MAX;
+        while !base.is_char_boundary(end) {
+            end -= 1;
+        }
+        base.truncate(end);
+    }
+    let base = base.trim_end_matches(['.', ' ']);
+    if base.is_empty() {
+        return "长图".into();
+    }
+    let first = base
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (first.len() == 4
+            && (first.starts_with("COM") || first.starts_with("LPT"))
+            && matches!(first.as_bytes()[3], b'1'..=b'9'));
+    if device {
+        format!("_{base}")
+    } else {
+        base.into()
     }
 }
 
@@ -741,6 +778,40 @@ mod tests {
             "长截图 2026-12-02 11.20"
         );
         assert_eq!(split_base("a/b\\c:\u{7}.png"), "a_b_c_");
+        assert_eq!(split_base("<a>|b?*\"c"), "_a__b___c");
+    }
+
+    #[test]
+    fn split_file_base_trims_trailing_dots_and_spaces() {
+        assert_eq!(split_base("名字. .png"), "名字");
+        assert_eq!(split_base("名字 ..."), "名字");
+    }
+
+    #[test]
+    fn split_file_base_falls_back_when_empty() {
+        assert_eq!(split_base(""), "长图");
+        assert_eq!(split_base("   "), "长图");
+        assert_eq!(split_base("..."), "长图");
+        assert_eq!(split_base("\u{1}.png"), "长图");
+    }
+
+    #[test]
+    fn split_file_base_avoids_windows_device_names() {
+        assert_eq!(split_base("CON"), "_CON");
+        assert_eq!(split_base("con.png"), "_con");
+        assert_eq!(split_base("nul.tar.gz"), "_nul.tar");
+        assert_eq!(split_base("Com1"), "_Com1");
+        assert_eq!(split_base("lpt9 .x.png"), "_lpt9 .x");
+        assert_eq!(split_base("COM10"), "COM10");
+        assert_eq!(split_base("CONSOLE"), "CONSOLE");
+    }
+
+    #[test]
+    fn split_file_base_truncates_on_char_boundary() {
+        let b = split_base(&"字".repeat(100));
+        assert_eq!(b, "字".repeat(50));
+        let b = split_base(&format!("{} bbbb", "a".repeat(149)));
+        assert_eq!(b, "a".repeat(149));
     }
     use serde_json::json;
     use xpaste_core::{Snapshot, capture::build_record, detect};
