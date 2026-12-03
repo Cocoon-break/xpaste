@@ -47,6 +47,13 @@ pub fn buy_url() -> Option<String> {
     site().map(|s| format!("{s}/buy.html"))
 }
 
+/// 续费页：购买页带上授权码（`?renew=<授权码>`，编码过），网站填好授权码、选中订阅。地址里有授权码，不进日志
+pub fn renew_url(site: &str, code: &str) -> Option<String> {
+    let mut u = tauri::Url::parse(&format!("{site}/buy.html")).ok()?;
+    u.query_pairs_mut().append_pair("renew", code);
+    Some(u.into())
+}
+
 pub fn no_site() -> AppError {
     AppError::License("授权服务还没开通".into())
 }
@@ -350,6 +357,18 @@ mod tests {
         assert_eq!(
             pick_site(Some("ftp://x"), Some("https://x.example")).as_deref(),
             Some("https://x.example")
+        );
+    }
+
+    #[test]
+    fn renew_url_carries_the_encoded_code() {
+        assert_eq!(
+            renew_url("https://x.example", "XP-Y3PZC-XY28W-3Q5B5-J92PF").as_deref(),
+            Some("https://x.example/buy.html?renew=XP-Y3PZC-XY28W-3Q5B5-J92PF")
+        );
+        assert_eq!(
+            renew_url("http://localhost:18080", "a b&c").as_deref(),
+            Some("http://localhost:18080/buy.html?renew=a+b%26c")
         );
     }
 
