@@ -845,9 +845,9 @@ impl Store {
         let is_image = kind == Kind::Image.as_str();
         tx.execute(
             "INSERT INTO records(hash, kind, title, text, paths, link_title, lang, size, meta, search_text,
-               app_id, copied_at, uses, pinned, ocr_text, ocr_state, snippet_body)
+               app_id, copied_at, uses, pinned, ocr_text, ocr_state, qr, snippet_body)
              SELECT randomblob(16), kind, ?2, text, paths, link_title, lang, size, meta, '',
-               app_id, ?3, 0, 1, ocr_text, ocr_state, CASE WHEN kind = 'image' THEN '' ELSE title END
+               app_id, ?3, 0, 1, ocr_text, ocr_state, qr, CASE WHEN kind = 'image' THEN '' ELSE title END
              FROM records WHERE id = ?1",
             params![src, name, now_ms],
         )?;
@@ -1335,18 +1335,29 @@ fn insert_flavors<'a>(
 }
 
 /// 按行里的名字、内容和识别文字重算片段的 `search_text` 与 `py_text`（M25 规则 10）。
-/// 口径与采集一致：内容部分走 `capture::content_search_text`，识别文字与 `set_ocr` 的追加方式相同。
+/// 口径与采集一致：内容部分走 `capture::content_search_text`，识别文字与 `set_ocr`、二维码内容与 `set_qr` 的追加方式相同。
 fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
-    let (title, text, link_title, paths, ocr_text): (
+    #[allow(clippy::type_complexity)]
+    let (title, text, link_title, paths, ocr_text, qr): (
         String,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
     ) = tx.query_row(
-        "SELECT title, text, link_title, paths, ocr_text FROM records WHERE id = ?1",
+        "SELECT title, text, link_title, paths, ocr_text, qr FROM records WHERE id = ?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
     )?;
     let paths: Vec<PathBuf> = paths
         .and_then(|p| serde_json::from_str::<Vec<String>>(&p).ok())
@@ -1366,6 +1377,14 @@ fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
         if !p.is_empty() {
             py = format!("{py}\n{p}");
         }
+    }
+    // 存的 JSON 已按 set_qr 排好序；坏 JSON 当没有码
+    let codes: Vec<QrCode> = qr
+        .and_then(|q| serde_json::from_str(&q).ok())
+        .unwrap_or_default();
+    if !codes.is_empty() {
+        let t: Vec<String> = codes.iter().map(|c| c.text.to_lowercase()).collect();
+        search = format!("{search}\n{}", t.join("\n"));
     }
     tx.execute(
         "UPDATE records SET search_text = ?1, py_text = ?2 WHERE id = ?3",
@@ -2965,6 +2984,21 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(file, format!("blobs/{id}/0"));
+    }
+    #[test]
+    fn save_snippet_keeps_qr_and_qr_search_after_rename() {
+        let mut s = mem();
+        let src = added(&mut s, &rec_image(1), 1);
+        s.set_qr(src, &[qr_at("https://Pay.example/q", 0.1, 0.1)])
+            .unwrap();
+        let id = s.save_snippet(src, "收款码", 2).unwrap().id;
+        let d = s.detail(id).unwrap().unwrap();
+        assert_eq!(d.summary.qr_count, 1);
+        assert_eq!(d.qr, s.detail(src).unwrap().unwrap().qr);
+        assert!(ids(&s, "pay.example").contains(&id));
+        s.update_snippet(id, "付款", None).unwrap();
+        assert!(ids(&s, "pay.example").contains(&id));
+        assert!(ids(&s, "付款").contains(&id));
     }
     #[test]
     fn save_snippet_needs_ocr_only_for_eligible_pending() {
