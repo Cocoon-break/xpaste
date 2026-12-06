@@ -3,7 +3,7 @@ import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import { pinsToggle } from './api/shot';
 import {
-  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
   setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
@@ -2125,7 +2125,7 @@ const hotkeyHelp = $('#hotkeyHelp'), retainIn = $<HTMLSelectElement>('#retain'),
 const frequentIn = $<HTMLInputElement>('#frequentIn'), frequentErr = $('#frequentErr');
 const ignoreIn = $<HTMLInputElement>('#ignore'), sensitiveIn = $<HTMLInputElement>('#sensitive');
 const moveTopIn = $<HTMLInputElement>('#moveTop'), autostartIn = $<HTMLInputElement>('#autostart'), updCheckIn = $<HTMLInputElement>('#updateCheck');
-const updRow = $('#updRow'), updVer = $('#updVer'), updCur = $('#updCur');
+const updRow = $('#updRow'), updVer = $('#updVer'), updCur = $('#updCur'), updBtn = $('#updBtn');
 let updUrl = '';
 const ocrOnIn = $<HTMLInputElement>('#ocrOn'), ocrBackfillIn = $<HTMLInputElement>('#ocrBackfill'), fileTextIn = $<HTMLInputElement>('#fileText');
 const ocrProgressEl = $('#ocrProgress'), ocrUnsupportedEl = $('#ocrUnsupported');
@@ -3280,13 +3280,14 @@ function openSettings() {
   moveTopIn.checked = st.moveToTop;
   autostartIn.checked = st.launchAtLogin;
   updCheckIn.checked = st.updateCheck;
-  // 本次运行发现了新版本才显示这一行（M28 规则 4）
+  // 官方构建总有这一行，按钮打开更新窗口；源码构建本次运行发现了新版本才有，按钮打开 Release 页（M28 规则 4、8）
   void updateAvailable().then((u) => {
     updRow.hidden = !u;
     if (!u) return;
-    updVer.textContent = `新版本 ${u.version}`;
+    updVer.textContent = u.version ? `新版本 ${u.version}` : '检查更新';
     updCur.textContent = `当前 ${u.current}`;
-    updUrl = u.url;
+    updBtn.textContent = u.url ? '前往下载' : u.version ? '更新…' : '检查更新…';
+    updUrl = u.url ?? '';
   }, (e: AppError) => void info(`读取新版本失败 kind=${e.kind}`));
   ocrOnIn.checked = st.ocrEnabled;
   ocrBackfillIn.checked = st.ocrBackfill;
@@ -4531,7 +4532,7 @@ trBtn.addEventListener('click', () => S.sel !== null && doTranslate(S.sel));
 // 设置对话框留在确认框下面；列表与频谱由 records-removed 刷新
 $('#clearBtn').addEventListener('click', () => void confirmClear().then((m) => m && (clearNote.textContent = m)));
 // 成功时后端已在访达 / 资源管理器里选中文件，面板随之失焦隐藏；结果仍写进行内，下次打开设置时复原
-$('#updBtn').addEventListener('click', () => void openUrl(updUrl).catch((err: AppError) => toast(err.message)));
+updBtn.addEventListener('click', () => void (updUrl ? openUrl(updUrl) : updateOpen()).catch((err: AppError) => toast(err.message)));
 $('#logBtn').addEventListener('click', () => void exportLogs().then(
   (name) => (logNote.textContent = `已导出到“下载”文件夹：${name}`),
   (e) => (logNote.textContent = `导出失败：${(e as AppError).message}`),

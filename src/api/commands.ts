@@ -68,6 +68,8 @@ export const openUrl = (url: string) => invoke<void>('open_url', { url });
 export const revealFile = (path: string) => invoke<void>('reveal_file', { path });
 export const exportLogs = () => invoke<string>('export_logs');
 export const updateAvailable = () => invoke<UpdateInfo | null>('update_available');
+/** 打开更新窗口（官方构建设置页“检查更新”按钮） */
+export const updateOpen = () => invoke<void>('update_open');
 
 /** 来源筛选的建议（M29 规则 1）：`names` 里对得上输入的应用名（名字、全拼、首字母） */
 export const matchApps = (q: string, names: string[]) => invoke<string[]>('match_apps', { q, names });

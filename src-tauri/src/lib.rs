@@ -189,6 +189,11 @@ pub fn run() {
             ));
             ocr.schedule_backfill(app.handle(), ocr::BACKFILL_DELAY);
             housekeeping::start(app.handle().clone());
+            // 应用内更新只在官方构建里打开（M28 规则 7）：源码构建没有 plugins.updater 配置，注册了会在初始化时报错
+            if update::official(app.handle()) {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             update::start(app.handle().clone());
             license::start(app.handle().clone());
             #[cfg(target_os = "macos")]
@@ -519,6 +524,10 @@ pub fn run() {
             commands::settings::finish_onboarding,
             commands::settings::installed_apps,
             commands::settings::update_available,
+            commands::update::update_check,
+            commands::update::update_install,
+            commands::update::update_dismiss,
+            commands::update::update_open,
             commands::panel::hide_panel,
             commands::panel::frontend_ready,
             commands::panel::set_dialog_open,

@@ -27,7 +27,7 @@ struct Handles {
     edit: MenuItem<Wry>,
     meme: MenuItem<Wry>,
     edit_settings: MenuItem<Wry>,
-    /// “下载新版本…”：发现新版本后插在版本号上面（M28 规则 4）
+    /// “新版本 <版本> 可更新…”（官方构建）或“下载新版本 <版本>…”（源码构建）：发现新版本后插在版本号上面（M28 规则 4、7）
     update: MenuItem<Wry>,
 }
 
@@ -78,8 +78,13 @@ pub fn version_label(v: &str) -> String {
     format!("xPaste {v}")
 }
 
-pub fn update_label(v: &str) -> String {
-    format!("下载新版本 {v}…")
+/// 官方构建在应用内更新，源码构建去 Release 页下载（M28 规则 7）。
+pub fn update_label(v: &str, official: bool) -> String {
+    if official {
+        format!("新版本 {v} 可更新…")
+    } else {
+        format!("下载新版本 {v}…")
+    }
 }
 
 // macOS 用模板图，系统按菜单栏明暗自动反色；Windows 用彩色图
@@ -158,12 +163,12 @@ pub fn show_stop_item(app: &AppHandle, on: bool) {
     }
 }
 
-/// 发现新版本：在版本号上面插入“下载新版本 <版本>…”，已插入时只换文字。
-pub fn show_update(v: &str) {
+/// 发现新版本：在版本号上面插入 `update_label` 的那一项，已插入时只换文字。
+pub fn show_update(v: &str, official: bool) {
     let Some(h) = TRAY.get() else {
         return;
     };
-    let r = h.update.set_text(update_label(v)).and_then(|()| {
+    let r = h.update.set_text(update_label(v, official)).and_then(|()| {
         if h.menu.get(h.update.id()).is_some() {
             return Ok(());
         }
@@ -175,7 +180,17 @@ pub fn show_update(v: &str) {
         h.menu.insert(&h.update, at.unwrap_or(0))
     });
     if let Err(e) = r {
-        log::warn!("更新托盘“下载新版本”失败：{e}");
+        log::warn!("更新托盘的新版本项失败：{e}");
+    }
+}
+
+/// 拿掉新版本那一项（用户忽略了这个版本，M28 规则 8）。
+pub fn hide_update() {
+    if let Some(h) = TRAY.get()
+        && h.menu.get(h.update.id()).is_some()
+        && let Err(e) = h.menu.remove(&h.update)
+    {
+        log::warn!("移除托盘的新版本项失败：{e}");
     }
 }
 
@@ -235,6 +250,7 @@ fn open_settings(app: &AppHandle) {
 }
 
 pub fn setup(app: &App) -> tauri::Result<()> {
+    let official = crate::update::official(app.handle());
     let (open_text, paused) = {
         let state = app.state::<AppState>();
         (
@@ -261,7 +277,13 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let edit_settings = MenuItem::with_id(app, "edit-settings", "改字设置…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 xPaste", true, None::<&str>)?;
     let rec_stop = MenuItem::with_id(app, "rec-stop", rec_stop_label(""), true, None::<&str>)?;
-    let update = MenuItem::with_id(app, "update", update_label(""), true, None::<&str>)?;
+    let update = MenuItem::with_id(
+        app,
+        "update",
+        update_label("", official),
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(
         app,
         &[
@@ -280,6 +302,12 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             &quit,
         ],
     )?;
+    // 应用内更新只在官方构建里有（M28 规则 7）：“导出日志”后面加“检查更新…”
+    if official {
+        let check = MenuItem::with_id(app, "check-update", "检查更新…", true, None::<&str>)?;
+        let at = menu.items()?.iter().position(|i| i.id() == logs.id());
+        menu.insert(&check, at.map_or(0, |i| i + 1))?;
+    }
 
     TrayIconBuilder::with_id("main")
         .icon(icon(paused))
@@ -319,7 +347,9 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             "edit-settings" => {
                 crate::commands::panel::open_panel_settings(app.clone(), Some("edit".into()))
             }
+            "update" if crate::update::official(app) => crate::update::open_window(app),
             "update" => crate::update::open(app),
+            "check-update" => crate::update::open_window(app),
             // 录制中退出由 ExitRequested 里的 rec::hold_exit 先停止、写完文件再退出（M24 规则 8）
             "quit" => app.exit(0),
             _ => {}
@@ -381,7 +411,8 @@ mod tests {
         assert_eq!(pins_label(2, true), "显示全部贴图（2）");
         assert_eq!(pins_label(0, false), "隐藏全部贴图");
         assert_eq!(version_label("0.1.0"), "xPaste 0.1.0");
-        assert_eq!(update_label("0.8.0"), "下载新版本 0.8.0…");
+        assert_eq!(update_label("0.8.0", false), "下载新版本 0.8.0…");
+        assert_eq!(update_label("0.8.0", true), "新版本 0.8.0 可更新…");
         assert_eq!(rec_stop_label("⌥ + Shift + R"), "停止录制（⌥ + Shift + R）");
         assert_eq!(rec_stop_label(""), "停止录制");
         assert_eq!(meme_label("⌥ + Shift + E"), "表情包制作…（⌥ + Shift + E）");

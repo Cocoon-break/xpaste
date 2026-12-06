@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>xpaste-update</title>
+    <script type="module" src="/src/update/main.ts"></script>
+  </head>
+  <body>
+    <header>
+      <h1 id="title">检查更新</h1>
+      <small id="cur"></small>
+    </header>
+    <p id="warn" role="alert" hidden></p>
+    <div id="notes" tabindex="0" aria-label="更新说明" hidden></div>
+    <div id="state">
+      <p id="status" aria-live="polite">正在检查更新…</p>
+      <progress id="bar" max="100" hidden></progress>
+    </div>
+    <footer>
+      <button type="button" id="ignore" hidden>忽略这个版本</button>
+      <button type="button" id="later" hidden>以后再说</button>
+      <button type="button" id="go" class="primary" hidden>更新</button>
+      <button type="button" id="close">关闭</button>
+    </footer>
+  </body>
+</html>

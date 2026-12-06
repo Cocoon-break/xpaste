@@ -35,10 +35,10 @@ code { font: 13px/20px ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas
 <main>
 <a class="back" href="index.html"><img src="assets/logo.svg" alt="" width="24" height="24">返回 xPaste 首页</a>
 <h1>隐私说明</h1>
-<p>更新于 2026 年 11 月 13 日。xPaste 的隐私原则只有一条：你的剪切板历史只存在你的电脑上。</p>
+<p>更新于 2026 年 12 月 5 日。xPaste 的隐私原则只有一条：你的剪切板历史只存在你的电脑上。</p>
 <h2>应用收集什么</h2>
 <p>不收集你的剪切板内容。xPaste 没有账号、没有云同步、没有使用统计。会把内容发到网络上的只有你手动发起的翻译，以及 Pro 的搅拌机在你按配方键时发出的请求；用授权码激活了 Pro 的话，应用还会向授权服务发送核对授权所需的几项信息，不含任何内容。翻译和搅拌机的请求在下面“翻译”里说明，授权在“Pro 授权”里说明。</p>
-<p>另外，应用每天向 GitHub 查一次有没有新版本，请求里只有版本号，不带任何内容和标识；可以在设置“通用”里关掉“自动检查更新”。</p>
+<p>另外，应用每天查一次有没有新版本：正式安装包（从带应用内更新的那一版起）向 xPaste 官网查，请求地址里有应用名、平台（系统和芯片）和当前版本号，另有标准的 HTTP 请求头（更新组件自带的 User-Agent、Accept 等）；更早的版本和自己从源码构建的版本向 GitHub 查，只带版本号和标准请求头。都不带授权码、设备标识和任何内容；这个网站和授权服务的日志会记下请求的 IP 地址和时间。有新版本时先问你，点“更新”才从这个网站下载，装之前校验签名。可以在设置“通用”里关掉“自动检查更新”，关掉后只在你点“检查更新…”时查。</p>
 <ul>
 <li>历史记录存在本机：macOS 在 <code>~/Library/Application Support/xPaste/</code>，Windows 在 <code>%APPDATA%\xPaste\</code>。</li>
 <li>图片文字识别用系统自带的离线识别（macOS Vision、Windows.Media.Ocr），不联网、不上传。</li>

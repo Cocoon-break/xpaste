@@ -9,3 +9,4 @@ pub mod shot;
 pub mod snippets;
 pub mod textedit;
 pub mod translate;
+pub mod update;

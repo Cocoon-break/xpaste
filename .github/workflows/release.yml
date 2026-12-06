@@ -6,40 +6,55 @@ on:
   workflow_dispatch:
     inputs:
       tag: { description: "要发布的标签，如 v0.1.0", required: true }
-permissions: { contents: write }
+# 最小权限：默认只读，只有建 Release 的 release 任务单独要写
+permissions: { contents: read }
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
 jobs:
   build:
+    # 签名用的 Secrets 建议放在名为 release 的 Environment 里并设必须批准（见 CONTRIBUTING 发版一节）；
+    # 这个 environment 不存在时 GitHub 会自动建一个不设保护的，照旧用仓库级 Secrets
+    environment: release
     strategy:
       matrix: { os: [macos-latest, windows-latest] }
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@v4
-        with: { ref: "${{ env.TAG }}" }
+      # build 任务跑构建代码，不留 git 凭据（后面没有用 token 的 git 操作）
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       # 官方安装包带上私有的 Pro 代码：PRO_DEPLOY_KEY 是 xpaste-pro 仓库的只读 deploy key。
       # 私有仓库要先打同名标签：同一个标签每次构建都用同一份私有代码，没有这个标签就在这里失败
-      - uses: actions/checkout@v4
-        with: { repository: Cocoon-break/xpaste-pro, path: pro, ref: "refs/tags/${{ env.TAG }}", ssh-key: "${{ secrets.PRO_DEPLOY_KEY }}" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { repository: Cocoon-break/xpaste-pro, path: pro, ref: "refs/tags/${{ env.TAG }}", ssh-key: "${{ secrets.PRO_DEPLOY_KEY }}", persist-credentials: false }
       - name: 确认已带上 Pro
         run: test -f pro/rust/mod.rs && test -f pro/web/line.html
       # 站点地址（仓库变量 XPASTE_SITE，如 https://xpaste.example.com，不带末尾斜杠）编进安装包：购买页和授权服务都在它下面。
       # 正式版没设、或 Pro 里验凭证的公钥还是本机联调的那把，就在这里停下：发出去的版本买不了、激活不了。内测标签（带 -）不拦
+      # 正式版还打开应用内更新（规格说明 M28 规则 7）：要有签更新包的私钥，tauri.updater.conf.json 里要是正式公钥，
+      # 都过了才设 XPASTE_UPDATER=1，make release 据此合并更新配置。内测标签不打开应用内更新：不产更新包、不生成清单。
+      # 补发这个功能之前的标签时没有 tauri.updater.conf.json：照旧发版，不打开应用内更新
       - name: 正式版要有站点地址和正式公钥
         if: ${{ !contains(env.TAG, '-') }}
         env:
           XPASTE_SITE: ${{ vars.XPASTE_SITE }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           [ -n "$XPASTE_SITE" ] || { echo "仓库变量 XPASTE_SITE 没设：Settings → Secrets and variables → Actions → Variables 里加上站点地址再发正式版" >&2; exit 1; }
+          # 站点地址是检查更新、下载更新、购买和授权请求的去处：只认 https
+          case "$XPASTE_SITE" in https://*) ;; *) echo "仓库变量 XPASTE_SITE 要以 https:// 开头" >&2; exit 1 ;; esac
           ! grep -q 'LOCAL-E2E-KEY' pro/rust/license.rs || { echo "pro/rust/license.rs 里还是本机联调的公钥：换成管理后台“应用”页里 xpaste 的公钥，并去掉 LOCAL-E2E-KEY 标记" >&2; exit 1; }
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+          test -f src-tauri/tauri.updater.conf.json || exit 0
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "Secret TAURI_SIGNING_PRIVATE_KEY 没设：维护者生成更新密钥后把私钥和密码存进 Secrets 再发正式版（见 CONTRIBUTING 发版一节）" >&2; exit 1; }
+          ! grep -q 'XPASTE-UPDATER-PUBKEY' src-tauri/tauri.updater.conf.json || { echo "tauri.updater.conf.json 里还是占位公钥：换成更新密钥的公钥全文" >&2; exit 1; }
+          echo XPASTE_UPDATER=1 >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 25, cache: pnpm }
       # macOS 跑在 Apple 芯片上，装上 x86_64 target 后 make release 顺带打 Intel 包
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}" }
-      - uses: swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable（按 SHA 固定时要写 toolchain）
+        with: { toolchain: stable, targets: "${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}" }
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - if: runner.os == 'Windows'
         run: command -v make || choco install make -y
       # 系统翻译的 Swift 桥接要 Xcode 26 及以上的 SDK（M26 规则 7）：默认 Xcode 低于 26 时切到 runner 上装的新版
@@ -61,9 +76,13 @@ jobs:
           # 内测标签带后缀（v0.8.0-beta.1）：去掉后缀再和版本号比
           test "v$ver" = "${TAG%%-*}" || { echo "标签 $TAG 与 package.json 版本 $ver 不一致" >&2; exit 1; }
       # APPLE_* 来自仓库 Secrets：Tauri 把 .p12 导入临时钥匙串，签名并公证 macOS 包（Windows 上不起作用）
+      # XPASTE_UPDATER 只在正式版检查通过后为 1；TAURI_SIGNING_* 给更新包签名（没打开更新时用不到）
       - run: make release
         env:
           XPASTE_SITE: ${{ vars.XPASTE_SITE }}
+          XPASTE_UPDATER: ${{ env.XPASTE_UPDATER }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -124,7 +143,78 @@ jobs:
           cd target/installers
           for f in xPaste_*; do cp "$f" "${f/_${ver}_/_}"; done
           ls -l
-      - uses: actions/upload-artifact@v4
+      # 放在副本之后：tar 包和 .sig 不需要不带版本号的副本
+      - name: 更新包：改名并核对
+        if: env.XPASTE_UPDATER == '1'
+        run: |
+          ver=$(node -p "require('./package.json').version")
+          out=target/installers
+          # 两个 target 产出的都叫 xPaste.app.tar.gz：按 target 目录改成发布用的名字，.sig 先跟着放，release 任务读完再删
+          put() { test -s "$1.sig" || { echo "$1.sig 不存在或为空" >&2; exit 1; }; cp "$1" "$out/$2"; cp "$1.sig" "$out/$2.sig"; }
+          if [ "$RUNNER_OS" = macOS ]; then
+            # macos-latest 是 Apple 芯片：target/release 是 aarch64（下面用 lipo 核对）
+            put target/release/bundle/macos/xPaste.app.tar.gz "xPaste_${ver}_aarch64.app.tar.gz"
+            put target/x86_64-apple-darwin/release/bundle/macos/xPaste.app.tar.gz "xPaste_${ver}_x64.app.tar.gz"
+          else
+            # Windows 的更新包就是 NSIS 安装程序本身（Tauri 2 不再打 .nsis.zip）
+            test -s "target/release/bundle/nsis/xPaste_${ver}_x64-setup.exe.sig" || { echo "缺少安装程序的 .sig" >&2; exit 1; }
+            cp "target/release/bundle/nsis/xPaste_${ver}_x64-setup.exe.sig" "$out/"
+          fi
+          ls -l "$out"
+      # 每个发布文件都要带更新签名（Issuance 发布前逐个验签）：dmg 不是更新包也要签，签名进清单的 files[].signature。
+      # 放在公证、附票据之后（staple 会改 dmg），--app-version 让签名的 trusted comment 带 version:，更新包也用它重签。
+      # 私钥只给这一步，输出不打印
+      - if: env.XPASTE_UPDATER == '1'
+        name: 更新签名
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          ver=$(node -p "require('./package.json').version")
+          if [ "$RUNNER_OS" = macOS ]; then
+            files="xPaste_${ver}_aarch64.dmg xPaste_${ver}_x64.dmg xPaste_${ver}_aarch64.app.tar.gz xPaste_${ver}_x64.app.tar.gz"
+          else
+            files="xPaste_${ver}_x64-setup.exe"
+          fi
+          for n in $files; do
+            pnpm -s tauri signer sign --app-version "$ver" "target/installers/$n" >/dev/null
+          done
+      # 所有更新签名（dmg、更新包、Windows 安装程序）都要在，trusted comment 带 version:，并且和 tauri.updater.conf.json 里的公钥是一对。
+      # 私钥配错时在这里失败，不让用户装上收不到更新的版本
+      - if: env.XPASTE_UPDATER == '1'
+        name: 更新签名与公钥是一对
+        run: |
+          ver=$(node -p "require('./package.json').version")
+          if [ "$RUNNER_OS" = macOS ]; then
+            files="xPaste_${ver}_aarch64.dmg xPaste_${ver}_x64.dmg xPaste_${ver}_aarch64.app.tar.gz xPaste_${ver}_x64.app.tar.gz"
+          else
+            files="xPaste_${ver}_x64-setup.exe"
+          fi
+          for n in $files; do
+            f="target/installers/$n"
+            test -f "$f" || { echo "缺少 $f" >&2; exit 1; }
+            base64 -d < "$f.sig" | grep -q "[[:space:]]version:$ver\$" || { echo "$f.sig 不存在，或签名里没有 version:$ver" >&2; exit 1; }
+            node scripts/release/verify-signature.js "$f" "$f.sig" src-tauri/tauri.updater.conf.json
+          done
+      # 应用内更新装的是 tar 包里的 .app，和 dmg 一样要已公证、系统放行、签名团队对得上，架构也要和文件名一致
+      - if: runner.os == 'macOS' && env.XPASTE_UPDATER == '1'
+        name: 更新包里的应用已公证
+        run: |
+          want=$(sed -nE 's/^const TEAM_ID: &str = "([A-Z0-9]+)";.*/\1/p' pro/rust/genuine.rs)
+          ver=$(node -p "require('./package.json').version")
+          for a in aarch64:arm64 x64:x86_64; do
+            f="target/installers/xPaste_${ver}_${a%%:*}.app.tar.gz"
+            m=$(mktemp -d)
+            tar -xzf "$f" -C "$m"
+            xcrun stapler validate "$m/xPaste.app"
+            # 不用 grep -q：它提前退出时 tee 会收到 SIGPIPE，pipefail 下整条判成失败
+            spctl -a -vv "$m/xPaste.app" 2>&1 | tee /dev/stderr | grep -F 'source=Notarized Developer ID' >/dev/null || { echo "$f 里的应用没有按已公证放行" >&2; exit 1; }
+            got=$(codesign -dv "$m/xPaste.app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+            [ -n "$want" ] && [ "$got" = "$want" ] || { echo "$f 的签名团队是 ${got:-（读不到）}，genuine.rs 里的 TEAM_ID 是 ${want:-（读不到）}" >&2; exit 1; }
+            arch=$(lipo -archs "$m/xPaste.app/Contents/MacOS/xpaste")
+            [ "$arch" = "${a#*:}" ] || { echo "$f 里的应用架构是 $arch，应为 ${a#*:}" >&2; exit 1; }
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: installers-${{ matrix.os }}
           path: target/installers/*
@@ -133,8 +223,12 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions: { contents: write } # 建 Release、上传文件；下面 git fetch 标签也用这个 token，所以 checkout 保留凭据
     steps:
-      - uses: actions/download-artifact@v4
+      # 生成清单要用仓库里的脚本；checkout 会清空工作目录，所以放在 download-artifact 前面
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ env.TAG }}" }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { path: dist, pattern: installers-*, merge-multiple: true }
       - name: 安装包齐全
         run: |
@@ -142,7 +236,24 @@ jobs:
           for f in xPaste_aarch64.dmg xPaste_x64.dmg xPaste_x64-setup.exe; do
             test -f "dist/$f" || { echo "缺少 $f" >&2; exit 1; }
           done
-      - uses: softprops/action-gh-release@v2
+      # 正式版附上 update-manifest.json，维护者下载后到 Issuance 后台上传、发布；内测版没有更新包，不生成
+      - name: 发版清单
+        if: ${{ !contains(env.TAG, '-') }}
+        run: |
+          # 补发这个功能之前的标签：没有更新配置（build 任务也没打开更新），不生成清单
+          test -f src-tauri/tauri.updater.conf.json || { echo "$TAG 没有 tauri.updater.conf.json，不生成更新清单"; exit 0; }
+          # 更新说明取标签的附注（git tag -a v0.9.0 -m "…"）；轻量标签没有附注，说明为空，到 Issuance 后台再填。
+          # checkout 把附注标签拉成了轻量标签，这里重新拉一次标签对象
+          git fetch --force --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git for-each-ref --format='%(if:equals=tag)%(objecttype)%(then)%(contents:subject)%0a%0a%(contents:body)%(end)' "refs/tags/$TAG" > "$RUNNER_TEMP/notes.txt"
+          node scripts/release/update-manifest.js dist "${TAG#v}" "$RUNNER_TEMP/notes.txt"
+          # 签名已经在清单里，.sig 不上传
+          rm dist/*.sig
+          cat dist/update-manifest.json
+      # 兜底：不论正式版还是内测版，Release 上都不附 .sig
+      - name: 不附 .sig
+        run: "! ls dist/*.sig 2>/dev/null"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ env.TAG }}
           name: xPaste ${{ env.TAG }}
@@ -177,6 +288,7 @@ jobs:
     # 内测不动 tap（job 级 if 用不了 env，这里照 TAG 的写法重算）
     if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
     runs-on: ubuntu-latest
+    permissions: { contents: read } # 只读 Release；推 tap 用的是 deploy key，不用 GITHUB_TOKEN
     env:
       TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
       GH_TOKEN: ${{ github.token }}

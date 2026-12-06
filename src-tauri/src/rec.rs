@@ -385,6 +385,19 @@ fn defer_exit(busy: bool, deferred: &AtomicBool) -> bool {
 /// 这里只发起停止（同菜单“停止录制”，写文件在后台），等待线程等回到空闲、再过 `EXIT_GRACE` 后 `exit`，
 /// 最多等 `EXIT_WAIT`（M24 规则 8）。主线程不阻塞：收尾与开始线程都要切主线程。再次退出不拦，立即退出。
 pub fn hold_exit(app: &AppHandle) -> bool {
+    finish_then(app, |a| a.exit(0))
+}
+
+/// 装好更新后重启（M28）。tauri 对重启请求不理 `prevent_exit`，录制中直接 `request_restart` 会丢掉没写完的文件：
+/// 录制中同 `hold_exit` 先停止、写完文件，等完再重启；那次重启请求不再拦（`EXIT_DEFERRED`），照常存贴图。
+pub fn restart(app: &AppHandle) {
+    if !finish_then(app, AppHandle::request_restart) {
+        app.request_restart();
+    }
+}
+
+/// 忙且还没拦过时发起停止，等待线程等回到空闲后调 `then`，返回 true；否则什么也不做，返回 false。
+fn finish_then(app: &AppHandle, then: fn(&AppHandle)) -> bool {
     if !defer_exit(is_busy(app), &EXIT_DEFERRED) {
         return false;
     }
@@ -403,7 +416,7 @@ pub fn hold_exit(app: &AppHandle) -> bool {
             } else {
                 std::thread::sleep(EXIT_GRACE);
             }
-            waiter.exit(0);
+            then(&waiter);
         });
     match spawned {
         Ok(_) => {
