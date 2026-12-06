@@ -68,18 +68,30 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
-    pub version: String,
+    /// 本次运行发现的新版本
+    pub version: Option<String>,
     pub current: String,
-    pub url: String,
+    /// 新版本的 Release 页；官方构建为 None
+    pub url: Option<String>,
 }
 
-/// 本次运行发现的新版本，设置“通用”页显示（M28 规则 4）；没发现时为 None。
+/// 设置“通用”页“检查更新”一行（M28 规则 4、8）。官方构建总有这一行，`url` 为 None，按钮打开更新窗口；
+/// 源码构建只在本次运行发现新版本时有，`url` 是 Release 页
 #[tauri::command]
 pub fn update_available(app: AppHandle) -> Option<UpdateInfo> {
-    crate::update::found().map(|v| UpdateInfo {
-        url: crate::update::release_url(&v),
-        current: app.package_info().version.to_string(),
-        version: v,
+    let current = app.package_info().version.to_string();
+    let found = crate::update::found();
+    if crate::update::official(&app) {
+        return Some(UpdateInfo {
+            version: found,
+            current,
+            url: None,
+        });
+    }
+    found.map(|v| UpdateInfo {
+        url: Some(crate::update::release_url(&v)),
+        version: Some(v),
+        current,
     })
 }
 

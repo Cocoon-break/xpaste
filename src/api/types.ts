@@ -19,7 +19,7 @@ export interface Settings {
   skipSensitive: boolean;
   moveToTop: boolean;
   launchAtLogin: boolean;
-  /** 每天向 GitHub 查一次有没有新版本（M28） */
+  /** 每天查一次有没有新版本（M28）：官方构建问站点，源码构建问 GitHub */
   updateCheck: boolean;
   appearance: Appearance;
   panelSize: [number, number];
@@ -253,6 +253,7 @@ export interface AppError {
     | 'translatePack'
     | 'translateOs'
     | 'translate'
+    | 'update'
     | 'line'
     | 'deviceLimit'
     | 'lineExpired'
@@ -374,8 +375,10 @@ export type CardDone = { seq: number; ok: boolean; text: string | null; lang: st
 /** `trcard_translate` 的结果：新序号（恒为传入的 + 1）与这次用的翻译方式标签，对应 `trcard::Again`。 */
 export type CardAgain = { seq: number; engine: string };
 
-/** 本次运行发现的新版本（M28 规则 4）；`url` 是该版本的 Release 页 */
-export type UpdateInfo = { version: string; current: string; url: string };
+/** 设置“检查更新”一行（M28 规则 4、8）：`version` 为本次运行发现的新版本；`url` 是它的 Release 页，官方构建为 null（按钮打开更新窗口） */
+export type UpdateInfo = { version: string | null; current: string; url: string | null };
+/** 更新窗口的 `update_check` 结果；`notes` 只当纯文本显示，`warning` 为跨大版本提示（M28 规则 8、9） */
+export type UpdateView = { version: string; current: string; notes: string; warning: string | null };
 
 /** 片段导出、导入的结果（M25 规则 11） */
 export type ExportReport = { exported: number; skipped: number };

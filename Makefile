@@ -25,6 +25,14 @@ PRO_CONF := $(MAC_PRO_CONF)
 endif
 endif
 
+# 官方安装包打开应用内更新（规格说明 M28 规则 7）：CI 的正式版设 XPASTE_UPDATER=1，同时给 TAURI_SIGNING_PRIVATE_KEY 签更新包。
+# 本地与源码构建不带这份配置：不产更新包，运行时也不注册 updater，检查更新照旧打开 Release 页。
+# tauri build 的 --config 可以给多次，按顺序合并（tauri build --help），所以和 PRO_CONF 并列传
+# macOS 的更新包（xPaste.app.tar.gz）只在 bundle.targets 含 app 时产出：tauri.macos.conf.json 的 targets 要保留 app，只写 dmg 时不产
+ifeq ($(XPASTE_UPDATER),1)
+UPDATER_CONF := --config src-tauri/tauri.updater.conf.json
+endif
+
 .PHONY: site-demo help install dev dev-isolated fmt lint test-rust test-web test check build build-check release release-win release-x64 release-app release-report measure icons clean
 
 help: ## 列出可用目标
@@ -60,9 +68,10 @@ endif
 test-rust: ## Rust 单元测试（三个 crate）
 	cargo test --workspace
 
-test-web: ## 前端单元测试（自动发现 src/**/*.test.ts；官网购买流程的纯函数；带 pro/web 时再跑它的测试）
+test-web: ## 前端单元测试（自动发现 src/**/*.test.ts；官网购买流程的纯函数；发版清单；带 pro/web 时再跑它的测试）
 	pnpm test
 	node --test 'scripts/site/*.test.js'
+	node --test 'scripts/release/*.test.js'
 ifneq ($(wildcard pro/web),)
 	node --test 'pro/web/**/*.test.ts'
 endif
@@ -81,12 +90,12 @@ build-check: ## 按发布配置编译应用但不打安装包
 # 窗口布局（阶段 1 在这里超时 -1712），无界面环境也能完成；代价是 dmg 打开后没有图标摆位，
 # “应用程序”快捷方式仍在。
 release: ## 打发布包（设了 APPLE_* 环境变量时签名并公证 macOS 包，见 CONTRIBUTING）：macOS 产出 .dmg（Apple 芯片装了 x86_64 target 时再打 Intel 包，装了交叉工具时再打 Windows 安装程序），Windows 产出 NSIS 安装程序
-	CI=true pnpm tauri build $(PRO_CONF)
+	CI=true pnpm tauri build $(PRO_CONF) $(UPDATER_CONF)
 ifeq ($(HAS_MAC_X64),1)
-	CI=true pnpm tauri build $(MAC_PRO_CONF) --target $(MAC_X64)
+	CI=true pnpm tauri build $(MAC_PRO_CONF) --target $(MAC_X64) $(UPDATER_CONF)
 endif
 ifeq ($(HAS_XWIN),1)
-	PATH="$(LLVM_BIN):$$PATH" CI=true pnpm tauri build --runner cargo-xwin --target $(WIN_TARGET)
+	PATH="$(LLVM_BIN):$$PATH" CI=true pnpm tauri build --runner cargo-xwin --target $(WIN_TARGET) $(UPDATER_CONF)
 endif
 	@$(MAKE) --no-print-directory release-report
 

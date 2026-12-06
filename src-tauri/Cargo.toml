@@ -46,6 +46,8 @@ unicode-segmentation = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "json", "multipart"] }
 zip = { version = "9.2.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# 应用内更新（M28 规则 7）：只在官方构建里注册。zip 特性带上 tar/flate2，macOS 解 .app.tar.gz 要用；TLS 与 reqwest 一样用 native-tls
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }
 
 [dev-dependencies]
 rusqlite.workspace = true

@@ -72,6 +72,9 @@ pub enum AppError {
     /// 截图、贴图、分割读写文件；消息给用户看（`io_text`），`io::Error` 的消息不含路径
     #[error("{}", io_text(.0))]
     Io(#[from] std::io::Error),
+    /// 应用内更新失败（M28 规则 8）
+    #[error("{0}")]
+    Update(String),
 }
 
 /// 读写文件失败时给用户看的话：磁盘满、没有权限单独说，其余带上系统给的原因。
@@ -104,6 +107,7 @@ impl AppError {
             Self::TranslatePack { .. } => "translatePack",
             Self::TranslateOs => "translateOs",
             Self::Translate(_) => "translate",
+            Self::Update(_) => "update",
             Self::Line(_) | Self::License(_) => "line",
             Self::DeviceLimit(_) => "deviceLimit",
             Self::LineExpired => "lineExpired",

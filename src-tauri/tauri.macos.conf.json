@@ -1,4 +1,4 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "bundle": { "targets": ["dmg"], "macOS": { "minimumSystemVersion": "13.0", "entitlements": "Entitlements.plist" } }
+  "bundle": { "targets": ["app", "dmg"], "macOS": { "minimumSystemVersion": "13.0", "entitlements": "Entitlements.plist" } }
 }

@@ -57,7 +57,7 @@ grep FOCUS .xpaste-dev/logs/xPaste.log | tail -12    # 最后一行：FOCUS 完�
 两条硬约束：
 
 - **日志里不能出现剪切板内容、标题、文件路径和搜索词。**
-- **数据只存在本机。** 不加联网、同步或统计功能。例外只有三处：用户手动触发的翻译（M26），只发送要翻译的那段文字；检查更新（M28），不发送任何数据；xPaste Pro 的授权请求（`src-tauri/src/license.rs`），只发送授权码、设备哈希、电脑名和应用版本，没有授权码的用户不发任何请求。三处都不带剪切板内容。
+- **数据只存在本机。** 不加联网、同步或统计功能。例外只有三处：用户手动触发的翻译（M26），只发送要翻译的那段文字；检查更新（M28），请求地址里只有应用名、平台和版本号，另有标准 HTTP 请求头（更新组件自带的 User-Agent、Accept 等），不带授权码、设备标识和任何内容；xPaste Pro 的授权请求（`src-tauri/src/license.rs`），只发送授权码、设备哈希、电脑名和应用版本，没有授权码的用户不发任何请求。三处都不带剪切板内容。
 
 ## 分支与协作
 
@@ -73,14 +73,31 @@ grep FOCUS .xpaste-dev/logs/xPaste.log | tail -12    # 最后一行：FOCUS 完�
 
 1. 同步改 `package.json` 与根 `Cargo.toml` 中 `[workspace.package]` 的版本号（`pnpm check:version` 检查两者一致），走 PR 合并到 `main`。
 2. 先给私有组件仓库打同名标签并推送（`v0.2.1`），指向这次要带的那份私有代码。发版流程按标签拉私有代码，找不到同名标签就失败。
-3. 在 `main` 上打标签并推送：`git tag v0.2.1 && git push origin v0.2.1`。标签必须等于 `v` + 版本号，不一致时流程直接失败。
-4. 给已有标签补发或重发：Actions → Release → Run workflow，填标签名。用的仍是两边同名标签上的代码。
+3. 在 `main` 上打附注标签并推送：`git tag -a v0.2.1 -m "<更新说明>" && git push origin v0.2.1`。标签必须等于 `v` + 版本号，不一致时流程直接失败。附注就是应用内更新显示的更新说明，进 `update-manifest.json`；打成轻量标签时说明为空，到 Issuance 后台再填。
+4. 给已有标签补发或重发：Actions → Release → Run workflow，“Use workflow from”保持 `main`，填标签名。流程用 `main` 上的这份，代码仍是两边同名标签上的；选标签会用那个标签上的旧流程，没有 `release` Environment 的旧标签拿不到签名用的 Secrets。
+5. 发布后把清单和带版本号的文件下载下来：`gh release download v<版本> -R Cocoon-break/xpaste -p 'update-manifest.json' -p 'xPaste_<版本>_*'`，到 Issuance 后台上传、发布，已装的应用才会收到这次更新。
+
+**应用内更新**：正式版标签打出的安装包带应用内更新（规格说明 M28 规则 7），流程额外产出两个 macOS 更新包（`xPaste_<版本>_aarch64.app.tar.gz`、`xPaste_<版本>_x64.app.tar.gz`；Windows 直接用安装程序），用更新密钥签名；两个 dmg 不是更新包也要签（Issuance 发布时对每个文件验签），签名带版本号。签名都写进 Release 上的 `update-manifest.json`（更新包在 `assets`，dmg 在 `files[].signature`），`.sig` 文件不上传。清单里只有两个 dmg 带官网固定下载名；Windows 安装程序没有，官网的 Windows 下载照旧指向 GitHub，等安装程序有了代码签名再说。本地 `make release` 和源码构建不带这份配置（`src-tauri/tauri.updater.conf.json`，只在 `XPASTE_UPDATER=1` 时合并），不需要密钥。
+
+- 首次：维护者执行 `pnpm tauri signer generate -w ~/.tauri/xpaste-updater.key` 生成更新密钥，把 `.pub` 的全文换掉 `src-tauri/tauri.updater.conf.json` 里的占位标记 `XPASTE-UPDATER-PUBKEY`；私钥全文和密码分别存进 Secrets `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+- 把签名相关的 Secrets 放进 GitHub Environment `release`（Settings → Environments；`release.yml` 的 build 任务已经指定它），按下面设置，再删掉仓库级的同名 Secrets，这样只有批准过的发版能拿到私钥。这是仓库设置，由维护者配置；没配之前用的是仓库级 Secrets。
+  - Deployment branches and tags：选 Selected branches and tags，加标签规则 `v*` 和分支 `main`（补发从 `main` 运行，见第 4 步），其他分支和标签拿不到这个 Environment。
+  - Required reviewers：设维护者（公开仓库免费可用）。
+  - Environment secrets：`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`、`APPLE_*` 六个、`PRO_DEPLOY_KEY`。`TAP_DEPLOY_KEY` 只给 tap 任务，那个任务没指定 Environment，留在仓库级。
+- 更新密钥在 `make release` 所在的环境里：Tauri 打包时直接签名，所以构建代码能碰到私钥（已接受的残余风险）。想去掉这一点，可以不让打包器签名，改成构建完在单独一步给 `.app.tar.gz` 和安装程序签名，那一步才用私钥。
+- 发布前 CI 会用 dmg 的签名核对 `tauri.updater.conf.json` 里的公钥（`scripts/release/verify-signature.js`）；私钥和公钥不是一对时发版失败。
+- 撤回不是安全修复：被入侵的服务器可以把已撤回但签名有效的旧版本重放给旧客户端。因安全问题撤回时，一定要另发一个更新的修复版本。
+- 更新窗口里显示的更新说明是不带签名的纯文本，被入侵的服务器可以改它（已接受的残余风险）。
+- 工作流里的第三方 Action 都按完整 commit SHA 固定（行尾注释写版本）；升级时用 `git ls-remote https://github.com/<owner>/<repo> refs/tags/<标签>` 查新 SHA（附注标签看 `^{}` 那一行）。
+- 私钥**另外离线备份**：丢了它，已装的应用再也收不到更新，只能让用户手动重装。
+- 正式版缺私钥、公钥还是占位标记、或仓库变量 `XPASTE_SITE` 不是 `https://` 开头时，`release.yml` 会停下并说明原因。
 
 **内测版**：标签在 `v` + 版本号后面带后缀（如 `v0.8.0-beta.1`），可以打在还没合并的分支上，私有组件仓库同样先打同名标签。
 
 - 流程照样打三个安装包，只建草稿预发布：只有仓库成员看得到，不算最新版。
 - 官网下载链接、应用里的检查更新、Homebrew tap 都不受影响。
 - 安装包从草稿页下载，再自己发给内测的人。
+- 给 Environment `release` 设了必须批准之后，内测标签的构建也要等批准，macOS 和 Windows 两个构建各批一次。
 
 发布之后，流程里的 `tap` 任务会更新 [Cocoon-break/homebrew-tap](https://github.com/Cocoon-break/homebrew-tap) 里 `Casks/xpaste.rb` 的版本号和两个 dmg 的 sha256，用户 `brew upgrade --cask xpaste` 就能升到新版。
 

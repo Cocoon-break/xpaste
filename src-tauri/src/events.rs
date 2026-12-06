@@ -128,6 +128,9 @@ pub const TRCARD_SHOW: &str = "trcard-show";
 /// 划词卡片这次翻译结束，只发给 `tr-card`：`{ seq, ok, text, engine, error }`，见 `trcard::Done`。
 pub const TRCARD_DONE: &str = "trcard-done";
 
+/// 更新包下载进度，只发给更新窗口 `update`：`{ done, total }`，字节数，`total` 不知道时为 null（M28 规则 8）。
+pub const UPDATE_PROGRESS: &str = "update-progress";
+
 pub fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
     if let Err(e) = app.emit(event, payload) {
         log::warn!("发送 {event} 失败：{e}");
