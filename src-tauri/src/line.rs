@@ -1311,7 +1311,7 @@ pub fn covers_screen(fronts: &[Rect], screens: &[(Rect, f64)]) -> bool {
 }
 
 /// 前台是全屏应用（全屏空间、演示、全屏视频）：提醒到点时不放下绳子。
-/// macOS 看前台应用有没有窗口盖满了一块屏；Windows 按系统决定要不要弹通知时的判断。不在主线程调用（macOS 要等主线程读刘海）。
+/// macOS 看前台应用有没有窗口盖满了一块屏（菜单栏自动隐藏时最大化的窗口不算，见 `front_app_windows`）；Windows 按系统决定要不要弹通知时的判断。不在主线程调用（macOS 要等主线程读刘海）。
 pub fn fullscreen_front(app: &AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
