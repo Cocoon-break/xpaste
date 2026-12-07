@@ -6,7 +6,11 @@
 
 **只记得一点点，也找得回来**
 
-macOS 和 Windows 上免费、开源、纯本地的剪切板历史。<br>截图里的字、文件里的内容、拼音首字母，都能搜到。
+macOS 和 Windows 上免费、开源、纯本地的剪切板历史。<br>
+截图里的字、文件里的内容、拼音首字母、来源应用、复制时间，都能搜到；<br>
+贴回时去格式、多条合并、拼图、切长图，还自带截图、贴图、录屏和划词翻译。
+
+<sub>Pro（官方安装包，试用 14 天）：晾衣绳便签 · 传送带连续粘贴 · AI 搅拌机 · 表情包制作</sub>
 
 [![Release](https://img.shields.io/github/v/release/Cocoon-break/xpaste)](https://github.com/Cocoon-break/xpaste/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
