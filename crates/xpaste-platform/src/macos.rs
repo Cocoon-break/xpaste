@@ -16,8 +16,8 @@ use objc2_app_kit::{
 };
 use objc2_av_foundation::{AVAssetImageGenerator, AVAssetTrack, AVMediaTypeVideo, AVURLAsset};
 use objc2_core_foundation::{
-    CFArray, CFData, CFPreferencesCopyAppValue, CFPreferencesGetAppBooleanValue, CFRetained,
-    CFString, CFType, CGPoint, CGSize, Type,
+    CFArray, CFBoolean, CFData, CFPreferencesCopyAppValue, CFPreferencesGetAppBooleanValue,
+    CFRetained, CFString, CFType, CGPoint, CGSize, Type,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapInfo, CGBlendMode, CGColorRenderingIntent, CGColorSpace,
@@ -459,21 +459,46 @@ pub fn window_rects() -> Vec<WinRect> {
     })
 }
 
-/// 最前面那个应用在屏上的窗口外框（含 layer 0 以上的，放映窗口常在更高的层级；不透明度大于 0），由前到后。
-/// 看它有没有盖满一块屏，就知道前台是不是全屏应用、全屏演示。读不到前台应用时为空。
+/// 最前面那个应用在屏上、可能是全屏的窗口外框（不透明度大于 0），由前到后。layer 0 以上的都算（放映窗口常在更高的层级）；
+/// layer 0 的普通窗口只在这个应用有窗口在全屏空间里时才算：菜单栏自动隐藏时，最大化的窗口也盖满整屏，光看外框分不出来。
+/// 没有辅助功能权限、读不到时照旧都算。看它们有没有盖满一块屏，就知道前台是不是全屏应用、全屏演示。读不到前台应用时为空。
 pub fn front_app_windows() -> Vec<WinRect> {
     let Some(pid) = autoreleasepool(|_| {
         NSWorkspace::sharedWorkspace()
             .frontmostApplication()
-            .map(|a| i64::from(a.processIdentifier()))
+            .map(|a| a.processIdentifier())
     }) else {
         return Vec::new();
     };
+    let normal = ax_has_fullscreen(pid).unwrap_or(true);
     on_screen_windows(|w| {
-        num(w, "kCGWindowOwnerPID").map(|n| n.longLongValue()) == Some(pid)
-            && num(w, "kCGWindowLayer").is_some_and(|n| n.longLongValue() >= 0)
+        num(w, "kCGWindowOwnerPID").map(|n| n.longLongValue()) == Some(i64::from(pid))
+            && num(w, "kCGWindowLayer").is_some_and(|n| {
+                let layer = n.longLongValue();
+                layer > 0 || (layer == 0 && normal)
+            })
             && num(w, "kCGWindowAlpha").is_some_and(|n| n.doubleValue() > 0.0)
     })
+}
+
+/// 这个应用有没有窗口在全屏空间里（`AXFullScreen`）；没有辅助功能权限或读不到窗口列表时为 None。
+fn ax_has_fullscreen(pid: i32) -> Option<bool> {
+    // SAFETY: 无参数的只读查询
+    if unsafe { AXIsProcessTrusted() } == 0 {
+        return None;
+    }
+    // SAFETY: 按 Create 规则返回的引用由 CFRetained 接管
+    let app = unsafe { CFRetained::from_raw(AXUIElementCreateApplication(pid)?) };
+    ax_timeout(&app);
+    let wins = ax_attr(&app, "AXWindows")?.downcast::<CFArray>().ok()?;
+    Some((0..wins.count()).any(|i| {
+        // SAFETY: 下标在范围内；元素由数组持有，wins 存活期间有效
+        let w = unsafe { &*wins.value_at_index(i).cast::<CFType>() };
+        ax_timeout(w);
+        ax_attr(w, "AXFullScreen")
+            .and_then(|v| v.downcast::<CFBoolean>().ok())
+            .is_some_and(|b| b.value())
+    }))
 }
 
 /// 窗口信息字典里的一个数值项
