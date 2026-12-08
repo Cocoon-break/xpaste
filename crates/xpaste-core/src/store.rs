@@ -818,6 +818,18 @@ impl Store {
         Ok(rows)
     }
 
+    /// 所有未删除片段（含图片、文件片段）已占用的关键词，导入时查撞车用（M25 规则 12）。
+    pub fn snippet_keywords(&self) -> Result<Vec<String>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT snippet_keyword FROM records
+             WHERE snippet_body IS NOT NULL AND deleted_at IS NULL AND snippet_keyword IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(rows)
+    }
+
     /// 允许自动展开、未删除的片段：`(id, 关键词)`（M25 规则 14）。
     pub fn auto_snippets(&self) -> Result<Vec<(i64, String)>, CoreError> {
         let mut stmt = self.conn.prepare(

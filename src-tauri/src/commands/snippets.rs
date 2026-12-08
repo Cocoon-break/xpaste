@@ -72,7 +72,13 @@ pub fn parse_file(bytes: &[u8]) -> Result<SnippetFile, AppError> {
 
 /// 挑出要新建的：名字和内容都与已有片段相同的跳过；文件里重复的只建一次。
 /// 关键词不合法、或与已有片段、本次先导入的片段重名时清空关键词与自动展开，名字记入 `cleared`（M25 规则 12）。
-pub fn plan_import(items: &[SnippetItem], existing: &[SnippetItem]) -> ImportPlan {
+///
+/// `taken` 是所有未删除片段（含图片、文件片段）已占用的关键词。
+pub fn plan_import(
+    items: &[SnippetItem],
+    existing: &[SnippetItem],
+    taken: &[String],
+) -> ImportPlan {
     let mut have: Vec<SnippetItem> = existing.to_vec();
     let mut plan = ImportPlan {
         items: Vec::new(),
@@ -92,7 +98,10 @@ pub fn plan_import(items: &[SnippetItem], existing: &[SnippetItem]) -> ImportPla
         if let Some(raw) = it.keyword.take() {
             let kw = xpaste_core::snippet_keyword(&raw).ok().flatten();
             match kw {
-                Some(k) if !have.iter().any(|e| e.keyword.as_deref() == Some(&k)) => {
+                Some(k)
+                    if !taken.contains(&k)
+                        && !have.iter().any(|e| e.keyword.as_deref() == Some(&k)) =>
+                {
                     it.keyword = Some(k);
                 }
                 _ => {
@@ -169,7 +178,11 @@ pub fn import_snippets(
         items: create,
         skipped,
         cleared,
-    } = plan_import(&file.snippets, &existing(&state)?);
+    } = plan_import(
+        &file.snippets,
+        &existing(&state)?,
+        &state.store().snippet_keywords()?,
+    );
     let (mut imported, mut invalid) = (0, 0);
     for it in create {
         let meta = SnippetMeta {
@@ -250,6 +263,7 @@ mod tests {
                 it("新", "x"),
             ],
             &existing,
+            &[],
         );
         // 同名不同内容照常导入；文件里重复的只建一次
         assert_eq!(create, [it("地址", "北京"), it("新", "x")]);
@@ -262,6 +276,7 @@ mod tests {
         } = plan_import(
             &[it(" 地址 ", "上海"), it("新 ", "y"), it("新", "y")],
             &existing,
+            &[],
         );
         assert_eq!(create, [it("新", "y")]);
         assert_eq!(skipped, 2);
@@ -282,7 +297,7 @@ mod tests {
         assert!(a > 0 && b > 0);
         let existing = existing(&state).unwrap();
         assert_eq!(existing, [it("地址", "上海市徐汇区"), it("命令", "pnpm i")]);
-        let p = plan_import(&existing, &existing);
+        let p = plan_import(&existing, &existing, &[]);
         assert!(p.items.is_empty());
         assert_eq!(p.skipped, 2);
     }
@@ -298,6 +313,7 @@ mod tests {
                 kit("D", "d", Some("a b")),
             ],
             &existing,
+            &[],
         );
         assert_eq!(p.items.len(), 4);
         assert_eq!(p.cleared, vec!["A".to_string(), "C".into(), "D".into()]);
@@ -306,6 +322,16 @@ mod tests {
             (None, false)
         );
         assert_eq!(p.items[1].keyword.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn plan_import_clears_keyword_held_by_non_text_snippet() {
+        // 图片、文件片段不在 text_snippets 里，关键词却占着：由 taken 传入
+        let taken = vec!["hsn".to_string()];
+        let p = plan_import(&[kit("A", "a", Some("hsn"))], &[], &taken);
+        assert_eq!(p.items.len(), 1);
+        assert_eq!(p.items[0].keyword, None);
+        assert_eq!(p.cleared, vec!["A".to_string()]);
     }
 
     #[test]
@@ -343,7 +369,7 @@ mod tests {
         assert_eq!(v["snippets"][0]["autoExpand"], true);
         let back = parse_file(&serde_json::to_vec(&v).unwrap()).unwrap();
         let fresh = AppState::for_test();
-        let p = plan_import(&back.snippets, &existing(&fresh).unwrap());
+        let p = plan_import(&back.snippets, &existing(&fresh).unwrap(), &[]);
         assert!(p.cleared.is_empty());
         let it = &p.items[0];
         let meta = SnippetMeta {

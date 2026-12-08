@@ -343,10 +343,14 @@ fn snippet_fill(state: &AppState, id: i64) -> Result<Option<Filled>, AppError> {
     let Some(text) = text.filter(|t| has_placeholder(t)) else {
         return Ok(None);
     };
-    let clip = xpaste_platform::read_snapshot(false)
-        .ok()
-        .flatten()
-        .and_then(|s| s.text);
+    let clip = if text.contains("{clipboard}") {
+        xpaste_platform::read_snapshot(false)
+            .ok()
+            .flatten()
+            .and_then(|s| s.text)
+    } else {
+        None
+    };
     let (date, time) = now_date_time();
     Ok(Some(fill(&text, clip.as_deref(), &date, &time)))
 }
