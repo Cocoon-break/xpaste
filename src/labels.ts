@@ -34,7 +34,8 @@ export const importNote = (r: Report) => {
 };
 /** 从 Alfred 导入的结果（M25 规则 16）：`file` 是选的 .alfredsnippets 文件名，导入本机设置时不传。对话框里头半句加粗、后半句另起一行 */
 export const alfredHead = (r: Report, file?: string) => `已从 ${file ?? 'Alfred'} 导入 ${r.imported} 个片段`;
-export const alfredNote = (r: Report, file?: string) => alfredHead(r, file) + rest(r);
+export const alfredNote = (r: Report, file?: string) =>
+  !r.imported && r.skipped && !r.invalid ? `没有新的片段，${r.skipped} 个都已经有了` : alfredHead(r, file) + rest(r);
 /** 导出文件的默认名：xPaste-片段-年-月-日.json（本地日期） */
 export const snippetExportName = (d: Date) =>
   `xPaste-片段-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;

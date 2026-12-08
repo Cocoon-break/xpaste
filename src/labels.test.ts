@@ -58,6 +58,7 @@ test('Alfred 导入结果（M25 规则 16）', () => {
   assert.equal(alfredNote({ imported: 41, skipped: 0, invalid: 0, cleared: ['x'] }, '常用回复.alfredsnippets'),
     '已从 常用回复.alfredsnippets 导入 41 个片段；1 个关键词重名，已清空关键词');
   assert.equal(alfredNote({ imported: 3, skipped: 0, invalid: 1, cleared: [] }), '已从 Alfred 导入 3 个片段，1 个名字或内容不合规没有导入');
+  assert.equal(alfredNote({ imported: 0, skipped: 4, invalid: 0, cleared: [] }), '没有新的片段，4 个都已经有了');
 });
 test('自家导入带清空关键词', () => {
   assert.equal(importNote({ imported: 3, skipped: 0, invalid: 0, cleared: ['x'] }), '已导入 3 个片段；1 个关键词重名，已清空关键词');

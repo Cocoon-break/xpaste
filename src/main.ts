@@ -3724,7 +3724,8 @@ $('#snipImportBtn').addEventListener('click', () => snipIo(async () => {
 // 从 Alfred 导入（M25 规则 16）：叠在设置上方。本机找到 Alfred 就列分组（默认全勾），找不到（Windows 一律）让用户选 .alfredsnippets；
 // 选错文件留在“没找到”的样子并写明原因。完成后列出被清空关键词的片段，同一句写进“片段备份”的说明
 const alDlg = $<HTMLDialogElement>('#alfred'), alBody = $('#alBody'), alFoot = $('#alFoot'), alfredBtn = $<HTMLButtonElement>('#alfredBtn');
-let alScan: AlfredScan | null = null, alOff = new Set<string>(), alBusy = false, alTimer = 0;
+// alGen：每次打开加一，打开前发起的导入回来时不再动新的对话框
+let alScan: AlfredScan | null = null, alOff = new Set<string>(), alBusy = false, alScanning = false, alTimer = 0, alGen = 0;
 const alSel = () => alScan?.groups.filter((g) => !alOff.has(g.name)) ?? [];
 // 只重画页脚：勾选分组、导入开始与结束时不重放正文的弹入动画
 function paintAlfredFoot() {
@@ -3737,9 +3738,12 @@ function paintAlfred() {
   if (alScan) {
     const fix = (p: string, s: string) => (p || s ? `${p ? `前缀 <code>${esc(p)}</code>` : ''}${s ? ` 后缀 <code>${esc(s)}</code>` : ''}` : '关键词原样');
     const auto = (n: number, a: number) => (a ? `${a === n ? '都' : `${a} 个`}允许自动展开` : '都不自动展开');
+    // 举例用列表里第一个有前缀或后缀的分组；都没有就不举例
+    const ex = alScan.groups.find((g) => g.prefix || g.suffix);
+    const exS = ex ? `：“${esc(ex.name)}”里的关键词${[ex.prefix && `前面加 ${esc(ex.prefix)}`, ex.suffix && `后面加 ${esc(ex.suffix)}`].filter(Boolean).join('、')}` : '';
     alBody.innerHTML = `<div class="field" style="--i:0"><p class="help" style="color:var(--muted)">在这台电脑上找到了 Alfred 的片段，勾选要导入的分组：</p><p class="al-path">${esc(alScan.path.replace(/^\/Users\/[^/]+(?=\/)/, '~'))}</p></div>
       <div class="al-groups" role="group" aria-label="Alfred 片段分组" style="--i:1">${alScan.groups.map((g) => `<label class="al-g"><span class="ck"><input type="checkbox" data-g="${esc(g.name)}"${alOff.has(g.name) ? '' : ' checked'}></span><span><b>${esc(g.name)}</b><small>${g.count} 个片段 · ${auto(g.count, g.autoCount)}</small></span><span class="al-fix">${fix(g.prefix, g.suffix)}</span></label>`).join('')}</div>
-      <p class="help" style="--i:2">关键词按“前缀 + 关键词 + 后缀”拼起来：“地址与抬头”里的 addr 导入后是 //addr；分组名不保留。是否允许自动展开照 Alfred 里的设置。名字和内容都和已有片段一样的跳过；关键词重名的，先来的保留，后面的清空关键词照常导入。</p>`;
+      <p class="help" style="--i:2">关键词按“前缀 + 关键词 + 后缀”拼起来${exS}；分组名不保留。是否允许自动展开照 Alfred 里的设置。名字和内容都和已有片段一样的跳过；关键词重名的，先来的保留，后面的清空关键词照常导入。</p>`;
   } else {
     alBody.innerHTML = `<div class="al-none" style="--i:0"><div class="ring">${svg('file')}</div><p>没有在这台电脑上找到 Alfred 的片段</p></div>
       <p class="help" style="--i:1">可以在装了 Alfred 的电脑上导出：Alfred 设置 → Features → Snippets，右键一个分组导出成 .alfredsnippets 文件，再在这里选它。</p>`;
@@ -3747,14 +3751,24 @@ function paintAlfred() {
   paintAlfredFoot();
 }
 function paintAlfredDone(r: ImportReport, file?: string) {
-  const head = alfredHead(r, file), tail = alfredNote(r, file).slice(head.length + 1);
-  alBody.innerHTML = `<div class="al-done" style="--i:0"><span class="okc">${svg('check')}</span><div><b>${esc(head)}</b>${tail ? `<small>${esc(tail)}</small>` : ''}</div></div>`
-    + (r.cleared.length ? `<div class="field" style="--i:1"><span class="lbl">清空了关键词的片段</span><ul class="al-list">${r.cleared.map((n) => `<li><span>${esc(n)}</span></li>`).join('')}</ul><p class="help">在面板的“片段”分类里编辑它们，换个关键词</p></div>` : '');
   alFoot.innerHTML = '<button class="btn primary" type="button" data-close>完成</button>';
   alFoot.querySelector('button')!.focus();
+  // 一个也没导入（都已经有了）：不用成功的绿勾
+  if (!r.imported) {
+    alBody.innerHTML = `<div class="al-none" style="--i:0"><div class="ring">${svg('inbox')}</div><p>${esc(alfredNote(r, file))}</p></div>`;
+    return;
+  }
+  const head = alfredHead(r, file), tail = alfredNote(r, file).slice(head.length + 1);
+  alBody.innerHTML = `<div class="al-done" style="--i:0"><span class="okc">${svg('check')}</span><div><b>${esc(head)}</b>${tail ? `<small>${esc(tail)}</small>` : ''}</div></div>`
+    + (r.cleared.length ? `<div class="field" style="--i:1"><span class="lbl">清空了关键词的片段</span><ul class="al-list">${r.cleared.map((n) => `<li>${esc(n)}</li>`).join('')}</ul><p class="help">在面板的“片段”分类里编辑它们，换个关键词</p></div>` : '');
 }
 alfredBtn.addEventListener('click', async () => {
+  if (alScanning || alDlg.open) return;
+  alScanning = true;
   alScan = await alfredScan().catch((e: AppError) => (void info(`读取本机 Alfred 失败 kind=${e.kind}`), null));
+  alScanning = false;
+  alGen += 1;
+  alBusy = picking = false;
   alOff = new Set();
   paintAlfred();
   clearTimeout(alTimer);
@@ -3788,6 +3802,7 @@ alBody.addEventListener('change', (e) => {
 });
 // 导入勾选的本机分组，或选一个文件导入；选文件、导入期间失焦不隐藏（picking）。失败（如选错文件）留在原状态，正文末尾写明原因
 async function runAlfred(file: boolean) {
+  const gen = alGen, live = () => gen === alGen;
   alBusy = true;
   paintAlfredFoot();
   alBody.querySelector('.err')?.remove();
@@ -3796,25 +3811,28 @@ async function runAlfred(file: boolean) {
   let done = false;
   try {
     const path = file ? await pickAlfredFile() : null;
-    if (!file || path) {
+    if (live() && (!file || path)) {
       const r = await alfredImport(alSel().map((g) => g.name), path);
       const name = path ? (path.split(/[\\/]/).pop() ?? path) : undefined;
       snipIoNote.textContent = alfredNote(r, name);
       if (r.imported) snipExportBtn.disabled = false;
       done = true;
-      if (alDlg.open) paintAlfredDone(r, name);
+      if (live() && alDlg.open) paintAlfredDone(r, name);
     }
   } catch (e) {
+    if (!live()) return;
     const p = document.createElement('p');
     p.className = 'err';
     p.textContent = `导入失败：${(e as AppError).message ?? String(e)}`;
     alBody.append(p);
   } finally {
-    alBusy = false;
-    picking = false;
-    syncDialogOpen();
+    if (live()) {
+      alBusy = false;
+      picking = false;
+      syncDialogOpen();
+    }
   }
-  if (!done && alDlg.open) {
+  if (!done && live() && alDlg.open) {
     paintAlfredFoot();
     alFoot.querySelector<HTMLButtonElement>('.primary:not(:disabled)')?.focus();
   }
