@@ -29,6 +29,8 @@ pub enum AppError {
     EditHotkeyTaken,
     #[error("贴图快捷键已被其他应用占用，请换一个")]
     PinsHotkeyTaken,
+    #[error("片段快捷键已被其他应用占用，请换一个")]
+    SnippetHotkeyTaken,
     /// 参数不合法（非 http 链接、记录不存在等）
     #[error("{0}")]
     Invalid(String),
@@ -102,6 +104,7 @@ impl AppError {
             Self::MemeHotkeyTaken => "memeHotkeyTaken",
             Self::EditHotkeyTaken => "editHotkeyTaken",
             Self::PinsHotkeyTaken => "pinsHotkeyTaken",
+            Self::SnippetHotkeyTaken => "snippetHotkeyTaken",
             Self::Invalid(_) => "invalid",
             Self::TranslateConfig => "translateConfig",
             Self::TranslatePack { .. } => "translatePack",

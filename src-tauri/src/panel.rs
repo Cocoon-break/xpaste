@@ -729,6 +729,8 @@ pub enum Trigger {
     Tray,
     /// 再次启动（第二实例 / macOS 重开 .app）
     Relaunch,
+    /// 片段快捷键（M25 规则 13）：显示面板并切到“片段”；除前端切分类外行为同 `Hotkey`
+    Snippets,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -756,7 +758,7 @@ pub fn toggle_action(
 ) -> ToggleAction {
     if visible && hide_pending {
         ToggleAction::Reshow
-    } else if visible && keep_visible && trigger == Trigger::Hotkey {
+    } else if visible && keep_visible && matches!(trigger, Trigger::Hotkey | Trigger::Snippets) {
         ToggleAction::HotkeyPressed
     } else if visible {
         ToggleAction::RequestHide
@@ -764,7 +766,7 @@ pub fn toggle_action(
         ToggleAction::Ignore
     } else {
         ToggleAction::Show {
-            then_hotkey: keep_visible && trigger == Trigger::Hotkey,
+            then_hotkey: keep_visible && matches!(trigger, Trigger::Hotkey | Trigger::Snippets),
         }
     }
 }
@@ -1113,6 +1115,14 @@ mod tests {
         assert_eq!(fade_out_ms(true, "opaque", true), None); // 底板随网页内容淡出
         assert_eq!(fade_out_ms(true, "glass", false), None); // 减少动态效果
         assert_eq!(fade_out_ms(false, "glass", true), None); // Windows 不做
+    }
+
+    #[test]
+    fn snippets_trigger_serializes() {
+        assert_eq!(
+            serde_json::to_string(&Trigger::Snippets).unwrap(),
+            "\"snippets\""
+        );
     }
 
     #[test]

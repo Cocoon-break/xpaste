@@ -211,6 +211,8 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
         ("editEnabled", old.edit_enabled != new.edit_enabled),
         ("editHotkey", old.edit_hotkey != new.edit_hotkey),
         ("editMode", old.edit_mode != new.edit_mode),
+        ("snippetHotkey", old.snippet_hotkey != new.snippet_hotkey),
+        ("autoExpand", old.auto_expand != new.auto_expand),
         (
             "beltBackHotkey",
             old.belt_back_hotkey != new.belt_back_hotkey,
@@ -262,6 +264,7 @@ fn hotkeys_changed(changed: &[&str]) -> bool {
         "memeEnabled",
         "editHotkey",
         "editEnabled",
+        "snippetHotkey",
     ]
     .iter()
     .any(|k| changed.contains(k))
@@ -384,6 +387,7 @@ pub fn save_settings(
         mixer_hotkey,
         meme_hotkey,
         edit_hotkey,
+        snippet_hotkey,
     ) = (
         settings.hotkey.clone(),
         settings.shot_hotkey.clone(),
@@ -395,6 +399,7 @@ pub fn save_settings(
         settings.effective_mixer_hotkey().to_owned(),
         settings.effective_meme_hotkey().to_owned(),
         settings.effective_edit_hotkey().to_owned(),
+        settings.snippet_hotkey.clone(),
     );
     let (belt_on, belt_auto) = {
         let s = state.settings();
@@ -421,6 +426,7 @@ pub fn save_settings(
         mixer_missing,
         meme_missing,
         edit_missing,
+        snippets_missing,
     ) = crate::hotkey::unregistered(
         &app,
         &shot_hotkey,
@@ -432,6 +438,7 @@ pub fn save_settings(
         &mixer_hotkey,
         &meme_hotkey,
         &edit_hotkey,
+        &snippet_hotkey,
     );
     let action = hotkey_action(
         hotkeys_changed(&changed),
@@ -444,7 +451,8 @@ pub fn save_settings(
             || belt_missing
             || mixer_missing
             || meme_missing
-            || edit_missing,
+            || edit_missing
+            || snippets_missing,
     );
     log::info!("设置已保存 changed=[{}]", changed.join(", "));
     // 设置已持久化并生效：以下步骤失败不回滚、不算保存失败（都只记日志）
@@ -474,6 +482,7 @@ pub fn save_settings(
                         mixer: &mixer_hotkey,
                         meme: &meme_hotkey,
                         edit: &edit_hotkey,
+                        snippets: &snippet_hotkey,
                     }
                 ),
                 Err(AppError::HotkeyTaken)
@@ -874,6 +883,19 @@ mod tests {
     }
 
     #[test]
+    fn snippet_fields_are_tracked() {
+        let old = Settings::default();
+        let new = Settings {
+            snippet_hotkey: "Alt+Shift+K".into(),
+            auto_expand: true,
+            ..Settings::default()
+        };
+        assert_eq!(changed_fields(&old, &new), ["snippetHotkey", "autoExpand"]);
+        assert!(hotkeys_changed(&["snippetHotkey"]));
+        assert!(!hotkeys_changed(&["autoExpand"]));
+    }
+
+    #[test]
     fn line_switch_counts_as_hotkey_change() {
         assert!(hotkeys_changed(&["lineEnabled"]));
         assert!(!hotkeys_changed(&["lineSide"]));
@@ -1163,11 +1185,12 @@ pub struct HotkeyStatus {
     mixer: bool,
     meme: bool,
     edit: bool,
+    snippets: bool,
 }
 
 #[tauri::command]
 pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus {
-    let (shot, rec, tr, pins, line, belt, mixer, meme, edit) = {
+    let (shot, rec, tr, pins, line, belt, mixer, meme, edit, snippets) = {
         let s = state.settings();
         (
             s.shot_hotkey.clone(),
@@ -1179,11 +1202,13 @@ pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus
             s.effective_mixer_hotkey().to_owned(),
             s.effective_meme_hotkey().to_owned(),
             s.effective_edit_hotkey().to_owned(),
+            s.snippet_hotkey.clone(),
         )
     };
-    let (shot, rec, translate, pins, line, belt, mixer, meme, edit) = crate::hotkey::unregistered(
-        &app, &shot, &rec, &tr, &pins, &line, &belt, &mixer, &meme, &edit,
-    );
+    let (shot, rec, translate, pins, line, belt, mixer, meme, edit, snippets) =
+        crate::hotkey::unregistered(
+            &app, &shot, &rec, &tr, &pins, &line, &belt, &mixer, &meme, &edit, &snippets,
+        );
     HotkeyStatus {
         panel: crate::tray::hotkey_failed(),
         shot,
@@ -1195,5 +1220,6 @@ pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus
         mixer,
         meme,
         edit,
+        snippets,
     }
 }

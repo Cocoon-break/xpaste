@@ -156,6 +156,7 @@ pub fn run() {
                 mixer_hotkey,
                 meme_hotkey,
                 edit_hotkey,
+                snippet_hotkey,
                 appearance,
             ) = (
                 settings.hotkey.clone(),
@@ -168,6 +169,7 @@ pub fn run() {
                 settings.effective_mixer_hotkey().to_owned(),
                 settings.effective_meme_hotkey().to_owned(),
                 settings.effective_edit_hotkey().to_owned(),
+                settings.snippet_hotkey.clone(),
                 settings.appearance,
             );
             line::configure(
@@ -217,6 +219,7 @@ pub fn run() {
                     mixer: &mixer_hotkey,
                     meme: &meme_hotkey,
                     edit: &edit_hotkey,
+                    snippets: &snippet_hotkey,
                 },
             ) {
                 log::warn!("快捷键注册失败：{e}");
@@ -232,6 +235,7 @@ pub fn run() {
                     mixer_failed,
                     meme_failed,
                     edit_failed,
+                    snippets_failed,
                 ) = hotkey::unregistered(
                     app.handle(),
                     &shot_hotkey,
@@ -243,6 +247,7 @@ pub fn run() {
                     &mixer_hotkey,
                     &meme_hotkey,
                     &edit_hotkey,
+                    &snippet_hotkey,
                 );
                 if let Some(body) = hotkey::failure_notice(
                     panel_failed,
@@ -255,6 +260,7 @@ pub fn run() {
                     mixer_failed,
                     meme_failed,
                     edit_failed,
+                    snippets_failed,
                 ) {
                     notify(app.handle(), &body);
                 }
@@ -345,7 +351,7 @@ pub fn run() {
                     if belt::back_pressed(app, shortcut) {
                         return;
                     }
-                    let (p, s, r, t, k, l, b, m, e, g) = {
+                    let (p, s, r, t, k, l, b, m, e, g, n) = {
                         let st = app.state::<AppState>();
                         let s = st.settings();
                         (
@@ -359,9 +365,10 @@ pub fn run() {
                             s.effective_mixer_hotkey().to_owned(),
                             s.effective_meme_hotkey().to_owned(),
                             s.effective_edit_hotkey().to_owned(),
+                            s.snippet_hotkey.clone(),
                         )
                     };
-                    match hotkey::role_of(shortcut, &p, &s, &r, &t, &k, &l, &b, &m, &e, &g) {
+                    match hotkey::role_of(shortcut, &p, &s, &r, &t, &k, &l, &b, &m, &e, &g, &n) {
                         Some(hotkey::Role::Panel) => {
                             panel::toggle(app, timing.then(now_unix_ms), panel::Trigger::Hotkey)
                         }
@@ -374,6 +381,7 @@ pub fn run() {
                         Some(hotkey::Role::Mixer) => mixer::hotkey_pressed(app),
                         Some(hotkey::Role::Meme) => meme::hotkey_pressed(app),
                         Some(hotkey::Role::Edit) => hotkey::edit_pressed(app),
+                        Some(hotkey::Role::Snippets) => hotkey::snippets_pressed(app),
                         None => {}
                     }
                 })

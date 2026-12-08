@@ -225,6 +225,10 @@ pub struct Settings {
     pub pins_hotkey: String,
     /// 退出时保存屏幕上的贴图、下次启动恢复，默认开（M23 规则 9、M15）
     pub restore_pins: bool,
+    /// 打开面板并切到“片段”的全局快捷键；空字符串表示不启用，默认不设（M25 规则 13）。免费功能，不受 Pro 影响
+    pub snippet_hotkey: String,
+    /// 允许自动展开片段关键词的总开关，默认关（M25 规则 14）
+    pub auto_expand: bool,
 }
 
 /// 搅拌机的配方：名字、提示词、是否在杯口显示；`builtin` 是自带配方的键名，自定义的为空
@@ -460,6 +464,8 @@ impl Default for Settings {
             meme_more_open: false,
             pins_hotkey: String::new(),
             restore_pins: true,
+            snippet_hotkey: String::new(),
+            auto_expand: false,
         }
     }
 }
@@ -575,6 +581,7 @@ impl Settings {
         self.yield_mixer_hotkey();
         self.yield_meme_hotkey();
         self.yield_edit_hotkey();
+        self.yield_snippet_hotkey();
     }
 
     /// 便签快捷键与别的快捷键冲突时停用它（读出设置时用；不含晾衣绳的版本保存设置时也用，用户看不到这一项）。
@@ -616,6 +623,44 @@ impl Settings {
         if self.edit_hotkey_clash().is_some() {
             self.edit_hotkey.clear();
         }
+    }
+
+    /// 片段快捷键与别的快捷键冲突时停用它（读出设置时用）。
+    pub fn yield_snippet_hotkey(&mut self) {
+        if self.snippet_hotkey_clash().is_some() {
+            self.snippet_hotkey.clear();
+        }
+    }
+
+    /// 片段快捷键与哪个快捷键是同一组合（链尾，比前面全部）；录屏只在 macOS 上比。
+    fn snippet_hotkey_clash(&self) -> Option<&'static str> {
+        if self.snippet_hotkey.is_empty() {
+            return None;
+        }
+        let key = hotkey_key(&self.snippet_hotkey);
+        [
+            ("唤起", self.hotkey.as_str()),
+            ("截图", self.shot_hotkey.as_str()),
+            (
+                "录屏",
+                if cfg!(target_os = "macos") {
+                    self.rec_hotkey.as_str()
+                } else {
+                    ""
+                },
+            ),
+            ("翻译", self.translate_hotkey.as_str()),
+            ("贴图", self.pins_hotkey.as_str()),
+            ("便签", self.line_hotkey.as_str()),
+            ("传送带", self.belt_hotkey.as_str()),
+            ("退回", self.belt_back_hotkey.as_str()),
+            ("搅拌机", self.mixer_hotkey.as_str()),
+            ("表情包", self.meme_hotkey.as_str()),
+            ("改字", self.edit_hotkey.as_str()),
+        ]
+        .into_iter()
+        .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
+        .map(|(name, _)| name)
     }
 
     /// 改字快捷键与哪个快捷键是同一组合（含表情包）；录屏只在 macOS 上比。
@@ -898,6 +943,12 @@ impl Settings {
         }
         if let Some(name) = self.edit_hotkey_clash() {
             return fail(&format!("改字快捷键不能与{name}快捷键相同"));
+        }
+        if !self.snippet_hotkey.is_empty() && !has_modifier(&self.snippet_hotkey) {
+            return fail("片段快捷键至少需要包含 Mod 或 Alt");
+        }
+        if let Some(name) = self.snippet_hotkey_clash() {
+            return fail(&format!("片段快捷键不能与{name}快捷键相同"));
         }
         if !matches!(self.edit_mode.as_str(), "local" | "ai") {
             return fail("改字方式只能是先在本机改或直接用 AI");
@@ -1981,6 +2032,30 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.effective_meme_hotkey(), "");
+    }
+
+    #[test]
+    fn snippet_hotkey_defaults_and_clash() {
+        let s = Settings::default();
+        assert_eq!((s.snippet_hotkey.as_str(), s.auto_expand), ("", false));
+        let mut s = Settings::default();
+        s.snippet_hotkey = s.hotkey.clone();
+        assert_eq!(
+            s.validate().unwrap_err().to_string(),
+            "片段快捷键不能与唤起快捷键相同"
+        );
+        let s = Settings {
+            snippet_hotkey: "S".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.validate().unwrap_err().to_string(),
+            "片段快捷键至少需要包含 Mod 或 Alt"
+        );
+        let mut s = Settings::default();
+        s.snippet_hotkey = s.shot_hotkey.clone();
+        s.disable_clashing_hotkeys();
+        assert_eq!(s.snippet_hotkey, ""); // 升级前已被占用的组合：读出时让位
     }
 
     #[test]
