@@ -3525,7 +3525,8 @@ function syncSnipKw() {
   const err = keywordError(v, others, me);
   snipErr(snipKwIn, snipKwErr, err);
   snipKwHelp.hidden = !!err;
-  snipAutoIn.disabled = !v.trim() || !!err;
+  // 设置里的总开关没开时勾不了（已勾的照样保存，打开总开关后生效），免得以为勾上就能用（M25 规则 5、14）
+  snipAutoIn.disabled = !v.trim() || !!err || !S.settings.autoExpand;
   const clash = snipAutoIn.checked && !err ? prefixClash(v, others, me) : null;
   // 从设置里新建时设置就开在下面，不再给“去打开”
   const note = autoNote(v, err, clash, S.settings.autoExpand, !snipOverSettings);

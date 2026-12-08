@@ -27,7 +27,9 @@ test('互为开头只提醒', () => {
 test('自动展开旁的说明', () => {
   assert.deepEqual(autoNote('', '', null, true), { html: '先填关键词才能自动展开', warn: false });
   assert.deepEqual(autoNote('hs n', '关键词不能有空格', null, true), { html: '', warn: false });
-  assert.deepEqual(autoNote('hs', '', { short: 'hs', long: 'hsn' }, false), { html: '打 <code>hsn</code> 时会先展开成 <code>hs</code> 的内容', warn: true });
+  assert.deepEqual(autoNote('hs', '', { short: 'hs', long: 'hsn' }, true), { html: '打 <code>hsn</code> 时会先展开成 <code>hs</code> 的内容', warn: true });
+  // 总开关没开时先说这个：勾选框此时不可用，互为开头的提醒没有意义
+  assert.deepEqual(autoNote('hs', '', { short: 'hs', long: 'hsn' }, false, false), { html: '设置里的自动展开还没打开', warn: false });
   assert.deepEqual(autoNote('hsn', '', null, false), { html: '设置里的自动展开还没打开 · <button class="lnk" type="button" data-go>去打开</button>', warn: false });
   assert.deepEqual(autoNote('hsn', '', null, false, false), { html: '设置里的自动展开还没打开', warn: false });
   assert.deepEqual(autoNote('<a>', '', null, true), { html: '在任何应用里打出 <code>&lt;a&gt;</code> 就换成内容', warn: false });

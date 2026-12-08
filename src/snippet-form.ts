@@ -24,8 +24,8 @@ export const autoNote = (kw: string, err: string, clash: { short: string; long: 
   const v = kw.trim();
   if (!v) return { html: '先填关键词才能自动展开', warn: false };
   if (err) return { html: '', warn: false };
-  if (clash) return { html: `打 <code>${esc(clash.long)}</code> 时会先展开成 <code>${esc(clash.short)}</code> 的内容`, warn: true };
   if (!globalOn) return { html: `设置里的自动展开还没打开${link ? ' · <button class="lnk" type="button" data-go>去打开</button>' : ''}`, warn: false };
+  if (clash) return { html: `打 <code>${esc(clash.long)}</code> 时会先展开成 <code>${esc(clash.short)}</code> 的内容`, warn: true };
   return { html: `在任何应用里打出 <code>${esc(v)}</code> 就换成内容`, warn: false };
 };
 
