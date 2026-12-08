@@ -33,6 +33,10 @@ struct Raw {
     dontautoexpand: bool,
 }
 
+const MAX_ENTRIES: usize = 10_000;
+/// 与片段内容上限一致：5 MB
+const MAX_ENTRY: u64 = 5 * 1024 * 1024;
+
 fn bad() -> AppError {
     AppError::Invalid("这不是 Alfred 导出的片段文件".into())
 }
@@ -112,7 +116,11 @@ pub fn prefs_dir(home: &Path) -> Option<PathBuf> {
 /// 读 `snippets/<组>/*.json` 与 `info.plist`；空分组略过。
 pub fn read_prefs(dir: &Path) -> Result<Vec<AlfredGroup>, AppError> {
     let mut out = Vec::new();
-    let mut groups: Vec<_> = std::fs::read_dir(dir.join("snippets"))?
+    // 没有 snippets 目录：当作没有分组
+    let Ok(rd) = std::fs::read_dir(dir.join("snippets")) else {
+        return Ok(out);
+    };
+    let mut groups: Vec<_> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_dir())
         .collect();
@@ -137,16 +145,33 @@ pub fn read_prefs(dir: &Path) -> Result<Vec<AlfredGroup>, AppError> {
 /// 读 `.alfredsnippets`（zip）；没有任何片段时报“这不是 Alfred 导出的片段文件”。
 pub fn read_bundle(bytes: &[u8], name: &str) -> Result<AlfredGroup, AppError> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad())?;
+    // 防压缩炸弹：条目数与每条解压后大小都设上限
+    if z.len() > MAX_ENTRIES {
+        return Err(bad());
+    }
     let (mut plist, mut jsons) = (None, Vec::new());
     for i in 0..z.len() {
-        let mut f = z.by_index(i).map_err(|_| bad())?;
+        let f = z.by_index(i).map_err(|_| bad())?;
         let n = f.name_raw().iter().map(|&b| b as char).collect::<String>();
+        let base = n.rsplit('/').next().unwrap_or("");
+        // 跳过 macOS 打包带的 __MACOSX/ 与 ._ 开头的 AppleDouble 文件
+        if n.starts_with("__MACOSX/") || base.starts_with("._") {
+            continue;
+        }
+        let is_json = base.ends_with(".json");
+        if !is_json && base != "info.plist" {
+            continue;
+        }
         let mut buf = Vec::new();
-        if n.ends_with(".json") {
-            f.read_to_end(&mut buf).map_err(|_| bad())?;
+        f.take(MAX_ENTRY + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| bad())?;
+        if buf.len() as u64 > MAX_ENTRY {
+            return Err(bad());
+        }
+        if is_json {
             jsons.push((n, buf));
-        } else if n.ends_with("info.plist") {
-            f.read_to_end(&mut buf).map_err(|_| bad())?;
+        } else {
             plist = Some(buf);
         }
     }
@@ -227,6 +252,42 @@ mod tests {
         assert_eq!(g.items[0].keyword.as_deref(), Some("//addr"));
         let e = read_bundle(b"not zip", "包").err().unwrap();
         assert_eq!(e.to_string(), "这不是 Alfred 导出的片段文件");
+    }
+
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let o = zip::write::SimpleFileOptions::default();
+            for (n, b) in files {
+                z.start_file(*n, o).unwrap();
+                z.write_all(b).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn bundle_skips_appledouble_and_caps_size() {
+        let z = zip_of(&[
+            ("a/info.plist", PLIST.as_bytes()),
+            ("a/x.json", A.as_bytes()),
+            ("__MACOSX/a/._info.plist", b"junk"),
+            ("__MACOSX/a/._x.json", b"junk"),
+        ]);
+        let g = read_bundle(&z, "包").unwrap();
+        assert_eq!((g.prefix.as_str(), g.items.len()), ("//", 1));
+        let big = vec![b' '; MAX_ENTRY as usize + 1];
+        let z = zip_of(&[("big.json", &big)]);
+        assert!(read_bundle(&z, "包").is_err());
+    }
+
+    #[test]
+    fn prefs_without_snippets_dir_is_empty() {
+        let d = tmp("nosn");
+        assert!(read_prefs(&d).unwrap().is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
