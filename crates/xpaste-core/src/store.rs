@@ -1455,7 +1455,8 @@ fn parse_meta(raw: Option<String>) -> Option<Value> {
     raw.and_then(|m| serde_json::from_str(&m).ok())
 }
 
-fn check_snippet_text(text: &str) -> Result<(), CoreError> {
+/// 片段内容：不能为空白，不超过采集上限（M25 规则 5）。
+pub fn check_snippet_text(text: &str) -> Result<(), CoreError> {
     if text.trim().is_empty() {
         return Err(CoreError::InvalidSettings("请填写内容".into()));
     }

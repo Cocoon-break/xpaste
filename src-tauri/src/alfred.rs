@@ -115,7 +115,7 @@ pub fn prefs_dir(home: &Path) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// 读 `snippets/<组>/*.json` 与 `info.plist`；空分组略过。
+/// 读 `snippets/<组>/*.json` 与 `info.plist`；空分组、读不了的分组略过（像读不了的 json 一样）。
 pub fn read_prefs(dir: &Path) -> Result<Vec<AlfredGroup>, AppError> {
     let mut out = Vec::new();
     // 没有 snippets 目录：当作没有分组
@@ -127,8 +127,13 @@ pub fn read_prefs(dir: &Path) -> Result<Vec<AlfredGroup>, AppError> {
         .filter(|p| p.is_dir())
         .collect();
     groups.sort();
+    let mut unreadable = 0;
     for g in groups {
-        let mut files: Vec<_> = std::fs::read_dir(&g)?
+        let Ok(rd) = std::fs::read_dir(&g) else {
+            unreadable += 1;
+            continue;
+        };
+        let mut files: Vec<_> = rd
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|x| x == "json"))
             .collect();
@@ -140,6 +145,9 @@ pub fn read_prefs(dir: &Path) -> Result<Vec<AlfredGroup>, AppError> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         out.extend(build(&name, plist.as_deref(), &jsons));
+    }
+    if unreadable > 0 {
+        log::warn!("alfred 跳过读不了的分组 {unreadable} 个");
     }
     Ok(out)
 }
@@ -297,6 +305,26 @@ mod tests {
         assert!(read_bundle(&zip_of(&files), "包").is_err());
         // 不到上限的照常读
         assert!(read_bundle(&zip_of(&files[..2]), "包").is_ok());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unreadable_group_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("unread");
+        let ok = d.join("snippets/好");
+        let locked = d.join("snippets/锁");
+        std::fs::create_dir_all(&ok).unwrap();
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(ok.join("a.json"), A).unwrap();
+        std::fs::write(locked.join("a.json"), A).unwrap();
+        std::fs::write(d.join("snippets/文件"), "x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let gs = read_prefs(&d);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        let names: Vec<_> = gs.unwrap().into_iter().map(|g| g.name).collect();
+        assert_eq!(names, ["好"]);
     }
 
     #[test]

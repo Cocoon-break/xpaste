@@ -54,11 +54,13 @@ pub struct ImportReport {
     pub invalid_keywords: u32,
 }
 
-/// 导入计划：要新建的、跳过数、关键词被清空的片段名及其中不合规的个数。
+/// 导入计划：要新建的、跳过数、建不出来的个数、关键词被清空的片段名及其中不合规的个数。
 #[derive(Debug)]
 pub struct ImportPlan {
     pub items: Vec<SnippetItem>,
     pub skipped: u32,
+    /// 名字不合规或内容为空，`create_snippet` 会拒绝的
+    pub invalid: u32,
     pub cleared: Vec<String>,
     pub invalid_keywords: u32,
 }
@@ -73,7 +75,7 @@ pub fn parse_file(bytes: &[u8]) -> Result<SnippetFile, AppError> {
     Ok(f)
 }
 
-/// 挑出要新建的：名字和内容都与已有片段相同的跳过；文件里重复的只建一次。
+/// 挑出要新建的：名字不合规或内容为空的不建、也不占关键词；名字和内容都与已有片段相同的跳过；文件里重复的只建一次。
 /// 关键词不合法、或与已有片段、本次先导入的片段重名时清空关键词与自动展开，名字记入 `cleared`（M25 规则 12）。
 ///
 /// `taken` 是所有未删除片段（含图片、文件片段）已占用的关键词。
@@ -86,6 +88,7 @@ pub fn plan_import(
     let mut plan = ImportPlan {
         items: Vec::new(),
         skipped: 0,
+        invalid: 0,
         cleared: Vec::new(),
         invalid_keywords: 0,
     };
@@ -95,6 +98,12 @@ pub fn plan_import(
             name: it.name.trim().into(),
             ..it.clone()
         };
+        if xpaste_core::snippet_name(&it.name).is_err()
+            || xpaste_core::store::check_snippet_text(&it.text).is_err()
+        {
+            plan.invalid += 1;
+            continue;
+        }
         if have.iter().any(|e| e.name == it.name && e.text == it.text) {
             plan.skipped += 1;
             continue;
@@ -199,10 +208,12 @@ fn create_planned(
     let ImportPlan {
         items: create,
         skipped,
+        mut invalid,
         cleared,
         invalid_keywords,
     } = plan_import(items, &existing(state)?, &state.store().snippet_keywords()?);
-    let (mut imported, mut invalid) = (0, 0);
+    // 计划里已挑掉不合规的；这里再被拒绝的（理应没有）一并算进不合规
+    let mut imported = 0;
     for it in create {
         let meta = SnippetMeta {
             keyword: it.keyword,
@@ -423,6 +434,26 @@ mod tests {
             (None, false)
         );
         assert_eq!(p.items[1].keyword.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn plan_import_drops_invalid_before_claiming_keywords() {
+        // 内容为空、名字不合规的建不出来：不能先占着关键词，害后面合法的被清空
+        let long = "名".repeat(101);
+        let p = plan_import(
+            &[
+                kit("A", " ", Some(";sig")),
+                kit(&long, "x", Some(";sig")),
+                kit(" ", "x", Some(";sig")),
+                kit("B", "正文", Some(";sig")),
+            ],
+            &[],
+            &[],
+        );
+        assert_eq!(p.invalid, 3);
+        assert!(p.cleared.is_empty());
+        assert_eq!(p.items.len(), 1);
+        assert_eq!(p.items[0].keyword.as_deref(), Some(";sig"));
     }
 
     #[test]
