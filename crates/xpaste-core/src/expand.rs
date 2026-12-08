@@ -205,4 +205,20 @@ mod tests {
         assert!(has_placeholder("x{time}"));
         assert!(!has_placeholder("awk '{print $1}'"));
     }
+
+    #[test]
+    fn longest_wins_over_earlier_shorter() {
+        let kws = vec![(3, "sn".to_string()), (5, "-sn".to_string())];
+        let mut b = TypeBuffer::new();
+        b.push("x -sn");
+        assert_eq!(b.find(&kws), Some((5, 3)));
+    }
+
+    #[test]
+    fn fill_crlf_and_multibyte_cursor() {
+        let f = fill("a\r\n{cursor}b\r\nc", None, "d", "t");
+        assert_eq!((f.text.as_str(), f.cursor_back), ("a\nb\nc", 3));
+        let f = fill("好{cursor}好好", None, "d", "t");
+        assert_eq!(f.cursor_back, 2);
+    }
 }
