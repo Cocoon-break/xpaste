@@ -617,15 +617,21 @@
           <button class="btn icon ghost" type="button" data-close aria-label="关闭"><span data-icon="x"></span></button>
         </header>
         <div class="dlg-body">
+          <!-- 名字和关键词同一行；关键词的错误与说明在这一行下面（M25 规则 12、14） -->
           <div class="field" style="--i:0">
-            <label for="snipName">名字</label>
-            <input id="snipName" maxlength="100" autocomplete="off" spellcheck="false" placeholder="例如：fmctl 批量执行" aria-describedby="snipNameHelp snipNameErr">
-            <p class="help" id="snipNameHelp">在面板里搜这个名字就能找到它，支持拼音与首字母</p>
-            <p class="err" id="snipNameErr" hidden>请填写名字</p>
+            <div class="nk">
+              <div class="field"><label for="snipName">名字</label><input id="snipName" maxlength="100" autocomplete="off" spellcheck="false" placeholder="例如：查看 hostname" aria-describedby="snipNameErr"><p class="err" id="snipNameErr" hidden>请填写名字</p></div>
+              <div class="field"><label for="snipKw">关键词<span class="opt">可不填</span></label><input id="snipKw" class="mono" maxlength="32" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="例如 hsn" aria-describedby="snipKwHelp snipKwErr"></div>
+            </div>
+            <p class="err" id="snipKwErr" hidden></p>
+            <p class="help" id="snipKwHelp">搜名字或关键词都能找到它；关键词完全对上时排第一</p>
+            <div class="auto-row" id="snipAutoRow"><label class="ck"><input type="checkbox" id="snipAuto" aria-describedby="snipAutoNote"><span>允许自动展开</span></label><small id="snipAutoNote" aria-live="polite"></small></div>
           </div>
           <div class="field" style="--i:1" id="snipTextField">
             <label for="snipText">内容</label>
-            <textarea id="snipText" rows="6" spellcheck="false" aria-describedby="snipTextErr"></textarea>
+            <textarea id="snipText" rows="6" spellcheck="false" aria-describedby="snipPhHelp snipTextErr"></textarea>
+            <div class="ph-bar" role="group" aria-label="插入占位符"><span>插入</span><button class="btn sm" type="button" data-ph="{cursor}">{cursor}</button><button class="btn sm" type="button" data-ph="{clipboard}">{clipboard}</button><button class="btn sm" type="button" data-ph="{date}">{date}</button><button class="btn sm" type="button" data-ph="{time}">{time}</button></div>
+            <p class="help" id="snipPhHelp"></p>
             <p class="err" id="snipTextErr" hidden>请填写内容</p>
           </div>
           <div class="field" style="--i:1" id="snipFixedField" hidden>

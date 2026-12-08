@@ -638,6 +638,32 @@ dialog > form { display: contents; }
 .field textarea:focus-visible { outline: none; border-color: var(--beam); box-shadow: 0 0 0 3px color-mix(in srgb, var(--beam) 18%, transparent); }
 .field .lbl { font-size: 13px; font-weight: 500; }
 .snip-fixed { display: flex; gap: 12px; align-items: center; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--line-2); color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+/* 勾选框：应用里原来只有开关；样子照“翻译”标签的单选圆点，换成圆角方框加勾（M25 规则 14） */
+.ck { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.ck input, .field .ck input {
+  appearance: none; flex: none; position: relative; margin: 0; padding: 0; width: 16px; height: 16px; border-radius: 4px;
+  border: 1.5px solid var(--tick-base); background: transparent; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease;
+}
+.ck input::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px; border: solid var(--on-beam); border-width: 0 1.8px 1.8px 0; transform: rotate(45deg) scale(.4); opacity: 0; transition: transform 220ms var(--ease-spring), opacity 120ms ease; }
+.ck input:checked { background: var(--beam); border-color: var(--beam); }
+.ck input:checked::after { opacity: 1; transform: rotate(45deg); }
+.ck input:focus-visible { outline: 2px solid var(--beam); outline-offset: 2px; box-shadow: none; }
+.ck input:disabled, .ck input:disabled + span { opacity: .45; cursor: not-allowed; }
+.field .ck { font-weight: 400; }
+/* 片段对话框：名字宽、关键词窄，同一行；关键词下面是“允许自动展开”，内容框下面一排占位符（M25 规则 12、14、15） */
+.nk { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 10px; }
+.nk .field input.mono { font: 13px var(--font-mono); }
+.field label .opt { margin-left: 4px; font-weight: 400; font-size: 12px; color: var(--faint); }
+.auto-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 2px; }
+.auto-row small { font-size: 12px; color: var(--faint); }
+.auto-row small code { font: 11.5px var(--font-mono); color: var(--c-snip); }
+.auto-row small.warn2 { color: var(--c-str); }
+.auto-row small.err { color: var(--danger); } /* 后端拦下的自动展开（没关键词、图片文件片段） */
+.lnk { padding: 0; border: 0; background: none; font: inherit; color: var(--cursor); cursor: pointer; text-underline-offset: 3px; }
+@media (hover: hover) and (pointer: fine) { .lnk:hover { text-decoration: underline; } }
+.ph-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ph-bar .btn { font: 11.5px var(--font-mono); height: 24px; padding: 0 8px; }
+.ph-bar > span { font-size: 12px; color: var(--faint); margin-right: 2px; }
 .snip-fixed img { width: 56px; height: 36px; object-fit: cover; border-radius: 6px; flex: none; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
 .suffix { position: relative; }

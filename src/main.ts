@@ -48,6 +48,7 @@ import { keyAction } from './keymap';
 import { copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
 import { ocrLabel, ocrProgressLabel, snippetHTML } from './ocr-label';
 import { searchGate } from './search-gate';
+import { autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form';
 import { otherEngine, staleDelta, translatable, trAfterDelta, trAfterEnd, trBlockHTML, type Engine, type Tr } from './translate';
 import { nextStep, onboardSteps, type Step } from './onboarding';
 import { applyAdded, applyRemoved, applyUpdated } from './records';
@@ -1185,7 +1186,8 @@ function revealTr(id: number) {
 }
 // 设置已开着时停在原来的标签（M26 规则 19）
 const openSettingsAt = (tab: string) => {
-  if (!dlg.classList.contains('is-shown')) stTab = stTabs.findIndex((t) => t.id === tab);
+  const i = stTabs.findIndex((t) => t.id === tab);
+  if (!dlg.classList.contains('is-shown') && i >= 0) stTab = i;
   openSettings();
 };
 const openTrSettings = () => openSettingsAt('st-tab-translate');
@@ -3449,6 +3451,7 @@ async function submitSettings() {
     const styleChanged = s.panelStyle !== S.settings.panelStyle;
     S.settings = s;
     refreshEngines();
+    if (snipDlg.open) syncSnipKw();
     // 常用阈值只在前端用：立即按新阈值重算分类计数、列表与预览标签
     if (favChanged) {
       renderTabs(true);
@@ -3483,6 +3486,8 @@ $('#settingsBtn').addEventListener('click', openSettings);
 type SnipMode = 'save' | 'edit' | 'new';
 const snipDlg = $<HTMLDialogElement>('#snippet'), snipNameIn = $<HTMLInputElement>('#snipName'), snipTextIn = $<HTMLTextAreaElement>('#snipText');
 const snipNameErr = $('#snipNameErr'), snipTextErr = $('#snipTextErr'), snipTextField = $('#snipTextField'), snipNote = $('#snipNote');
+const snipKwIn = $<HTMLInputElement>('#snipKw'), snipKwErr = $('#snipKwErr'), snipKwHelp = $('#snipKwHelp');
+const snipAutoIn = $<HTMLInputElement>('#snipAuto'), snipAutoNote = $('#snipAutoNote'), snipAutoRow = $('#snipAutoRow');
 const SNIP_NOTE = '搜索名字就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里';
 // text：打开时的内容，提交时没改就不发（改内容会重新识别类型并清掉链接标题）
 let snipFor: { mode: SnipMode; id: number | null; text: string } = { mode: 'new', id: null, text: '' };
@@ -3491,6 +3496,21 @@ function snipErr(el: HTMLInputElement | HTMLTextAreaElement, err: HTMLElement, m
   if (msg) err.textContent = msg;
   err.hidden = !msg;
   el.setAttribute('aria-invalid', String(!!msg));
+}
+// 别的片段的关键词：校验重名、互为开头（后端提交时再校验一遍）
+const snipOthers = () => [...S.records.values()].filter(isSnip).map((r) => ({ id: r.id, name: r.title, kw: r.snippetKeyword, auto: r.snippetAuto }));
+// 关键词边打边校验；没填或有错时勾不了“允许自动展开”，旁边的说明随状态变（M25 规则 12、14）
+function syncSnipKw() {
+  const me = snipFor.mode === 'edit' ? snipFor.id : null, others = snipOthers(), v = snipKwIn.value;
+  const err = keywordError(v, others, me);
+  snipErr(snipKwIn, snipKwErr, err);
+  snipKwHelp.hidden = !!err;
+  snipAutoIn.disabled = !v.trim() || !!err;
+  const clash = snipAutoIn.checked && !err ? prefixClash(v, others, me) : null;
+  // 从设置里新建时设置就开在下面，不再给“去打开”
+  const note = autoNote(v, err, clash, S.settings.autoExpand, !dlg.classList.contains('is-shown'));
+  snipAutoNote.className = note.warn ? 'warn2' : '';
+  snipAutoNote.innerHTML = note.html;
 }
 async function openSnippet(mode: SnipMode, id?: number) {
   if (snipDlg.classList.contains('is-shown')) return;
@@ -3527,6 +3547,12 @@ async function openSnippet(mode: SnipMode, id?: number) {
   snipFor = { mode, id: r?.id ?? null, text: snipTextIn.value };
   snipErr(snipNameIn, snipNameErr, '');
   snipErr(snipTextIn, snipTextErr, '');
+  // 关键词：编辑取现有的，新建、存为片段为空且不勾自动展开；图片、文件片段只能设关键词，不能自动展开
+  snipKwIn.value = mode === 'edit' ? (r?.snippetKeyword ?? '') : '';
+  snipAutoIn.checked = mode === 'edit' && !!r?.snippetAuto;
+  snipAutoRow.hidden = fixed;
+  $('#snipPhHelp').textContent = phHelp(new Date());
+  syncSnipKw();
   clearTimeout(snipTimer);
   if (!snipDlg.open) {
     snipReturn = document.activeElement as HTMLElement | null;
@@ -3562,6 +3588,24 @@ for (const [el, err] of [[snipNameIn, snipNameErr], [snipTextIn, snipTextErr]] a
   el.addEventListener('input', () => {
     if (!err.hidden && el.value.trim()) snipErr(el, err, '');
   });
+snipKwIn.addEventListener('input', syncSnipKw);
+snipAutoIn.addEventListener('change', syncSnipKw);
+// 占位符按钮：不抢内容框的焦点，点一下插到光标处（替换选中的字）（M25 规则 15）
+snipDlg.addEventListener('mousedown', (e) => {
+  if ((e.target as Element).closest('[data-ph]')) e.preventDefault();
+});
+snipDlg.addEventListener('click', (e) => {
+  const t = e.target as Element, ph = t.closest<HTMLElement>('[data-ph]')?.dataset.ph;
+  if (ph && !snipTextIn.readOnly) {
+    const r = insertAt(snipTextIn.value, snipTextIn.selectionStart, snipTextIn.selectionEnd, ph);
+    snipTextIn.value = r.text;
+    snipTextIn.focus();
+    snipTextIn.setSelectionRange(r.caret, r.caret);
+    snipTextIn.dispatchEvent(new Event('input'));
+  }
+  // “去打开”：设置叠在对话框上方并切到“片段”标签，保存后回来说明随之更新
+  if (t.closest('[data-go]')) openSettingsAt('st-tab-snippets');
+});
 $('#snipForm').addEventListener('submit', (e) => {
   e.preventDefault();
   void submitSnippet();
@@ -3572,24 +3616,25 @@ async function submitSnippet() {
   const nameMsg = name ? '' : '请填写名字', textMsg = textual && !text.trim() ? '请填写内容' : '';
   snipErr(snipNameIn, snipNameErr, nameMsg);
   snipErr(snipTextIn, snipTextErr, textMsg);
-  if (nameMsg || textMsg) return (nameMsg ? snipNameIn : snipTextIn).focus();
+  syncSnipKw();
+  const kwBad = !snipKwErr.hidden;
+  if (nameMsg || kwBad || textMsg) return (nameMsg ? snipNameIn : kwBad ? snipKwIn : snipTextIn).focus();
+  const keyword = snipKwIn.value.trim() || null, auto = !!keyword && textual && snipAutoIn.checked;
   const { mode, id } = snipFor, changed = textual ? snippetTextChange(text, snipFor.text, snipTextIn.readOnly) : null;
   snipSaving = true;
   try {
-    // 关键词、自动展开在对话框里还没有输入框：新建不设，编辑沿用片段现有的
-    const cur = id === null ? undefined : S.records.get(id);
-    if (mode === 'new') await createSnippet(name, text, null, false);
-    else if (mode === 'edit') await updateSnippet(id!, name, changed, cur?.snippetKeyword ?? null, cur?.snippetAuto ?? false);
+    if (mode === 'new') await createSnippet(name, text, keyword, auto);
+    else if (mode === 'edit') await updateSnippet(id!, name, changed, keyword, auto);
     else {
       // 存为片段复制原记录；内容改过再改一次
-      const nid = await saveSnippet(id!, name, null, false);
+      const nid = await saveSnippet(id!, name, keyword, auto);
       // 片段已建好：对话框改为编辑这一条，改内容失败后重试不会再建一条
       snipFor = { mode: 'edit', id: nid, text: snipFor.text };
       $('#snip-title').textContent = '编辑片段';
       $('#snipSubmit').textContent = '保存修改';
       if (changed !== null) {
         try {
-          await updateSnippet(nid, name, changed, null, false);
+          await updateSnippet(nid, name, changed, keyword, auto);
         } catch (e) {
           const err = e as AppError;
           snipErr(snipTextIn, snipTextErr, `片段已存好，但内容没有改成：${err.message}`);
@@ -3599,12 +3644,22 @@ async function submitSnippet() {
       }
     }
   } catch (e) {
-    // 后端再校验一遍（名字为空、超长，内容为空）：写在对应输入框下方，其余错误走提示条
-    const err = e as AppError, at = err.message.includes('名字') ? 'name' : err.message.includes('内容') ? 'text' : null;
-    if (at === 'name') snipErr(snipNameIn, snipNameErr, err.message);
-    if (at === 'text') snipErr(snipTextIn, snipTextErr, err.message);
-    if (at) (at === 'name' ? snipNameIn : snipTextIn).focus();
-    else toast(err.message);
+    // 后端再校验一遍：写在对应控件下方，其余错误走提示条。先认关键词再认自动展开（重名的提示里带着别的片段名字，什么字都可能有）
+    const err = e as AppError, m = err.message;
+    const at = m.startsWith('关键词') ? 'kw' : m.includes('自动展开') ? 'auto' : m.includes('名字') ? 'name' : m.includes('内容') ? 'text' : null;
+    if (at === 'auto') {
+      snipAutoNote.className = 'err';
+      snipAutoNote.textContent = m;
+      snipAutoIn.focus();
+    } else if (at === 'kw') {
+      snipErr(snipKwIn, snipKwErr, m);
+      snipKwHelp.hidden = true;
+      snipKwIn.focus();
+    } else if (at) {
+      if (at === 'name') snipErr(snipNameIn, snipNameErr, m);
+      else snipErr(snipTextIn, snipTextErr, m);
+      (at === 'name' ? snipNameIn : snipTextIn).focus();
+    } else toast(m);
     return;
   } finally {
     snipSaving = false;
