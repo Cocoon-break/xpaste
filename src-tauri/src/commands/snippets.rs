@@ -24,6 +24,11 @@ pub struct SnippetFile {
 pub struct SnippetItem {
     pub name: String,
     pub text: String,
+    /// version 1 文件没有这两个字段（M25 规则 10、12）
+    #[serde(default)]
+    pub keyword: Option<String>,
+    #[serde(default, rename = "autoExpand")]
+    pub auto_expand: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,6 +48,16 @@ pub struct ImportReport {
     pub skipped: u32,
     /// 名字不合规（空、超过 100 个字）或内容为空的，没有导入
     pub invalid: u32,
+    /// 关键词不合法或与已有片段撞车、被清空的片段名字（M25 规则 12）
+    pub cleared: Vec<String>,
+}
+
+/// 导入计划：要新建的、跳过数、关键词被清空的片段名。
+#[derive(Debug)]
+pub struct ImportPlan {
+    pub items: Vec<SnippetItem>,
+    pub skipped: u32,
+    pub cleared: Vec<String>,
 }
 
 /// 解析导出文件；不是 xPaste 导出的片段文件时报错（M25 规则 11）。
@@ -55,28 +70,44 @@ pub fn parse_file(bytes: &[u8]) -> Result<SnippetFile, AppError> {
     Ok(f)
 }
 
-/// 挑出要新建的：名字和内容都与已有片段相同的跳过；文件里重复的只建一次。返回（要新建的, 跳过数）。
-pub fn plan_import(items: &[SnippetItem], existing: &[SnippetItem]) -> (Vec<SnippetItem>, u32) {
+/// 挑出要新建的：名字和内容都与已有片段相同的跳过；文件里重复的只建一次。
+/// 关键词不合法、或与已有片段、本次先导入的片段重名时清空关键词与自动展开，名字记入 `cleared`（M25 规则 12）。
+pub fn plan_import(items: &[SnippetItem], existing: &[SnippetItem]) -> ImportPlan {
     let mut have: Vec<SnippetItem> = existing.to_vec();
-    let mut create = Vec::new();
-    let mut skipped = 0;
-    // 名字按存入时的口径去掉首尾空白再比（create_snippet 经 snippet_name 会 trim）
-    let items: Vec<SnippetItem> = items
-        .iter()
-        .map(|it| SnippetItem {
+    let mut plan = ImportPlan {
+        items: Vec::new(),
+        skipped: 0,
+        cleared: Vec::new(),
+    };
+    for it in items {
+        // 名字按存入时的口径去掉首尾空白再比（create_snippet 经 snippet_name 会 trim）
+        let mut it = SnippetItem {
             name: it.name.trim().into(),
-            text: it.text.clone(),
-        })
-        .collect();
-    for it in &items {
+            ..it.clone()
+        };
         if have.iter().any(|e| e.name == it.name && e.text == it.text) {
-            skipped += 1;
-        } else {
-            create.push(it.clone());
-            have.push(it.clone());
+            plan.skipped += 1;
+            continue;
         }
+        if let Some(raw) = it.keyword.take() {
+            let kw = xpaste_core::snippet_keyword(&raw).ok().flatten();
+            match kw {
+                Some(k) if !have.iter().any(|e| e.keyword.as_deref() == Some(&k)) => {
+                    it.keyword = Some(k);
+                }
+                _ => {
+                    plan.cleared.push(it.name.clone());
+                    it.auto_expand = false;
+                }
+            }
+        }
+        if it.keyword.is_none() {
+            it.auto_expand = false;
+        }
+        plan.items.push(it.clone());
+        have.push(it);
     }
-    (create, skipped)
+    plan
 }
 
 fn existing(state: &AppState) -> Result<Vec<SnippetItem>, AppError> {
@@ -87,6 +118,8 @@ fn existing(state: &AppState) -> Result<Vec<SnippetItem>, AppError> {
         .map(|s| SnippetItem {
             name: s.name,
             text: s.text,
+            keyword: s.keyword,
+            auto_expand: s.auto_expand,
         })
         .collect())
 }
@@ -101,13 +134,15 @@ pub fn export_snippets(state: State<'_, AppState>, path: String) -> Result<Expor
     let file = SnippetFile {
         app: "xPaste".into(),
         kind: "snippets".into(),
-        version: 1,
+        version: 2,
         exported_at: now_ms(),
         snippets: items
             .into_iter()
             .map(|s| SnippetItem {
                 name: s.name,
                 text: s.text,
+                keyword: s.keyword,
+                auto_expand: s.auto_expand,
             })
             .collect(),
     };
@@ -130,12 +165,20 @@ pub fn import_snippets(
 ) -> Result<ImportReport, AppError> {
     let bytes = std::fs::read(&path)?;
     let file = parse_file(&bytes)?;
-    let (create, skipped) = plan_import(&file.snippets, &existing(&state)?);
+    let ImportPlan {
+        items: create,
+        skipped,
+        cleared,
+    } = plan_import(&file.snippets, &existing(&state)?);
     let (mut imported, mut invalid) = (0, 0);
     for it in create {
+        let meta = SnippetMeta {
+            keyword: it.keyword,
+            auto_expand: it.auto_expand,
+        };
         let r = state
             .store()
-            .create_snippet(&it.name, &it.text, &SnippetMeta::default(), now_ms());
+            .create_snippet(&it.name, &it.text, &meta, now_ms());
         match r {
             Ok(id) => {
                 imported += 1;
@@ -145,11 +188,16 @@ pub fn import_snippets(
             Err(e) => return Err(e.into()),
         }
     }
-    log::info!("导入片段 {imported} 个，跳过 {skipped} 个已有，{invalid} 个不合规");
+    crate::expand::refresh(&app);
+    log::info!(
+        "导入片段 {imported} 个，跳过 {skipped} 个已有，{invalid} 个不合规，{} 个关键词被清空",
+        cleared.len()
+    );
     Ok(ImportReport {
         imported,
         skipped,
         invalid,
+        cleared,
     })
 }
 
@@ -161,6 +209,16 @@ mod tests {
         SnippetItem {
             name: name.into(),
             text: text.into(),
+            keyword: None,
+            auto_expand: false,
+        }
+    }
+
+    fn kit(n: &str, t: &str, k: Option<&str>) -> SnippetItem {
+        SnippetItem {
+            keyword: k.map(Into::into),
+            auto_expand: k.is_some(),
+            ..it(n, t)
         }
     }
 
@@ -180,7 +238,11 @@ mod tests {
     #[test]
     fn plan_import_skips_same_name_and_text() {
         let existing = [it("地址", "上海"), it("电话", "138")];
-        let (create, skipped) = plan_import(
+        let ImportPlan {
+            items: create,
+            skipped,
+            ..
+        } = plan_import(
             &[
                 it("地址", "上海"),
                 it("地址", "北京"),
@@ -193,7 +255,11 @@ mod tests {
         assert_eq!(create, [it("地址", "北京"), it("新", "x")]);
         assert_eq!(skipped, 2);
         // 名字首尾空白按存入时的口径去掉再比（create_snippet 会 trim）
-        let (create, skipped) = plan_import(
+        let ImportPlan {
+            items: create,
+            skipped,
+            ..
+        } = plan_import(
             &[it(" 地址 ", "上海"), it("新 ", "y"), it("新", "y")],
             &existing,
         );
@@ -216,8 +282,79 @@ mod tests {
         assert!(a > 0 && b > 0);
         let existing = existing(&state).unwrap();
         assert_eq!(existing, [it("地址", "上海市徐汇区"), it("命令", "pnpm i")]);
-        let (create, skipped) = plan_import(&existing, &existing);
-        assert!(create.is_empty());
-        assert_eq!(skipped, 2);
+        let p = plan_import(&existing, &existing);
+        assert!(p.items.is_empty());
+        assert_eq!(p.skipped, 2);
+    }
+
+    #[test]
+    fn plan_import_clears_clashing_keywords() {
+        let existing = vec![kit("已有", "x", Some("hsn"))];
+        let p = plan_import(
+            &[
+                kit("A", "a", Some("hsn")),
+                kit("B", "b", Some("k")),
+                kit("C", "c", Some("k")),
+                kit("D", "d", Some("a b")),
+            ],
+            &existing,
+        );
+        assert_eq!(p.items.len(), 4);
+        assert_eq!(p.cleared, vec!["A".to_string(), "C".into(), "D".into()]);
+        assert_eq!(
+            (p.items[0].keyword.clone(), p.items[0].auto_expand),
+            (None, false)
+        );
+        assert_eq!(p.items[1].keyword.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn import_v1_file_still_works() {
+        let v1 = br#"{"app":"xPaste","kind":"snippets","version":1,"exportedAt":1,"snippets":[{"name":"n","text":"t"}]}"#;
+        let f = parse_file(v1).unwrap();
+        assert_eq!(
+            (f.snippets[0].keyword.clone(), f.snippets[0].auto_expand),
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn export_v2_round_trip_keeps_keyword() {
+        let state = AppState::for_test();
+        let meta = SnippetMeta {
+            keyword: Some("hsn".into()),
+            auto_expand: true,
+        };
+        state
+            .store()
+            .create_snippet("地址", "上海", &meta, 1)
+            .unwrap();
+        let items = existing(&state).unwrap();
+        let file = SnippetFile {
+            app: "xPaste".into(),
+            kind: "snippets".into(),
+            version: 2,
+            exported_at: 1,
+            snippets: items,
+        };
+        let v: serde_json::Value = serde_json::to_value(&file).unwrap();
+        assert_eq!(v["version"], 2);
+        assert_eq!(v["snippets"][0]["keyword"], "hsn");
+        assert_eq!(v["snippets"][0]["autoExpand"], true);
+        let back = parse_file(&serde_json::to_vec(&v).unwrap()).unwrap();
+        let fresh = AppState::for_test();
+        let p = plan_import(&back.snippets, &existing(&fresh).unwrap());
+        assert!(p.cleared.is_empty());
+        let it = &p.items[0];
+        let meta = SnippetMeta {
+            keyword: it.keyword.clone(),
+            auto_expand: it.auto_expand,
+        };
+        let id = fresh
+            .store()
+            .create_snippet(&it.name, &it.text, &meta, 1)
+            .unwrap();
+        let sum = fresh.store().summary(id).unwrap().unwrap();
+        assert_eq!(sum.snippet_keyword.as_deref(), Some("hsn"));
     }
 }

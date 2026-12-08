@@ -9,6 +9,7 @@ mod diag;
 mod enrich;
 pub mod error;
 mod events;
+mod expand;
 mod float_drag;
 mod float_hide;
 #[cfg(debug_assertions)]
