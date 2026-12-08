@@ -274,6 +274,7 @@ pub fn run() {
             shot::prewarm(app.handle());
             trcard::prewarm(app.handle());
             belt::configure(app.handle(), belt_on, belt_auto);
+            expand::configure(app.handle());
             if crate::belt::enabled() {
                 belt::start(app.handle());
             }

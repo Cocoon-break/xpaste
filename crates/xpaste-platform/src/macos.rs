@@ -1302,8 +1302,8 @@ pub fn paste(_target: Option<isize>) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Command、Option、Shift、Control 中有没有按着的（M26 规则 18）。
-pub(crate) fn modifiers_down() -> bool {
+/// Command、Option、Shift、Control 中有没有按着的（M26 规则 18、M25 规则 14）。
+pub fn modifiers_down() -> bool {
     let mask = CGEventFlags::MaskCommand
         | CGEventFlags::MaskAlternate
         | CGEventFlags::MaskShift

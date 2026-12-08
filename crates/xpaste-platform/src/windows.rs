@@ -1076,8 +1076,8 @@ pub fn input_mode_id() -> Option<String> {
     None
 }
 
-/// Alt、Shift、Ctrl、Win 中有没有按着的（M26 规则 18）。
-pub(crate) fn modifiers_down() -> bool {
+/// Alt、Shift、Ctrl、Win 中有没有按着的（M26 规则 18、M25 规则 14）。
+pub fn modifiers_down() -> bool {
     // SAFETY: 纯查询；最高位为 1 表示按着
     [VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN]
         .iter()

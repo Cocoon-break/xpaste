@@ -740,7 +740,13 @@ fn live_flavors(state: &AppState, rid: i64) -> Option<Vec<xpaste_core::Flavor>> 
 pub fn on_change(app: &AppHandle, seq: u64) {
     {
         let mut rt = rt();
-        if !rt.open || rt.yielding || seq == rt.belt_seq || rt.belt.items().is_empty() {
+        // 自动展开写进去又写回来的不算让出（M25 规则 14）
+        if !rt.open
+            || rt.yielding
+            || seq == rt.belt_seq
+            || rt.belt.items().is_empty()
+            || crate::expand::busy()
+        {
             return;
         }
         rt.yielding = true;
@@ -751,6 +757,15 @@ pub fn on_change(app: &AppHandle, seq: u64) {
         BELT_CHANGED,
         snapshot(app, Cause::Other, None, None),
     );
+}
+
+/// 自动展开把原剪切板写回去之后（M25 规则 14）：原来是带子写的“下一件”，就认写回后的新序号，
+/// 不然之后的变化、粘贴都会被当成让出。
+pub fn restored(old: u64, new: u64) {
+    let mut rt = rt();
+    if rt.belt_seq == old {
+        rt.belt_seq = new;
+    }
 }
 
 /// 采集线程读完一次变化（记进历史或跳过）之后：粘贴时留着没写的“下一件”这时写回去。
@@ -895,7 +910,8 @@ fn on_paste(app: &AppHandle, at_press: u64) {
 
 fn pasted(app: &AppHandle, at_press: u64) {
     with(app, |state, _, rt, fx| {
-        if !rt.open || rt.belt.items().is_empty() {
+        // 自动展开模拟的粘贴键：贴的是片段内容，带子不动（M25 规则 14）
+        if !rt.open || rt.belt.items().is_empty() || crate::expand::busy() {
             return;
         }
         // 在 RT 里读：读到的变化要么已经 `captured` 过（seen 跟上了），要么之后才 `captured`、会看到 reclaim

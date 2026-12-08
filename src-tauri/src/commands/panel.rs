@@ -43,10 +43,14 @@ pub fn request_accessibility(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 是否已获得粘贴所需的辅助功能权限（Windows 恒为 true）。
+/// 是否已获得粘贴所需的辅助功能权限（Windows 恒为 true）。刚拿到权限时自动展开要的打字监听这时补装（M25 规则 14）。
 #[tauri::command(async)]
-pub fn accessibility_granted() -> Result<bool, AppError> {
-    Ok(xpaste_platform::can_paste(None) == xpaste_platform::PasteBlock::None)
+pub fn accessibility_granted(app: AppHandle) -> Result<bool, AppError> {
+    let ok = xpaste_platform::can_paste(None) == xpaste_platform::PasteBlock::None;
+    if ok {
+        crate::expand::configure(&app);
+    }
+    Ok(ok)
 }
 
 /// 请求屏幕录制授权并打开系统设置的对应页（已授权或非 macOS 无操作）。理由与线程要求同 `request_accessibility`。

@@ -500,6 +500,8 @@ pub fn save_settings(
         };
         crate::belt::configure(&app, on, auto);
     }
+    // 自动展开：总开关变了按需装卸打字监听（M25 规则 14）
+    crate::expand::configure(&app);
     // 搅拌机：总开关关掉时直接倒掉收起
     {
         let on = state.settings().mixer_enabled;
@@ -1156,10 +1158,9 @@ mod tests {
         tauri::test::mock_builder()
             .manage(AppState::for_test())
             .invoke_handler(tauri::generate_handler![
-                // 带 AppHandle 参数的命令（含 get_record、finish_onboarding、set_dialog_open）只能用于 Wry 运行时，由 lib.rs 的 generate_handler! 编译覆盖
+                // 带 AppHandle 参数的命令（含 get_record、finish_onboarding、set_dialog_open、accessibility_granted）只能用于 Wry 运行时，由 lib.rs 的 generate_handler! 编译覆盖
                 bootstrap,
                 prune_preview,
-                crate::commands::panel::accessibility_granted,
                 crate::commands::panel::screen_capture_granted,
                 crate::commands::records::search,
                 crate::commands::records::count_unpinned,
