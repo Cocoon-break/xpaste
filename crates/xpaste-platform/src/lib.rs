@@ -567,6 +567,65 @@ pub struct Mods {
     pub alt: bool,
 }
 
+/// 自动展开监听到的一次输入（M25 规则 14）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyInput {
+    /// 打出的字（可能不止一个）
+    Chars(String),
+    /// 退格，删掉记着的最后一个字
+    Backspace,
+    /// 光标可能挪了（方向键、回车、快捷键、鼠标点击等），记着的字作废
+    Reset,
+    /// 与打字无关（修饰键本身、我们自己发的按键等）
+    Ignore,
+}
+
+/// 去掉控制字符和 AppKit 功能键私用区（U+F700–U+F8FF，方向键、F1 之类），剩下的才算打出的字。
+fn typed_chars(s: impl Iterator<Item = char>) -> KeyInput {
+    let t: String = s
+        .filter(|c| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(c))
+        .collect();
+    if t.is_empty() {
+        KeyInput::Ignore
+    } else {
+        KeyInput::Chars(t)
+    }
+}
+
+/// macOS 按键（`keyCode`、是否按着 ⌘ 或 ⌃、`characters`）映射成 `KeyInput`（M25 规则 14）。
+pub fn mac_key_input(key_code: u16, cmd_or_ctrl: bool, chars: &str) -> KeyInput {
+    match key_code {
+        51 => KeyInput::Backspace,
+        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return、Enter
+        123..=126 | 115 | 119 | 116 | 121 | 53 | 48 | 36 | 76 => KeyInput::Reset,
+        _ if cmd_or_ctrl => KeyInput::Reset,
+        _ => typed_chars(chars.chars()),
+    }
+}
+
+/// Windows 低级键盘钩子的按键（虚拟键码、是否注入、是否按着 Ctrl 或 Win、`ToUnicodeEx` 取到的字）
+/// 映射成 `KeyInput`（M25 规则 14）。注入的按键是我们自己（或别的程序）发的，不算用户打字。
+pub fn windows_key_input(vk: u16, injected: bool, ctrl_or_win: bool, ch: Option<char>) -> KeyInput {
+    match vk {
+        _ if injected => KeyInput::Ignore,
+        0x08 => KeyInput::Backspace,
+        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return
+        0x25..=0x28 | 0x24 | 0x23 | 0x21 | 0x22 | 0x1B | 0x09 | 0x0D => KeyInput::Reset,
+        // 修饰键本身：Shift / Ctrl / Alt、左右各一的、左右 Win
+        0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C => KeyInput::Ignore,
+        _ if ctrl_or_win => KeyInput::Reset,
+        _ => typed_chars(ch.into_iter()),
+    }
+}
+
+/// macOS 当前输入源算不算输入法的组字模式（M25 规则 14）：类型是 `kTISTypeKeyboardInputMode`，
+/// 且模式 ID 不以 `.Roman` 或 `.ABC` 结尾。系统拼音的 ID 是 `com.apple.inputmethod.SCIM.ITABC`，
+/// 所以不能按“含 ABC”排除；ABC 键盘本身是键盘布局（`com.apple.keylayout.ABC`），类型就不对。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn ime_mode_composing(is_input_mode: bool, mode_id: &str) -> bool {
+    is_input_mode && !mode_id.ends_with(".Roman") && !mode_id.ends_with(".ABC")
+}
+
 /// 只认普通的粘贴组合：macOS 是 ⌘ 单独加 V，Windows 是 Ctrl 单独加 V；键盘连发不算。
 pub fn is_paste_chord(m: Mods, key_is_v: bool, repeat: bool, mac: bool) -> bool {
     let primary = if mac {
@@ -626,6 +685,51 @@ mod tests {
         let mut c = [[0.0, 0.0], [0.1, 0.5], [0.0, 0.0]];
         super::fill_blank_chars(&mut c);
         assert_eq!(c, [[0.0, 0.1], [0.1, 0.5], [0.5, 0.5]]);
+    }
+
+    #[test]
+    fn mac_key_mapping() {
+        use super::{KeyInput, mac_key_input};
+        assert_eq!(mac_key_input(51, false, "\u{7f}"), KeyInput::Backspace);
+        assert_eq!(mac_key_input(123, false, "\u{f702}"), KeyInput::Reset);
+        assert_eq!(mac_key_input(4, true, "h"), KeyInput::Reset); // ⌘H
+        assert_eq!(mac_key_input(4, false, "h"), KeyInput::Chars("h".into()));
+        assert_eq!(mac_key_input(36, false, "\r"), KeyInput::Reset);
+        assert_eq!(mac_key_input(56, false, ""), KeyInput::Ignore);
+    }
+
+    #[test]
+    fn windows_key_mapping() {
+        use super::{KeyInput, windows_key_input};
+        assert_eq!(
+            windows_key_input(0x48, true, false, Some('h')),
+            KeyInput::Ignore
+        ); // 注入的按键（我们自己发的）
+        assert_eq!(
+            windows_key_input(0x08, false, false, None),
+            KeyInput::Backspace
+        );
+        assert_eq!(windows_key_input(0x25, false, false, None), KeyInput::Reset);
+        assert_eq!(
+            windows_key_input(0x48, false, true, Some('h')),
+            KeyInput::Reset
+        ); // Ctrl+H
+        assert_eq!(
+            windows_key_input(0x10, false, false, None),
+            KeyInput::Ignore
+        );
+        assert_eq!(
+            windows_key_input(0x48, false, false, Some('h')),
+            KeyInput::Chars("h".into())
+        );
+    }
+
+    #[test]
+    fn ime_mode_detection() {
+        use super::ime_mode_composing as f;
+        assert!(f(true, "com.apple.inputmethod.SCIM.ITABC")); // 系统拼音（本机实测的 ID）
+        assert!(!f(true, "com.apple.inputmethod.Japanese.Roman"));
+        assert!(!f(false, "com.apple.keylayout.ABC"));
     }
 
     #[test]
