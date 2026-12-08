@@ -6,7 +6,7 @@ import { cellClick, cellHTML, foldSets, gridMove, memeMeta, memeOrder, restackOn
 
 const mk = (id: number, over: Partial<RecordSummary>): RecordSummary => ({
   id, kind: 'image', title: '', app: null, copiedAt: 0, uses: 0, pinned: false,
-  size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, lines: null, url: null, fileCount: null, qrCount: 0,
+  size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, snippetKeyword: null, snippetAuto: false, lines: null, url: null, fileCount: null, qrCount: 0,
   meme: { source: 'final', name: '无语', style: null, gif: true, set: null }, ...over,
 });
 

@@ -1112,6 +1112,10 @@ pub struct RecordSummary {
     pub ocr_state: u8,
     /// 不为 None 即片段，值是列表第二行的摘要（M25 规则 10）；前端按它判断，不看 pinned
     pub snippet_body: Option<String>,
+    /// 片段的关键词（M25 规则 12）；非片段恒为 None
+    pub snippet_keyword: Option<String>,
+    /// 片段是否允许自动展开（M25 规则 14）；非片段恒为 false
+    pub snippet_auto: bool,
     /// 文本、代码的行数（末尾空行不算），精简模式的单行补充用（M27 规则 4）
     pub lines: Option<u32>,
     /// 链接的地址（前 2048 字符）
@@ -1291,9 +1295,57 @@ pub fn snippet_name(raw: &str) -> Result<String, CoreError> {
     Ok(name.into())
 }
 
+/// 片段关键词：去首尾空白，空串 = 没有；不能含空白，最多 32 个字符（M25 规则 12）。
+pub fn snippet_keyword(raw: &str) -> Result<Option<String>, CoreError> {
+    let kw = raw.trim();
+    if kw.is_empty() {
+        return Ok(None);
+    }
+    if kw.chars().any(char::is_whitespace) {
+        return Err(CoreError::InvalidSettings("关键词不能有空格".into()));
+    }
+    if kw.chars().count() > 32 {
+        return Err(CoreError::InvalidSettings(
+            "关键词不能超过 32 个字符".into(),
+        ));
+    }
+    Ok(Some(kw.into()))
+}
+
+/// 导出用的文字片段（M25 规则 11、12）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportedSnippet {
+    pub name: String,
+    pub text: String,
+    pub keyword: Option<String>,
+    pub auto_expand: bool,
+}
+
+/// 片段的关键词与“允许自动展开”（M25 规则 12、14）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SnippetMeta {
+    pub keyword: Option<String>,
+    pub auto_expand: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippet_keyword_rules() {
+        assert_eq!(snippet_keyword("  ").unwrap(), None);
+        assert_eq!(snippet_keyword(" hsn ").unwrap(), Some("hsn".into()));
+        assert_eq!(
+            snippet_keyword("hs n").unwrap_err().to_string(),
+            "关键词不能有空格"
+        );
+        assert_eq!(
+            snippet_keyword(&"a".repeat(33)).unwrap_err().to_string(),
+            "关键词不能超过 32 个字符"
+        );
+        assert!(snippet_keyword(&"字".repeat(32)).is_ok());
+    }
 
     #[test]
     fn line_switch_and_side_defaults_and_tolerance() {
@@ -2347,6 +2399,8 @@ mod tests {
             duration_sec: None,
             ocr_state: ocr_state::TEXT,
             snippet_body: None,
+            snippet_keyword: None,
+            snippet_auto: false,
             lines: None,
             url: None,
             file_count: None,

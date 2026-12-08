@@ -156,6 +156,8 @@ export interface RecordSummary {
   ocrState: number;
   /** 不为 null 即片段，值是列表第二行的摘要（M25 规则 10） */
   snippetBody: string | null;
+  snippetKeyword: string | null;
+  snippetAuto: boolean;
   /** 文本、代码的行数；链接的地址；文件记录的文件个数（M27 规则 4 的单行补充）。
    *  文件个数不叫 files：`RecordDetail.files` 是文件列表 */
   lines: number | null;

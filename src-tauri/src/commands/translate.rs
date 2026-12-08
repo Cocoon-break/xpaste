@@ -356,6 +356,7 @@ mod tests {
     use super::*;
     use crate::translate::tests::{FAST, SSE_HEAD, delta, openai, serve};
     use std::net::TcpListener;
+    use xpaste_core::SnippetMeta;
 
     fn run(
         state: &AppState,
@@ -382,7 +383,10 @@ mod tests {
     #[test]
     fn stored_translation_is_returned_without_request() {
         let state = AppState::for_test();
-        let id = state.store().create_snippet("n", "hello", 1).unwrap();
+        let id = state
+            .store()
+            .create_snippet("n", "hello", &SnippetMeta::default(), 1)
+            .unwrap();
         state
             .store()
             .set_translation(id, "你好", "zh-Hans", "openai:m")
@@ -410,7 +414,10 @@ mod tests {
     #[test]
     fn engine_follows_stored_translation() {
         let state = AppState::for_test();
-        let id = state.store().create_snippet("n", "hello", 1).unwrap();
+        let id = state
+            .store()
+            .create_snippet("n", "hello", &SnippetMeta::default(), 1)
+            .unwrap();
         state
             .store()
             .set_translation(id, "你好", "zh-Hans", "openai:m1")
@@ -442,7 +449,10 @@ mod tests {
     #[test]
     fn explicit_engine_does_not_change_settings() {
         let state = AppState::for_test();
-        let id = state.store().create_snippet("n", "hello", 1).unwrap();
+        let id = state
+            .store()
+            .create_snippet("n", "hello", &SnippetMeta::default(), 1)
+            .unwrap();
         state
             .store()
             .set_translation(id, "旧", "zh-Hans", "system")
@@ -463,7 +473,10 @@ mod tests {
     #[test]
     fn explicit_unavailable_engine_errors() {
         let state = AppState::for_test();
-        let id = state.store().create_snippet("n", "hello", 1).unwrap();
+        let id = state
+            .store()
+            .create_snippet("n", "hello", &SnippetMeta::default(), 1)
+            .unwrap();
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         l.set_nonblocking(true).unwrap();
         let mut c = openai(&format!(
@@ -496,7 +509,10 @@ mod tests {
     #[test]
     fn switch_takes_over_in_flight() {
         let state = AppState::for_test();
-        let id = state.store().create_snippet("n", "hello", 1).unwrap();
+        let id = state
+            .store()
+            .create_snippet("n", "hello", &SnippetMeta::default(), 1)
+            .unwrap();
         state.translating.lock().unwrap().insert(id, 0);
         let e = run(&state, &openai("http://127.0.0.1:9/v1"), id, true, |_| {}).unwrap_err();
         assert_eq!(e.to_string(), "正在翻译");
@@ -536,12 +552,18 @@ mod tests {
     #[test]
     fn changed_source_mid_flight_is_not_stored() {
         let state = AppState::for_test();
-        let id = state.store().create_snippet("n", "hello", 1).unwrap();
+        let id = state
+            .store()
+            .create_snippet("n", "hello", &SnippetMeta::default(), 1)
+            .unwrap();
         let body = format!("{SSE_HEAD}{}data: [DONE]\n\n", delta("你好"));
         let (url, _h) = serve(vec![(0, body.into_bytes())], false);
         // 增量到达时改片段内容，模拟请求进行中用户编辑了片段
         let e = run(&state, &openai(&url), id, false, |_| {
-            state.store().update_snippet(id, "n", Some("bye")).unwrap();
+            state
+                .store()
+                .update_snippet(id, "n", Some("bye"), &SnippetMeta::default())
+                .unwrap();
         })
         .unwrap_err();
         assert_eq!(e.kind(), "translate");

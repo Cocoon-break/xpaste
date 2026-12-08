@@ -8,9 +8,9 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde_json::Value;
 
 use crate::{
-    AppSummary, CoreError, FileEntry, Flavor, ImageInfo, Kind, NewMeme, NewRecord, QrCode,
-    RecordDetail, RecordSummary, SearchHit, Settings, Snapshot, VideoInfo, capture, detect,
-    ocr_state, pinyin, snippet_name, text_flavor,
+    AppSummary, CoreError, ExportedSnippet, FileEntry, Flavor, ImageInfo, Kind, NewMeme, NewRecord,
+    QrCode, RecordDetail, RecordSummary, SearchHit, Settings, Snapshot, SnippetMeta, VideoInfo,
+    capture, detect, ocr_state, pinyin, snippet_keyword, snippet_name, text_flavor,
 };
 
 /// 按版本排列的迁移脚本；第 i 项把 `user_version` 从 i 升到 i+1。
@@ -80,6 +80,8 @@ INSERT INTO fts_py(fts_py) VALUES ('rebuild');
     "ALTER TABLE records ADD COLUMN meme TEXT;",
     // M22：图片里识别出的二维码，JSON 数组；NULL = 没识别过或没有码
     "ALTER TABLE records ADD COLUMN qr TEXT;",
+    // M25 规则 12、14：片段关键词与是否允许自动展开
+    "ALTER TABLE records ADD COLUMN snippet_keyword TEXT; ALTER TABLE records ADD COLUMN snippet_auto INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const SUBDIRS: [&str; 5] = ["blobs", "images", "thumbs", "icons", "memes"];
@@ -97,6 +99,7 @@ const LIVE_UNPINNED: &str =
     "pinned = 0 AND snippet_body IS NULL AND meme IS NULL AND deleted_at IS NULL";
 
 /// `save_snippet` 的结果：后两项告诉调用方要不要给新 id 补投后台任务。
+#[derive(Debug)]
 pub struct SavedSnippet {
     pub id: i64,
     pub needs_thumb: bool,
@@ -110,7 +113,8 @@ const SUMMARY_SQL: &str = "SELECT r.id, r.kind, r.title, a.name, a.icon_path, r.
   CASE WHEN r.kind = 'link' THEN substr(r.text, 1, 2048) END,
   CASE WHEN r.kind = 'file' AND json_valid(r.paths) THEN json_array_length(r.paths) END,
   r.meme,
-  CASE WHEN json_valid(r.qr) THEN json_array_length(r.qr) ELSE 0 END
+  CASE WHEN json_valid(r.qr) THEN json_array_length(r.qr) ELSE 0 END,
+  r.snippet_keyword, r.snippet_auto
   FROM records r LEFT JOIN apps a ON a.id = r.app_id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -794,17 +798,51 @@ impl Store {
             .unwrap_or(false))
     }
 
-    /// 文字类片段的名字与正文，按创建顺序（导出用，M25 规则 11）；图片、文件片段不在其中。
-    pub fn text_snippets(&self) -> Result<Vec<(String, String)>, CoreError> {
+    /// 文字类片段的名字、正文与关键词，按创建顺序（导出用，M25 规则 11、12）；图片、文件片段不在其中。
+    pub fn text_snippets(&self) -> Result<Vec<ExportedSnippet>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT title, text FROM records
+            "SELECT title, text, snippet_keyword, snippet_auto FROM records
              WHERE snippet_body IS NOT NULL AND deleted_at IS NULL AND text IS NOT NULL AND kind IN ('text', 'code', 'link')
              ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ExportedSnippet {
+                    name: r.get(0)?,
+                    text: r.get(1)?,
+                    keyword: r.get(2)?,
+                    auto_expand: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 允许自动展开、未删除的片段：`(id, 关键词)`（M25 规则 14）。
+    pub fn auto_snippets(&self) -> Result<Vec<(i64, String)>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, snippet_keyword FROM records
+             WHERE snippet_body IS NOT NULL AND deleted_at IS NULL AND snippet_auto = 1
+               AND snippet_keyword IS NOT NULL ORDER BY id",
         )?;
         let rows = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// 文字类片段的正文；不是片段、已删除或不是文字类返回 None。
+    pub fn snippet_text(&self, id: i64) -> Result<Option<String>, CoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT text FROM records
+                 WHERE id = ?1 AND snippet_body IS NOT NULL AND deleted_at IS NULL AND kind IN ('text', 'code', 'link')",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     /// 片段总数（含图片、文件片段）。
@@ -821,6 +859,7 @@ impl Store {
         &mut self,
         name: &str,
         text: &str,
+        meta: &SnippetMeta,
         now_ms: i64,
     ) -> Result<i64, CoreError> {
         let name = snippet_name(name)?;
@@ -833,10 +872,11 @@ impl Store {
         let kind = detect::kind(&snap);
         let r = capture::build_record(snap, kind, now_ms);
         let tx = self.conn.transaction()?;
+        let (kw, auto) = check_meta(&tx, None, r.kind.as_str(), meta)?;
         tx.execute(
-            "INSERT INTO records(hash, kind, title, text, lang, size, search_text, copied_at, pinned, snippet_body)
-             VALUES (randomblob(16), ?1, ?2, ?3, ?4, ?5, '', ?6, 1, ?7)",
-            params![r.kind.as_str(), name, r.text, r.lang, r.size as i64, now_ms, r.title],
+            "INSERT INTO records(hash, kind, title, text, lang, size, search_text, copied_at, pinned, snippet_body, snippet_keyword, snippet_auto)
+             VALUES (randomblob(16), ?1, ?2, ?3, ?4, ?5, '', ?6, 1, ?7, ?8, ?9)",
+            params![r.kind.as_str(), name, r.text, r.lang, r.size as i64, now_ms, r.title, kw, auto],
         )?;
         let id = tx.last_insert_rowid();
         let writes = insert_flavors(&tx, &self.dir, id, &r.flavors, "")?;
@@ -854,6 +894,7 @@ impl Store {
         &mut self,
         src: i64,
         name: &str,
+        meta: &SnippetMeta,
         now_ms: i64,
     ) -> Result<SavedSnippet, CoreError> {
         let name = snippet_name(name)?;
@@ -871,6 +912,7 @@ impl Store {
             .optional()?
             .ok_or_else(|| CoreError::InvalidSettings("记录不存在".into()))?;
         let is_image = kind == Kind::Image.as_str();
+        let (kw, auto) = check_meta(&tx, None, &kind, meta)?;
         tx.execute(
             "INSERT INTO records(hash, kind, title, text, paths, link_title, lang, size, meta, search_text,
                app_id, copied_at, uses, pinned, ocr_text, ocr_state, qr, snippet_body)
@@ -880,6 +922,10 @@ impl Store {
             params![src, name, now_ms],
         )?;
         let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE records SET snippet_keyword = ?1, snippet_auto = ?2 WHERE id = ?3",
+            params![kw, auto, id],
+        )?;
         reindex_snippet(&tx, id)?;
         // flavors：内联数据原样复制，大 blob 的登记路径改指新 id 的目录
         let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -929,6 +975,7 @@ impl Store {
         id: i64,
         name: &str,
         text: Option<&str>,
+        meta: &SnippetMeta,
     ) -> Result<(), CoreError> {
         let name = snippet_name(name)?;
         if !self.is_snippet(id)? {
@@ -958,9 +1005,14 @@ impl Store {
                 Some(capture::build_record(snap, kind, 0))
             }
         };
+        let kind = match &new {
+            Some(r) => r.kind.as_str().to_string(),
+            None => tx.query_row("SELECT kind FROM records WHERE id = ?1", [id], |r| r.get(0))?,
+        };
+        let (kw, auto) = check_meta(&tx, Some(id), &kind, meta)?;
         tx.execute(
-            "UPDATE records SET title = ?1 WHERE id = ?2",
-            params![name, id],
+            "UPDATE records SET title = ?1, snippet_keyword = ?2, snippet_auto = ?3 WHERE id = ?4",
+            params![name, kw, auto, id],
         )?;
         if let Some(r) = &new {
             tx.execute(
@@ -1037,6 +1089,17 @@ impl Store {
             )?;
             if n > 0 {
                 restored.push(id);
+                // M25 规则 12：删除期间关键词被别的片段占了，恢复时清掉它的关键词与自动展开
+                let cleared = tx.execute(
+                    "UPDATE records SET snippet_keyword = NULL, snippet_auto = 0
+                     WHERE id = ?1 AND snippet_body IS NOT NULL AND snippet_keyword IS NOT NULL
+                       AND EXISTS (SELECT 1 FROM records o WHERE o.id != ?1 AND o.snippet_body IS NOT NULL
+                         AND o.deleted_at IS NULL AND o.snippet_keyword = records.snippet_keyword)",
+                    [id],
+                )?;
+                if cleared > 0 {
+                    reindex_snippet(&tx, id)?;
+                }
             }
         }
         tx.commit()?;
@@ -1184,6 +1247,8 @@ impl Store {
                 .filter(|&d| d > 0.0),
             ocr_state: row.get(11)?,
             snippet_body,
+            snippet_keyword: row.get(18)?,
+            snippet_auto: row.get(19)?,
             lines: row.get(13)?,
             url: row.get(14)?,
             file_count: row.get(15)?,
@@ -1429,17 +1494,54 @@ fn insert_flavors<'a>(
 
 /// 按行里的名字、内容和识别文字重算片段的 `search_text` 与 `py_text`（M25 规则 10）。
 /// 口径与采集一致：内容部分走 `capture::content_search_text`，识别文字与 `set_ocr`、二维码内容与 `set_qr` 的追加方式相同。
+/// 校验并规整片段的关键词与自动展开（M25 规则 12、14）：返回写库的值。
+fn check_meta(
+    tx: &Connection,
+    id: Option<i64>,
+    kind: &str,
+    meta: &SnippetMeta,
+) -> Result<(Option<String>, bool), CoreError> {
+    let kw = snippet_keyword(meta.keyword.as_deref().unwrap_or(""))?;
+    if meta.auto_expand {
+        if kw.is_none() {
+            return Err(CoreError::InvalidSettings("先填关键词才能自动展开".into()));
+        }
+        if !matches!(kind, "text" | "code" | "link") {
+            return Err(CoreError::InvalidSettings(
+                "图片和文件片段不能自动展开".into(),
+            ));
+        }
+    }
+    if let Some(k) = &kw {
+        let other: Option<String> = tx
+            .query_row(
+                "SELECT title FROM records WHERE snippet_body IS NOT NULL AND deleted_at IS NULL
+                   AND snippet_keyword = ?1 AND id != ?2",
+                params![k, id.unwrap_or(-1)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(name) = other {
+            return Err(CoreError::InvalidSettings(format!(
+                "关键词“{k}”已被片段“{name}”使用"
+            )));
+        }
+    }
+    Ok((kw, meta.auto_expand))
+}
+
 fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
     #[allow(clippy::type_complexity)]
-    let (title, text, link_title, paths, ocr_text, qr): (
+    let (title, text, link_title, paths, ocr_text, qr, keyword): (
         String,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
     ) = tx.query_row(
-        "SELECT title, text, link_title, paths, ocr_text, qr FROM records WHERE id = ?1",
+        "SELECT title, text, link_title, paths, ocr_text, qr, snippet_keyword FROM records WHERE id = ?1",
         [id],
         |r| {
             Ok((
@@ -1449,6 +1551,7 @@ fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         },
     )?;
@@ -1460,6 +1563,9 @@ fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
         .collect();
     let content = capture::content_search_text(text.as_deref(), link_title.as_deref(), &paths);
     let mut search = title.to_lowercase();
+    if let Some(k) = keyword {
+        search = format!("{search} {}", k.to_lowercase());
+    }
     if !content.is_empty() {
         search = format!("{search}\n{content}");
     }
@@ -1603,7 +1709,7 @@ pub(crate) mod tests {
     fn open_creates_schema_and_dirs() {
         let dir = tmp();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         for sub in ["blobs", "images", "thumbs", "icons"] {
             assert!(dir.join(sub).is_dir());
         }
@@ -1645,7 +1751,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let row: (String, String) = s
             .conn
             .query_row("SELECT kind, title FROM records", [], |r| {
@@ -1670,7 +1776,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let l = s.list_summaries().unwrap();
         assert_eq!(
             (l[0].kind, l[0].ocr_state),
@@ -1705,10 +1811,111 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let l = s.list_summaries().unwrap();
         assert_eq!(l[0].qr_count, 0);
         assert!(s.detail(l[0].id).unwrap().unwrap().qr.is_empty());
+    }
+
+    #[test]
+    fn migration_12_adds_snippet_keyword_columns() {
+        let dir = tmp();
+        make_dirs(&dir).unwrap();
+        let old = Connection::open(dir.join("xpaste.db")).unwrap();
+        for m in &MIGRATIONS[..11] {
+            old.execute_batch(m).unwrap();
+        }
+        old.pragma_update(None, "user_version", 11).unwrap();
+        old.execute(
+            "INSERT INTO records (hash, kind, title, text, copied_at, size, search_text, pinned, snippet_body)
+             VALUES (x'04', 'text', '旧片段', 'x', 1, 1, '旧片段', 1, 'x')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 12);
+        let r = &s.list_summaries().unwrap()[0];
+        assert_eq!(r.snippet_keyword, None);
+        assert!(!r.snippet_auto);
+    }
+
+    fn kw(k: &str, auto: bool) -> SnippetMeta {
+        SnippetMeta {
+            keyword: Some(k.into()),
+            auto_expand: auto,
+        }
+    }
+
+    #[test]
+    fn keyword_unique_case_sensitive() {
+        let mut s = mem();
+        let a = s
+            .create_snippet("查看 hostname", "cat /etc/hostname", &kw("hsn", true), 1)
+            .unwrap();
+        assert!(s.create_snippet("大写", "x", &kw("HSN", true), 2).is_ok());
+        let e = s
+            .create_snippet("重名", "y", &kw("hsn", true), 3)
+            .unwrap_err();
+        assert_eq!(e.to_string(), "关键词“hsn”已被片段“查看 hostname”使用");
+        s.update_snippet(a, "查看 hostname", None, &kw("hsn", true))
+            .unwrap();
+    }
+
+    #[test]
+    fn auto_expand_needs_keyword_and_text_kind() {
+        let mut s = mem();
+        let none = SnippetMeta {
+            keyword: None,
+            auto_expand: true,
+        };
+        let e = s.create_snippet("n", "t", &none, 1).unwrap_err();
+        assert_eq!(e.to_string(), "先填关键词才能自动展开");
+        let src = added(&mut s, &rec_image_flavors(1), 1);
+        let e = s.save_snippet(src, "图", &kw("tu", true), 2).unwrap_err();
+        assert_eq!(e.to_string(), "图片和文件片段不能自动展开");
+        // 不勾自动展开时，图片片段可以有关键词
+        assert!(s.save_snippet(src, "图", &kw("tu", false), 3).is_ok());
+    }
+
+    #[test]
+    fn keyword_is_searchable_and_in_summary() {
+        let mut s = mem();
+        let id = s
+            .create_snippet("查看", "cat /etc/hostname", &kw("hsnx", false), 1)
+            .unwrap();
+        assert!(s.search_hits("hsnx").unwrap().iter().any(|h| h.id == id));
+        let r = s.summary(id).unwrap().unwrap();
+        assert_eq!(r.snippet_keyword.as_deref(), Some("hsnx"));
+        assert!(!r.snippet_auto);
+    }
+
+    #[test]
+    fn undo_delete_clears_clashing_keyword() {
+        let mut s = mem();
+        let m = kw("hsn", true);
+        let a = s.create_snippet("A", "a", &m, 1).unwrap();
+        s.soft_delete(&[a], 2).unwrap();
+        let b = s.create_snippet("B", "b", &m, 3).unwrap();
+        assert_eq!(s.undo_delete(&[a]).unwrap(), vec![a]);
+        let ra = s.summary(a).unwrap().unwrap();
+        assert_eq!((ra.snippet_keyword, ra.snippet_auto), (None, false));
+        assert_eq!(
+            s.summary(b).unwrap().unwrap().snippet_keyword.as_deref(),
+            Some("hsn")
+        );
+    }
+
+    #[test]
+    fn auto_snippets_lists_only_allowed_live() {
+        let mut s = mem();
+        let a = s.create_snippet("a", "aa", &kw("k1", true), 1).unwrap();
+        s.create_snippet("b", "bb", &kw("k2", false), 2).unwrap();
+        let c = s.create_snippet("c", "cc", &kw("k3", true), 3).unwrap();
+        s.soft_delete(&[c], 4).unwrap();
+        assert_eq!(s.auto_snippets().unwrap(), vec![(a, "k1".to_string())]);
+        assert_eq!(s.snippet_text(a).unwrap().as_deref(), Some("aa"));
+        assert_eq!(s.snippet_text(c).unwrap(), None);
     }
 
     #[test]
@@ -1831,7 +2038,7 @@ pub(crate) mod tests {
         let dir = tmp();
         drop(Store::open(&dir).unwrap());
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
     }
 
     #[test]
@@ -1940,7 +2147,7 @@ pub(crate) mod tests {
     fn backfill_is_part_of_migration() {
         let dir = v5_db_with_old_record();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let nulls: i64 = s
             .conn
             .query_row(
@@ -2339,7 +2546,8 @@ pub(crate) mod tests {
             panic!()
         };
         // 片段的 copied_at 最新，也不算
-        s.create_snippet("n", "片段", 3).unwrap();
+        s.create_snippet("n", "片段", &SnippetMeta::default(), 3)
+            .unwrap();
         assert_eq!(s.latest_live_id().unwrap(), Some(b));
         s.soft_delete(&[b], 4).unwrap();
         assert_eq!(s.latest_live_id().unwrap(), Some(a));
@@ -2965,7 +3173,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let id = s.list_summaries().unwrap()[0].id;
         let nulls: i64 = s
             .conn
@@ -2996,7 +3204,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let id = s.list_summaries().unwrap()[0].id;
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!((d.translation, d.translation_lang), (None, None));
@@ -3037,7 +3245,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.summary(id).unwrap().unwrap().meme, None);
         assert_eq!(s.meme_scene(id).unwrap(), None);
@@ -3176,7 +3384,10 @@ pub(crate) mod tests {
         let a = added(&mut s, &rec("h"), 1);
         let m = s.add_meme(new_meme("甲", "甲"), 99).unwrap();
         assert_eq!(s.latest_live_id().unwrap(), Some(a));
-        assert!(s.save_snippet(m, "n", 100).is_err());
+        assert!(
+            s.save_snippet(m, "n", &SnippetMeta::default(), 100)
+                .is_err()
+        );
     }
 
     #[test]
@@ -3205,7 +3416,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 11);
+        assert_eq!(s.schema_version().unwrap(), 12);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.detail(id).unwrap().unwrap().translation_engine, None);
     }
@@ -3213,11 +3424,14 @@ pub(crate) mod tests {
     #[test]
     fn engine_cleared_with_translation() {
         let mut s = mem();
-        let sid = s.create_snippet("n", "hi", 1).unwrap();
+        let sid = s
+            .create_snippet("n", "hi", &SnippetMeta::default(), 1)
+            .unwrap();
         s.set_translation(sid, "你好", "zh-Hans", "system").unwrap();
         let d = s.detail(sid).unwrap().unwrap();
         assert_eq!(d.translation_engine.as_deref(), Some("system"));
-        s.update_snippet(sid, "n", Some("bye")).unwrap();
+        s.update_snippet(sid, "n", Some("bye"), &SnippetMeta::default())
+            .unwrap();
         let d = s.detail(sid).unwrap().unwrap();
         assert_eq!(
             (d.translation, d.translation_lang, d.translation_engine),
@@ -3257,11 +3471,15 @@ pub(crate) mod tests {
         );
         assert_eq!(s.stored_translation(id + 100).unwrap(), None);
         // 片段改内容会清掉译文；只改名不清
-        let sid = s.create_snippet("n", "hi", 2).unwrap();
+        let sid = s
+            .create_snippet("n", "hi", &SnippetMeta::default(), 2)
+            .unwrap();
         s.set_translation(sid, "嗨", "zh-Hans", "system").unwrap();
-        s.update_snippet(sid, "m", None).unwrap();
+        s.update_snippet(sid, "m", None, &SnippetMeta::default())
+            .unwrap();
         assert!(s.detail(sid).unwrap().unwrap().translation.is_some());
-        s.update_snippet(sid, "m", Some("bye")).unwrap();
+        s.update_snippet(sid, "m", Some("bye"), &SnippetMeta::default())
+            .unwrap();
         let d = s.detail(sid).unwrap().unwrap();
         assert_eq!((d.translation, d.translation_lang), (None, None));
     }
@@ -3305,7 +3523,9 @@ pub(crate) mod tests {
         let mut s = Store::open(&tmp()).unwrap();
         let src = added(&mut s, &rec_image_flavors(1), 1);
         std::fs::write(s.dir.join("thumbs").join(format!("{src}.png")), b"t").unwrap();
-        let out = s.save_snippet(src, "收款码", 5).unwrap();
+        let out = s
+            .save_snippet(src, "收款码", &SnippetMeta::default(), 5)
+            .unwrap();
         let id = out.id;
         assert!(!out.needs_thumb);
         assert!(s.dir.join("images").join(format!("{id}.png")).exists());
@@ -3339,7 +3559,10 @@ pub(crate) mod tests {
             }),
             1,
         );
-        let id = s.save_snippet(src, "大", 2).unwrap().id;
+        let id = s
+            .save_snippet(src, "大", &SnippetMeta::default(), 2)
+            .unwrap()
+            .id;
         assert!(s.dir.join("blobs").join(id.to_string()).join("0").exists());
         let f = s.flavors(id).unwrap();
         assert!(f.len() >= 2);
@@ -3360,12 +3583,16 @@ pub(crate) mod tests {
         let src = added(&mut s, &rec_image(1), 1);
         s.set_qr(src, &[qr_at("https://Pay.example/q", 0.1, 0.1)])
             .unwrap();
-        let id = s.save_snippet(src, "收款码", 2).unwrap().id;
+        let id = s
+            .save_snippet(src, "收款码", &SnippetMeta::default(), 2)
+            .unwrap()
+            .id;
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!(d.summary.qr_count, 1);
         assert_eq!(d.qr, s.detail(src).unwrap().unwrap().qr);
         assert!(ids(&s, "pay.example").contains(&id));
-        s.update_snippet(id, "付款", None).unwrap();
+        s.update_snippet(id, "付款", None, &SnippetMeta::default())
+            .unwrap();
         assert!(ids(&s, "pay.example").contains(&id));
         assert!(ids(&s, "付款").contains(&id));
     }
@@ -3373,16 +3600,27 @@ pub(crate) mod tests {
     fn save_snippet_needs_ocr_only_for_eligible_pending() {
         let mut s = mem();
         let t = added(&mut s, &rec("文字"), 1);
-        assert!(!s.save_snippet(t, "a", 2).unwrap().needs_ocr);
+        assert!(
+            !s.save_snippet(t, "a", &SnippetMeta::default(), 2)
+                .unwrap()
+                .needs_ocr
+        );
         let i = added(&mut s, &rec_image(3), 3);
-        assert!(s.save_snippet(i, "b", 4).unwrap().needs_ocr);
+        assert!(
+            s.save_snippet(i, "b", &SnippetMeta::default(), 4)
+                .unwrap()
+                .needs_ocr
+        );
     }
     #[test]
     fn snippet_survives_purge_of_source() {
         let mut s = Store::open(&tmp()).unwrap();
         let src = added(&mut s, &rec_image_flavors(1), 1);
         std::fs::write(s.dir.join("thumbs").join(format!("{src}.png")), b"t").unwrap();
-        let id = s.save_snippet(src, "x", 2).unwrap().id;
+        let id = s
+            .save_snippet(src, "x", &SnippetMeta::default(), 2)
+            .unwrap()
+            .id;
         s.soft_delete(&[src], 3).unwrap();
         s.purge_all_soft_deleted().unwrap();
         assert_eq!(s.flavors(id).unwrap().len(), 2);
@@ -3405,11 +3643,17 @@ pub(crate) mod tests {
             }),
             1,
         );
-        let sn = s.save_snippet(src, "签名", 2).unwrap().id;
+        let sn = s
+            .save_snippet(src, "签名", &SnippetMeta::default(), 2)
+            .unwrap()
+            .id;
         assert_eq!(ids(&s, "微信"), vec![src]);
         assert!(ids(&s, "签名").contains(&sn));
         let shot = added(&mut s, &rec_image(2), 3);
-        let sn2 = s.save_snippet(shot, "收款码", 4).unwrap().id;
+        let sn2 = s
+            .save_snippet(shot, "收款码", &SnippetMeta::default(), 4)
+            .unwrap()
+            .id;
         let hits = ids(&s, "截图");
         assert!(hits.contains(&shot) && !hits.contains(&sn2));
     }
@@ -3418,12 +3662,17 @@ pub(crate) mod tests {
         let mut s = mem();
         let src = added(&mut s, &rec("x"), 1);
         s.soft_delete(&[src], 2).unwrap();
-        assert!(s.save_snippet(src, "n", 3).is_err());
+        assert!(
+            s.save_snippet(src, "n", &SnippetMeta::default(), 3)
+                .is_err()
+        );
     }
     #[test]
     fn cleanup_paths_skip_snippets() {
         let mut s = mem();
-        let sid = s.create_snippet("a", "b", 0).unwrap();
+        let sid = s
+            .create_snippet("a", "b", &SnippetMeta::default(), 0)
+            .unwrap();
         for i in 0..3 {
             added(&mut s, &rec(&format!("h{i}")), 1 + i);
         }
@@ -3446,13 +3695,20 @@ pub(crate) mod tests {
     #[test]
     fn save_snippet_rejects_snippet_source() {
         let mut s = mem();
-        let sid = s.create_snippet("a", "b", 0).unwrap();
-        assert!(s.save_snippet(sid, "n", 1).is_err());
+        let sid = s
+            .create_snippet("a", "b", &SnippetMeta::default(), 0)
+            .unwrap();
+        assert!(
+            s.save_snippet(sid, "n", &SnippetMeta::default(), 1)
+                .is_err()
+        );
     }
     #[test]
     fn cleanup_skips_snippet_even_if_unpinned() {
         let mut s = mem();
-        let sid = s.create_snippet("a", "b", 0).unwrap();
+        let sid = s
+            .create_snippet("a", "b", &SnippetMeta::default(), 0)
+            .unwrap();
         s.conn
             .execute("UPDATE records SET pinned = 0 WHERE id = ?1", [sid])
             .unwrap();
@@ -3470,7 +3726,9 @@ pub(crate) mod tests {
     fn create_snippet_is_searchable_by_name_and_content_and_pinyin() {
         let mut s = mem();
         let text = "fmctl batch exec --hosts @h";
-        let id = s.create_snippet("fmctl 批量执行", text, 1).unwrap();
+        let id = s
+            .create_snippet("fmctl 批量执行", text, &SnippetMeta::default(), 1)
+            .unwrap();
         let sum = s.summary(id).unwrap().unwrap();
         assert_eq!(sum.title, "fmctl 批量执行");
         assert_eq!(sum.snippet_body.as_deref(), Some(text));
@@ -3490,7 +3748,9 @@ pub(crate) mod tests {
     #[test]
     fn capture_never_merges_into_snippet() {
         let mut s = mem();
-        let sid = s.create_snippet("签名", "此致", 1).unwrap();
+        let sid = s
+            .create_snippet("签名", "此致", &SnippetMeta::default(), 1)
+            .unwrap();
         let hid = added(&mut s, &rec("此致"), 2);
         assert_ne!(sid, hid);
         assert_eq!(s.summary(sid).unwrap().unwrap().uses, 0);
@@ -3499,8 +3759,11 @@ pub(crate) mod tests {
     #[test]
     fn rename_drops_old_name_from_search() {
         let mut s = mem();
-        let id = s.create_snippet("旧名字", "内容甲", 1).unwrap();
-        s.update_snippet(id, "新名字", None).unwrap();
+        let id = s
+            .create_snippet("旧名字", "内容甲", &SnippetMeta::default(), 1)
+            .unwrap();
+        s.update_snippet(id, "新名字", None, &SnippetMeta::default())
+            .unwrap();
         assert_eq!(ids(&s, "新名字"), vec![id]);
         assert!(ids(&s, "旧名字").is_empty());
         assert!(ids(&s, "jiuming").is_empty());
@@ -3510,9 +3773,16 @@ pub(crate) mod tests {
     #[test]
     fn update_snippet_content_rebuilds_kind_and_flavors() {
         let mut s = mem();
-        let id = s.create_snippet("a", "纯文字", 1).unwrap();
-        s.update_snippet(id, "a", Some("https://example.com"))
+        let id = s
+            .create_snippet("a", "纯文字", &SnippetMeta::default(), 1)
             .unwrap();
+        s.update_snippet(
+            id,
+            "a",
+            Some("https://example.com"),
+            &SnippetMeta::default(),
+        )
+        .unwrap();
         let sum = s.summary(id).unwrap().unwrap();
         assert_eq!(sum.kind, Kind::Link);
         assert_eq!(sum.snippet_body.as_deref(), Some("https://example.com"));
@@ -3538,13 +3808,20 @@ pub(crate) mod tests {
         assert_eq!(snippet_name("  名字 ").unwrap(), "名字");
         let mut s = mem();
         assert_eq!(
-            msg(s.create_snippet("a", "  \n ", 1).unwrap_err()),
+            msg(s
+                .create_snippet("a", "  \n ", &SnippetMeta::default(), 1)
+                .unwrap_err()),
             "请填写内容"
         );
         let hid = added(&mut s, &rec("历史"), 1);
-        assert!(s.update_snippet(hid, "x", None).is_err());
+        assert!(
+            s.update_snippet(hid, "x", None, &SnippetMeta::default())
+                .is_err()
+        );
         assert!(s.is_snippet(hid).is_ok_and(|b| !b));
-        let sid = s.create_snippet("b", "c", 3).unwrap();
+        let sid = s
+            .create_snippet("b", "c", &SnippetMeta::default(), 3)
+            .unwrap();
         assert!(s.is_snippet(sid).unwrap());
         assert!(s.set_pinned(sid, true).is_err());
     }
@@ -3558,14 +3835,23 @@ pub(crate) mod tests {
             other => panic!("expected InvalidSettings, got {other:?}"),
         };
         assert_eq!(
-            err(s.create_snippet("a", &over, 1).unwrap_err()),
+            err(s
+                .create_snippet("a", &over, &SnippetMeta::default(), 1)
+                .unwrap_err()),
             "内容不能超过 5 MB"
         );
         let id = s
-            .create_snippet("a", &over[..capture::MAX_TEXT_BYTES], 1)
+            .create_snippet(
+                "a",
+                &over[..capture::MAX_TEXT_BYTES],
+                &SnippetMeta::default(),
+                1,
+            )
             .unwrap();
         assert_eq!(
-            err(s.update_snippet(id, "a", Some(&over)).unwrap_err()),
+            err(s
+                .update_snippet(id, "a", Some(&over), &SnippetMeta::default())
+                .unwrap_err()),
             "内容不能超过 5 MB"
         );
     }
@@ -3574,7 +3860,9 @@ pub(crate) mod tests {
     fn editing_blob_snippet_leaves_only_new_content() {
         let mut s = mem();
         let big = "x".repeat(INLINE_MAX + 1);
-        let id = s.create_snippet("大", &big, 1).unwrap();
+        let id = s
+            .create_snippet("大", &big, &SnippetMeta::default(), 1)
+            .unwrap();
         let old: String = s
             .conn
             .query_row("SELECT file FROM flavors WHERE record_id = ?1", [id], |r| {
@@ -3582,19 +3870,23 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert!(s.dir.join(&old).exists());
-        s.update_snippet(id, "大", Some("新内容")).unwrap();
+        s.update_snippet(id, "大", Some("新内容"), &SnippetMeta::default())
+            .unwrap();
         assert_eq!(s.flavors(id).unwrap(), vec![text_flavor("新内容")]);
         assert!(!s.dir.join(&old).exists());
         // 小改大：新 blob 可读，旧内容不再出现
         let big2 = "y".repeat(INLINE_MAX + 1);
-        s.update_snippet(id, "大", Some(&big2)).unwrap();
+        s.update_snippet(id, "大", Some(&big2), &SnippetMeta::default())
+            .unwrap();
         assert_eq!(s.flavors(id).unwrap(), vec![text_flavor(&big2)]);
     }
 
     #[test]
     fn bump_use_always_moves_snippet() {
         let mut s = mem();
-        let id = s.create_snippet("a", "b", 1).unwrap();
+        let id = s
+            .create_snippet("a", "b", &SnippetMeta::default(), 1)
+            .unwrap();
         s.bump_use(id, false, 99).unwrap();
         let sum = s.summary(id).unwrap().unwrap();
         assert_eq!((sum.uses, sum.copied_at), (1, 99));

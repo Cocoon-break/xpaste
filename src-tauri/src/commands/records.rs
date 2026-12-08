@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
 use xpaste_core::collage::{self, CollageOpts, MAX_PIXELS, MAX_SIDE, Plan};
 use xpaste_core::{
-    Flavor, ImageInfo, Kind, RecordDetail, SearchHit, ocr_state, snippet_name, text_flavor,
+    Flavor, ImageInfo, Kind, RecordDetail, SearchHit, SnippetMeta, ocr_state, snippet_name,
+    text_flavor,
 };
 use xpaste_platform::{PasteBlock, PlatformError};
 
@@ -132,7 +133,7 @@ pub fn save_snippet(
     let name = snippet_name(&name)?;
     let (saved, kind, first_path) = {
         let mut store = state.store();
-        let saved = store.save_snippet(id, &name, now_ms())?;
+        let saved = store.save_snippet(id, &name, &SnippetMeta::default(), now_ms())?;
         let d = store.detail(saved.id)?;
         let kind = d.as_ref().map_or(Kind::Text, |d| d.summary.kind);
         let first = d.and_then(|d| d.files.first().map(|f| std::path::PathBuf::from(&f.path)));
@@ -159,7 +160,7 @@ pub fn create_snippet(
     let name = snippet_name(&name)?;
     let (id, kind) = {
         let mut store = state.store();
-        let id = store.create_snippet(&name, &text, now_ms())?;
+        let id = store.create_snippet(&name, &text, &SnippetMeta::default(), now_ms())?;
         (id, store.summary(id)?.map(|s| s.kind))
     };
     emit_summary(&app, RECORD_ADDED, id);
@@ -178,7 +179,7 @@ pub fn update_snippet(
     let name = snippet_name(&name)?;
     let kind = {
         let mut store = state.store();
-        store.update_snippet(id, &name, text.as_deref())?;
+        store.update_snippet(id, &name, text.as_deref(), &SnippetMeta::default())?;
         store.summary(id)?.map(|s| s.kind)
     };
     emit_summary(&app, RECORD_UPDATED, id);

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
+use xpaste_core::SnippetMeta;
 
 use crate::clock::now_ms;
 use crate::error::AppError;
@@ -83,7 +84,10 @@ fn existing(state: &AppState) -> Result<Vec<SnippetItem>, AppError> {
         .store()
         .text_snippets()?
         .into_iter()
-        .map(|(name, text)| SnippetItem { name, text })
+        .map(|s| SnippetItem {
+            name: s.name,
+            text: s.text,
+        })
         .collect())
 }
 
@@ -101,7 +105,10 @@ pub fn export_snippets(state: State<'_, AppState>, path: String) -> Result<Expor
         exported_at: now_ms(),
         snippets: items
             .into_iter()
-            .map(|(name, text)| SnippetItem { name, text })
+            .map(|s| SnippetItem {
+                name: s.name,
+                text: s.text,
+            })
             .collect(),
     };
     let exported = file.snippets.len() as u32;
@@ -126,7 +133,9 @@ pub fn import_snippets(
     let (create, skipped) = plan_import(&file.snippets, &existing(&state)?);
     let (mut imported, mut invalid) = (0, 0);
     for it in create {
-        let r = state.store().create_snippet(&it.name, &it.text, now_ms());
+        let r = state
+            .store()
+            .create_snippet(&it.name, &it.text, &SnippetMeta::default(), now_ms());
         match r {
             Ok(id) => {
                 imported += 1;
@@ -198,8 +207,10 @@ mod tests {
         let (a, b) = {
             let mut s = state.store();
             (
-                s.create_snippet("地址", "上海市徐汇区", 1).unwrap(),
-                s.create_snippet("命令", "pnpm i", 2).unwrap(),
+                s.create_snippet("地址", "上海市徐汇区", &SnippetMeta::default(), 1)
+                    .unwrap(),
+                s.create_snippet("命令", "pnpm i", &SnippetMeta::default(), 2)
+                    .unwrap(),
             )
         };
         assert!(a > 0 && b > 0);

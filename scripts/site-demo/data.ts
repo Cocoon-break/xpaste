@@ -24,6 +24,8 @@ export const mk = (kind: Kind, title: string, app: string | null, ago: number, e
   durationSec: null,
   ocrState: 0,
   snippetBody: null,
+  snippetKeyword: null,
+  snippetAuto: false,
   text: kind === 'text' || kind === 'code' || kind === 'link' ? title : null,
   truncated: false,
   linkTitle: null,
