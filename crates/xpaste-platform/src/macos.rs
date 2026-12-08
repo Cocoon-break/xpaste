@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -1379,6 +1380,122 @@ fn input_age(secs: impl IntoIterator<Item = f64>) -> Option<Duration> {
         .filter(|s| s.is_finite() && (0.0..86_400.0).contains(s))
         .reduce(f64::min)
         .map(Duration::from_secs_f64)
+}
+
+#[repr(C)]
+struct EventTypeSpec {
+    class: u32,
+    kind: u32,
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn ReceiveNextEvent(
+        n: u32,
+        list: *const EventTypeSpec,
+        timeout: f64,
+        pull: u8,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn GetEventDispatcherTarget() -> *mut c_void;
+    fn SendEventToEventTarget(ev: *mut c_void, target: *mut c_void) -> i32;
+    fn ReleaseEvent(ev: *mut c_void);
+}
+
+/// 取出队列里排着的一个全局快捷键事件并派发（快捷键回调当场执行）；没有时返回 false。
+fn dispatch_hotkey() -> bool {
+    // kEventClassKeyboard、kEventHotKeyPressed
+    let spec = EventTypeSpec {
+        class: u32::from_be_bytes(*b"keyb"),
+        kind: 5,
+    };
+    let mut ev = std::ptr::null_mut();
+    // SAFETY: 只在主线程调用；取出的事件由我们持有，派发后释放
+    unsafe {
+        if ReceiveNextEvent(1, &spec, 0.0, 1, &mut ev) != 0 || ev.is_null() {
+            return false;
+        }
+        SendEventToEventTarget(ev, GetEventDispatcherTarget());
+        ReleaseEvent(ev);
+    }
+    true
+}
+
+static MENU_HOLD: AtomicBool = AtomicBool::new(false);
+static MENU_CLOSE: AtomicBool = AtomicBool::new(false);
+
+/// 快捷键回调里调用：这次要截屏，菜单先留着，好一起截进去，截完调 `close_menus`（M17 规则 7）。
+pub fn hold_menus() {
+    MENU_HOLD.store(true, Ordering::SeqCst);
+}
+
+/// 关掉正在跟踪的菜单（20 毫秒内生效）。任何线程都可调用；没有菜单开着时不做事。
+pub fn close_menus() {
+    MENU_CLOSE.store(true, Ordering::SeqCst);
+}
+
+/// 菜单开着时按全局快捷键（M17 规则 7）：菜单开着时（菜单栏菜单、右键菜单）主线程在菜单的跟踪循环里，
+/// 全局快捷键事件要等菜单关上才送达，菜单开着按截图等快捷键就没反应。跟踪期间每 20 毫秒看一眼队列，
+/// 有快捷键事件就当场派发，然后关掉菜单；要截屏的（回调里调了 `hold_menus`）等冻结完再关，菜单一起截进去。
+/// 启动时在主线程调一次，不在主线程时不做事。
+pub fn hotkeys_in_menus() {
+    use block2::RcBlock;
+    use objc2_app_kit::{
+        NSEventTrackingRunLoopMode, NSMenu, NSMenuDidBeginTrackingNotification,
+        NSMenuDidEndTrackingNotification,
+    };
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSRunLoop, NSTimer};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static TRACKING: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
+    }
+    if objc2::MainThreadMarker::new().is_none() {
+        return;
+    }
+    let begin = RcBlock::new(|n: NonNull<NSNotification>| {
+        let menu = unsafe { n.as_ref() }
+            .object()
+            .and_then(|o| o.downcast::<NSMenu>().ok());
+        MENU_HOLD.store(false, Ordering::SeqCst);
+        MENU_CLOSE.store(false, Ordering::SeqCst);
+        TRACKING.set(menu);
+    });
+    let end = RcBlock::new(|_: NonNull<NSNotification>| TRACKING.set(None));
+    let tick = RcBlock::new(|_: NonNull<NSTimer>| {
+        // 先拿出来再关：关菜单会同步发结束跟踪通知
+        let Some(menu) = TRACKING.with_borrow(Clone::clone) else {
+            return;
+        };
+        if dispatch_hotkey() {
+            log::info!("菜单开着时按了全局快捷键");
+            if !MENU_HOLD.load(Ordering::SeqCst) {
+                close_menus();
+            }
+        }
+        if MENU_CLOSE.swap(false, Ordering::SeqCst) {
+            MENU_HOLD.store(false, Ordering::SeqCst);
+            menu.cancelTrackingWithoutAnimation();
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    unsafe {
+        // 观察者和定时器随进程一直在，不注销
+        for (name, block) in [
+            (NSMenuDidBeginTrackingNotification, &begin),
+            (NSMenuDidEndTrackingNotification, &end),
+        ] {
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                None,
+                block,
+            ));
+        }
+        // 只挂在跟踪模式上：平时不触发
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(0.02, true, &tick);
+        NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSEventTrackingRunLoopMode);
+    }
 }
 
 /// 屏幕顶端被刘海挡住的高度（点）：菜单栏自动隐藏或全屏时工作区从屏幕最顶上开始，刘海会盖住那一条。
