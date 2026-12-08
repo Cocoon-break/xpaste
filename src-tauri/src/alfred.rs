@@ -240,9 +240,10 @@ mod tests {
         assert_eq!(prefs_dir(&h), Some(def));
         let other = h.join("drive/Alfred.alfredpreferences");
         std::fs::create_dir_all(&other).unwrap();
+        // 用 serde_json 生成：Windows 路径里的反斜杠要转义，手拼的 JSON 会读不出来
         std::fs::write(
             base.join("prefs.json"),
-            format!(r#"{{"current":"{}"}}"#, other.display()),
+            serde_json::json!({ "current": other }).to_string(),
         )
         .unwrap();
         assert_eq!(prefs_dir(&h), Some(other));
