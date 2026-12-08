@@ -5,6 +5,7 @@ pub mod capture;
 pub mod collage;
 pub mod detect;
 pub mod error;
+pub mod expand;
 pub mod model;
 pub mod orient;
 pub mod pinyin;
