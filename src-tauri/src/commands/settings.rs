@@ -754,6 +754,46 @@ mod tests {
         }
     }
 
+    /// 片段快捷键是免费功能：不含晾衣绳的版本里设成 Pro 快捷键的默认组合照常保存，隐藏的 Pro 快捷键让出；
+    /// 含的版本照常报冲突（由排在前面校验的 Pro 快捷键报）。
+    #[test]
+    fn snippet_hotkey_takes_hidden_pro_hotkeys() {
+        let cases = [
+            ("Alt+Shift+N", crate::line::enabled(), "便签"),
+            ("Alt+Shift+B", crate::belt::enabled(), "传送带"),
+            ("Alt+Shift+Z", crate::belt::enabled(), "退回"),
+            ("Alt+Shift+M", crate::mixer::enabled(), "搅拌机"),
+            ("Alt+Shift+E", crate::meme::enabled(), "表情包"),
+            ("Alt+Shift+G", crate::hotkey::edit_enabled(), "改字"),
+        ];
+        for (key, pro, label) in cases {
+            let state = normalized_state();
+            let new = Settings {
+                snippet_hotkey: key.into(),
+                ..Settings::default()
+            };
+            let r = commit_settings(&state, new, |_| Ok(()));
+            if pro {
+                assert_eq!(
+                    r.unwrap_err().to_string(),
+                    format!("{label}快捷键不能与片段快捷键相同")
+                );
+            } else {
+                r.unwrap();
+                let s = state.store().load_settings();
+                let pro_key = match label {
+                    "便签" => &s.line_hotkey,
+                    "传送带" => &s.belt_hotkey,
+                    "退回" => &s.belt_back_hotkey,
+                    "搅拌机" => &s.mixer_hotkey,
+                    "表情包" => &s.meme_hotkey,
+                    _ => &s.edit_hotkey,
+                };
+                assert_eq!((s.snippet_hotkey.as_str(), pro_key.as_str()), (key, ""));
+            }
+        }
+    }
+
     /// 同真实启动：内存里的设置已整理过配方列表（含 Pro 的构建会补齐自带配方），比较“改了哪些字段”时才不会多出配方
     fn normalized_state() -> AppState {
         let state = AppState::for_test();

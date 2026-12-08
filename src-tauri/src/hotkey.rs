@@ -127,7 +127,7 @@ fn first_failure(ok: [bool; 11]) -> Result<(), AppError> {
     }
 }
 
-/// 截图、录屏、翻译、贴图、便签、传送带、搅拌机、表情包、改字快捷键各自是否该注册却没注册上（空串不启用；Windows 上录屏从不注册，
+/// 截图、录屏、翻译、贴图、便签、传送带、搅拌机、表情包、改字、片段快捷键各自是否该注册却没注册上（空串不启用；Windows 上录屏从不注册，
 /// 不含晾衣绳的版本不注册便签、传送带、搅拌机、表情包和改字，不算）。
 #[allow(clippy::too_many_arguments)]
 pub fn unregistered(

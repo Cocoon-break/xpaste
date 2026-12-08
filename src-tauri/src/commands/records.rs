@@ -337,14 +337,15 @@ pub fn now_date_time() -> (String, String) {
     )
 }
 
-/// 文字类片段且含占位符时替换占位符（M25 规则 15），`{clipboard}` 取当前剪切板文字；否则 None，走原来的流程。
+/// 文字类片段且含占位符时替换占位符（M25 规则 15），`{clipboard}` 取当前剪切板文字（敏感内容换成空）；否则 None，走原来的流程。
 fn snippet_fill(state: &AppState, id: i64) -> Result<Option<Filled>, AppError> {
     let text = state.store().snippet_text(id)?;
     let Some(text) = text.filter(|t| has_placeholder(t)) else {
         return Ok(None);
     };
+    // 密码管理器标记的敏感内容不填（只读标记、不读内容，text 为空）
     let clip = if text.contains("{clipboard}") {
-        xpaste_platform::read_snapshot(false)
+        xpaste_platform::read_snapshot(true)
             .ok()
             .flatten()
             .and_then(|s| s.text)

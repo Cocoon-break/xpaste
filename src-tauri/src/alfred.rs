@@ -36,6 +36,8 @@ struct Raw {
 const MAX_ENTRIES: usize = 10_000;
 /// 与片段内容上限一致：5 MB
 const MAX_ENTRY: u64 = 5 * 1024 * 1024;
+/// 读入的条目加起来最多 50 MB
+const MAX_TOTAL: usize = 50 * 1024 * 1024;
 
 fn bad() -> AppError {
     AppError::Invalid("这不是 Alfred 导出的片段文件".into())
@@ -145,11 +147,11 @@ pub fn read_prefs(dir: &Path) -> Result<Vec<AlfredGroup>, AppError> {
 /// 读 `.alfredsnippets`（zip）；没有任何片段时报“这不是 Alfred 导出的片段文件”。
 pub fn read_bundle(bytes: &[u8], name: &str) -> Result<AlfredGroup, AppError> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad())?;
-    // 防压缩炸弹：条目数与每条解压后大小都设上限
+    // 防压缩炸弹：条目数、每条解压后大小与读入总量都设上限
     if z.len() > MAX_ENTRIES {
         return Err(bad());
     }
-    let (mut plist, mut jsons) = (None, Vec::new());
+    let (mut plist, mut jsons, mut total) = (None, Vec::new(), 0);
     for i in 0..z.len() {
         let f = z.by_index(i).map_err(|_| bad())?;
         let n = f.name_raw().iter().map(|&b| b as char).collect::<String>();
@@ -166,7 +168,8 @@ pub fn read_bundle(bytes: &[u8], name: &str) -> Result<AlfredGroup, AppError> {
         f.take(MAX_ENTRY + 1)
             .read_to_end(&mut buf)
             .map_err(|_| bad())?;
-        if buf.len() as u64 > MAX_ENTRY {
+        total += buf.len();
+        if buf.len() as u64 > MAX_ENTRY || total > MAX_TOTAL {
             return Err(bad());
         }
         if is_json {
@@ -281,6 +284,19 @@ mod tests {
         let big = vec![b' '; MAX_ENTRY as usize + 1];
         let z = zip_of(&[("big.json", &big)]);
         assert!(read_bundle(&z, "包").is_err());
+    }
+
+    /// 每条都不超过单条上限，但加起来超过总量上限：同样当坏文件（防压缩炸弹）
+    #[test]
+    fn bundle_caps_total_size() {
+        let mut big = A.as_bytes().to_vec();
+        big.resize(MAX_ENTRY as usize, b' ');
+        let n = MAX_TOTAL / MAX_ENTRY as usize + 1;
+        let names: Vec<String> = (0..n).map(|i| format!("{i}.json")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &big[..])).collect();
+        assert!(read_bundle(&zip_of(&files), "包").is_err());
+        // 不到上限的照常读
+        assert!(read_bundle(&zip_of(&files[..2]), "包").is_ok());
     }
 
     #[test]

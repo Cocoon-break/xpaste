@@ -632,7 +632,7 @@ impl Settings {
         }
     }
 
-    /// 片段快捷键与哪个快捷键是同一组合（链尾，比前面全部）；录屏只在 macOS 上比。
+    /// 片段快捷键与哪个快捷键是同一组合（链尾，比前面全部）；Pro 的几个也反过来比片段，Pro 不可用时它们先让位（`commit_settings`）。录屏只在 macOS 上比。
     fn snippet_hotkey_clash(&self) -> Option<&'static str> {
         if self.snippet_hotkey.is_empty() {
             return None;
@@ -663,7 +663,7 @@ impl Settings {
         .map(|(name, _)| name)
     }
 
-    /// 改字快捷键与哪个快捷键是同一组合（含表情包）；录屏只在 macOS 上比。
+    /// 改字快捷键与哪个快捷键是同一组合（含表情包、片段）；录屏只在 macOS 上比。
     fn edit_hotkey_clash(&self) -> Option<&'static str> {
         if self.edit_hotkey.is_empty() {
             return None;
@@ -687,13 +687,14 @@ impl Settings {
             ("退回", self.belt_back_hotkey.as_str()),
             ("搅拌机", self.mixer_hotkey.as_str()),
             ("表情包", self.meme_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
         .map(|(name, _)| name)
     }
 
-    /// 表情包快捷键与哪个快捷键是同一组合（含搅拌机）；录屏只在 macOS 上比。
+    /// 表情包快捷键与哪个快捷键是同一组合（含搅拌机、片段）；录屏只在 macOS 上比。
     fn meme_hotkey_clash(&self) -> Option<&'static str> {
         if self.meme_hotkey.is_empty() {
             return None;
@@ -716,13 +717,14 @@ impl Settings {
             ("传送带", self.belt_hotkey.as_str()),
             ("退回", self.belt_back_hotkey.as_str()),
             ("搅拌机", self.mixer_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
         .map(|(name, _)| name)
     }
 
-    /// 搅拌机快捷键与哪个快捷键是同一组合（含传送带的两个）；录屏只在 macOS 上比。
+    /// 搅拌机快捷键与哪个快捷键是同一组合（含传送带的两个、片段）；录屏只在 macOS 上比。
     fn mixer_hotkey_clash(&self) -> Option<&'static str> {
         if self.mixer_hotkey.is_empty() {
             return None;
@@ -744,13 +746,14 @@ impl Settings {
             ("便签", self.line_hotkey.as_str()),
             ("传送带", self.belt_hotkey.as_str()),
             ("退回", self.belt_back_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
         .map(|(name, _)| name)
     }
 
-    /// 传送带的某个快捷键与哪个快捷键是同一组合；`back` 为退回键时还要比放上键，放上键不比退回键（让退回键先让出）。
+    /// 传送带的某个快捷键与哪个快捷键是同一组合（含片段）；`back` 为退回键时还要比放上键，放上键不比退回键（让退回键先让出）。
     fn belt_hotkey_clash(&self, k: &str, back: bool) -> Option<&'static str> {
         if k.is_empty() {
             return None;
@@ -771,6 +774,7 @@ impl Settings {
             ("贴图", self.pins_hotkey.as_str()),
             ("便签", self.line_hotkey.as_str()),
             ("传送带", if back { self.belt_hotkey.as_str() } else { "" }),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
@@ -801,7 +805,7 @@ impl Settings {
         .map(|(name, _)| name)
     }
 
-    /// 便签快捷键与哪个快捷键是同一组合（按唤起、截图、录屏、翻译、贴图的顺序）；录屏只在 macOS 上比。
+    /// 便签快捷键与哪个快捷键是同一组合（按唤起、截图、录屏、翻译、贴图、片段的顺序）；录屏只在 macOS 上比。
     fn line_hotkey_clash(&self) -> Option<&'static str> {
         if self.line_hotkey.is_empty() {
             return None;
@@ -820,6 +824,7 @@ impl Settings {
             ),
             ("翻译", self.translate_hotkey.as_str()),
             ("贴图", self.pins_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, k)| !k.is_empty() && hotkey_key(k) == key)
@@ -2056,6 +2061,28 @@ mod tests {
         s.snippet_hotkey = s.shot_hotkey.clone();
         s.disable_clashing_hotkeys();
         assert_eq!(s.snippet_hotkey, ""); // 升级前已被占用的组合：读出时让位
+        // 与 Pro 快捷键相同：由先校验的 Pro 快捷键报；Pro 不可用时它先让位（commit_settings）
+        for (label, set) in [
+            (
+                "便签",
+                (|s: &mut Settings| s.line_hotkey = "Alt+Shift+K".into()) as fn(&mut Settings),
+            ),
+            ("传送带", |s| s.belt_hotkey = "Alt+Shift+K".into()),
+            ("退回", |s| s.belt_back_hotkey = "Alt+Shift+K".into()),
+            ("搅拌机", |s| s.mixer_hotkey = "Alt+Shift+K".into()),
+            ("表情包", |s| s.meme_hotkey = "Alt+Shift+K".into()),
+            ("改字", |s| s.edit_hotkey = "Alt+Shift+K".into()),
+        ] {
+            let mut s = Settings {
+                snippet_hotkey: "Alt+Shift+K".into(),
+                ..Default::default()
+            };
+            set(&mut s);
+            assert_eq!(
+                s.validate().unwrap_err().to_string(),
+                format!("{label}快捷键不能与片段快捷键相同")
+            );
+        }
     }
 
     #[test]

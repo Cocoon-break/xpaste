@@ -39,6 +39,10 @@ impl TypeBuffer {
         self.chars.clear();
     }
 
+    pub fn suspended(&self) -> bool {
+        self.suspended
+    }
+
     /// 暂停期间不记；从暂停恢复时清空。
     pub fn set_suspended(&mut self, on: bool) {
         if self.suspended && !on {

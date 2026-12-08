@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 use xpaste_core::expand::{TypeBuffer, fill};
-use xpaste_core::{Flavor, text_flavor};
+use xpaste_core::{Flavor, Snapshot, text_flavor};
 use xpaste_platform::{KeyInput, PlatformError, TypingWatch};
 
 use crate::commands::records::now_date_time;
@@ -44,6 +44,9 @@ static RT: LazyLock<Mutex<Runtime>> = LazyLock::new(|| {
         installing: false,
     })
 });
+
+/// 对上关键词、暂停记字以后，用户又打了字、退格或点了鼠标（M25 规则 14）
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// 展开进行中（写剪切板、粘贴、恢复期间）
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -139,31 +142,38 @@ fn install_watch(app: &AppHandle) {
 
 /// 打字回调：只记字、比对，对上了暂停记字、交给 `expand-run` 线程。不在这里做跨进程、要主线程的查询。
 fn on_key(app: &AppHandle, k: KeyInput) {
-    let hit = {
-        let mut rt = rt();
-        let Runtime { buf, keywords, .. } = &mut *rt;
-        match k {
-            KeyInput::Chars(ref s) => buf.push(s),
-            KeyInput::Backspace => buf.backspace(),
-            KeyInput::Reset => buf.reset(),
-            KeyInput::Ignore => {}
-        }
-        // 只在打出字时比对：退格退到关键词上不算打出了它
-        let hit = matches!(k, KeyInput::Chars(_))
-            .then(|| buf.find(keywords))
-            .flatten();
-        if hit.is_some() {
-            // 清空再暂停：暂停期间打的字不记，也不会再对上同一个关键词
-            buf.reset();
-            buf.set_suspended(true);
-        }
-        hit
-    };
-    if let Some((id, n)) = hit
+    if let Some((id, n)) = feed(&k)
         && !spawn(app, "expand-run", move |a| run(a, id, n))
     {
         rt().buf.set_suspended(false);
     }
+}
+
+/// 记一次输入；对上关键词时暂停记字，返回（片段 id，关键词字符数）。
+fn feed(k: &KeyInput) -> Option<(i64, usize)> {
+    let mut rt = rt();
+    let Runtime { buf, keywords, .. } = &mut *rt;
+    // 对上关键词到删掉它之间又有输入：光标、内容可能变了，退格会删错字（M25 规则 14）
+    if buf.suspended() && *k != KeyInput::Ignore {
+        INTERRUPTED.store(true, Ordering::SeqCst);
+    }
+    match k {
+        KeyInput::Chars(s) => buf.push(s),
+        KeyInput::Backspace => buf.backspace(),
+        KeyInput::Reset => buf.reset(),
+        KeyInput::Ignore => {}
+    }
+    // 只在打出字时比对：退格退到关键词上不算打出了它
+    let hit = matches!(k, KeyInput::Chars(_))
+        .then(|| buf.find(keywords))
+        .flatten();
+    if hit.is_some() {
+        // 清空再暂停：暂停期间打的字不记，也不会再对上同一个关键词
+        buf.reset();
+        buf.set_suspended(true);
+        INTERRUPTED.store(false, Ordering::SeqCst);
+    }
+    hit
 }
 
 /// `expand-run` 线程：跳过检查，过了就展开；最后不论成败都恢复记字（恢复时清空）。
@@ -176,7 +186,8 @@ fn run(app: &AppHandle, id: i64, kw_chars: usize) {
     } else {
         let t0 = Instant::now();
         match run_expansion(&state, &Real(app), id, kw_chars) {
-            Ok(chars) => {
+            Ok(None) => {}
+            Ok(Some(chars)) => {
                 emit_summary(app, RECORD_UPDATED, id);
                 log::info!(
                     "expand id={id} chars={chars} ms={}",
@@ -230,22 +241,32 @@ fn skip_reason(app: &AppHandle) -> Option<&'static str> {
 /// → 算用过一次。两次写入都不进历史：整个过程 `writing` 一直开着，结束时 `last_write_seq` 记最后一次写入的序号。
 /// 两端的监听都是处理时才读序号（macOS 300 ms 轮询，Windows 收到通知后等 40 ms 再读并去重），
 /// 内容那次的变化在 300 ms 等待里就被处理、按 `writing` 跳过；写回那次靠 `last_write_seq` 跳过。
-/// 粘贴失败也照样写回原剪切板，再报错。返回粘贴出去的字符数。
+/// 粘贴失败也照样写回原剪切板，再报错。返回粘贴出去的字符数；发退格前发现用户又有输入、放弃这次时返回 None。
 fn run_expansion(
     state: &AppState,
     p: &impl Platform,
     id: i64,
     kw_chars: usize,
-) -> Result<usize, AppError> {
+) -> Result<Option<usize>, AppError> {
     let text = state
         .store()
         .snippet_text(id)?
         .ok_or_else(|| AppError::Invalid("片段不存在".into()))?;
-    let (orig, clip) = p.read_snapshot();
+    let snap = p.read_snapshot();
+    // 密码管理器标记的敏感内容当作空剪切板：不填进 {clipboard}，也不去掉标记写回（M25 规则 14、15）
+    let (orig, clip) = if snap.sensitive {
+        (Vec::new(), None)
+    } else {
+        (snap.flavors, snap.text)
+    };
     let (date, time) = now_date_time();
     let filled = fill(&text, clip.as_deref(), &date, &time);
     let orig_seq = p.change_count();
     let _done = Finish(state);
+    if p.typed_meanwhile() {
+        log::info!("expand 跳过 reason=typing");
+        return Ok(None);
+    }
     BUSY.store(true, Ordering::SeqCst);
     state.writing.store(true, Ordering::SeqCst);
     let seq = p
@@ -264,6 +285,7 @@ fn run_expansion(
             Ok(s) => {
                 last = s;
                 crate::belt::restored(orig_seq, s);
+                crate::mixer::restored(orig_seq, s);
             }
             Err(e) => log::warn!("expand 恢复剪切板失败 id={id}：{e}"),
         }
@@ -274,7 +296,7 @@ fn run_expansion(
     pasted.map_err(platform_err)?;
     // 和面板粘贴片段一样算用过一次（M25 规则 9），但不挪到最前
     state.store().bump_use(id, false, crate::clock::now_ms())?;
-    Ok(filled.text.chars().count())
+    Ok(Some(filled.text.chars().count()))
 }
 
 fn platform_err(e: PlatformError) -> AppError {
@@ -285,8 +307,10 @@ fn platform_err(e: PlatformError) -> AppError {
 trait Platform {
     fn send_backspaces(&self, n: usize) -> Result<(), PlatformError>;
     fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError>;
-    /// 原剪切板的全部格式和其中的文字（`{clipboard}` 用）；读不到时为空
-    fn read_snapshot(&self) -> (Vec<Flavor>, Option<String>);
+    /// 原剪切板（全部格式和其中的文字，`{clipboard}` 用）；读不到时为空
+    fn read_snapshot(&self) -> Snapshot;
+    /// 等修饰键松开后，看对上关键词以来用户有没有又打字、退格或点鼠标
+    fn typed_meanwhile(&self) -> bool;
     fn paste(&self) -> Result<(), PlatformError>;
     fn send_left(&self, n: usize) -> Result<(), PlatformError>;
     fn change_count(&self) -> u64;
@@ -308,21 +332,25 @@ impl Real<'_> {
 
 impl Platform for Real<'_> {
     fn send_backspaces(&self, n: usize) -> Result<(), PlatformError> {
-        let t0 = Instant::now();
-        while xpaste_platform::modifiers_down() && t0.elapsed() < Duration::from_millis(KEYS_UP_MS)
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
         self.keys(move || xpaste_platform::send_backspaces(n))
     }
     fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError> {
         xpaste_platform::write(flavors)
     }
-    fn read_snapshot(&self) -> (Vec<Flavor>, Option<String>) {
-        match xpaste_platform::read_snapshot(false) {
-            Ok(Some(s)) => (s.flavors, s.text),
-            _ => (Vec::new(), None),
+    fn read_snapshot(&self) -> Snapshot {
+        // 敏感内容只读标记、不读内容
+        xpaste_platform::read_snapshot(true)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+    fn typed_meanwhile(&self) -> bool {
+        let t0 = Instant::now();
+        while xpaste_platform::modifiers_down() && t0.elapsed() < Duration::from_millis(KEYS_UP_MS)
+        {
+            std::thread::sleep(Duration::from_millis(10));
         }
+        INTERRUPTED.load(Ordering::SeqCst)
     }
     fn paste(&self) -> Result<(), PlatformError> {
         self.keys(|| xpaste_platform::paste(None))
@@ -381,6 +409,10 @@ mod tests {
         copy_while_waiting: bool,
         fail_backspaces: bool,
         fail_paste: bool,
+        /// 对上关键词以后用户又打了字
+        typed: bool,
+        /// 原剪切板是密码管理器标记的敏感内容
+        sensitive: bool,
     }
 
     impl<'a> Fake<'a> {
@@ -392,6 +424,8 @@ mod tests {
                 copy_while_waiting: false,
                 fail_backspaces: false,
                 fail_paste: false,
+                typed: false,
+                sensitive: false,
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -429,8 +463,16 @@ mod tests {
             self.count.set(self.count.get() + 1);
             Ok(self.count.get())
         }
-        fn read_snapshot(&self) -> (Vec<Flavor>, Option<String>) {
-            (vec![text_flavor("原来的")], Some("原来的".into()))
+        fn read_snapshot(&self) -> Snapshot {
+            Snapshot {
+                flavors: vec![text_flavor("原来的")],
+                text: Some("原来的".into()),
+                sensitive: self.sensitive,
+                ..Default::default()
+            }
+        }
+        fn typed_meanwhile(&self) -> bool {
+            self.typed
         }
         fn paste(&self) -> Result<(), PlatformError> {
             self.calls.borrow_mut().push("paste".into());
@@ -544,7 +586,7 @@ mod tests {
         fake.copy_while_waiting = true;
         run_expansion(&state, &fake, id, 3).unwrap();
         assert_eq!(fake.calls(), ["bs3", "write:内容", "paste"]);
-        // 自身写入只记内容那次，用户的复制照常进历史
+        // 自身写入只记内容那次；用户这次复制发生在 writing 期间，同样不进历史（已知限制）
         assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 11);
         assert!(!state.writing.load(Ordering::SeqCst));
     }
@@ -560,6 +602,69 @@ mod tests {
             fake.calls(),
             ["bs3", "write:abc", "paste", "left2", "write:原来的"]
         );
+    }
+
+    #[test]
+    fn typing_before_backspaces_cancels() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "内容");
+        rt().buf.set_suspended(true);
+        let mut fake = Fake::new(&state);
+        fake.typed = true;
+        assert_eq!(run_expansion(&state, &fake, id, 3).unwrap(), None);
+        // 不发退格、不写剪切板
+        assert!(fake.calls().is_empty());
+        assert!(!state.writing.load(Ordering::SeqCst));
+        assert!(!busy());
+        assert!(buffer_resumed());
+        assert_eq!(uses(&state, id), 0);
+    }
+
+    #[test]
+    fn sensitive_clipboard_is_neither_filled_nor_restored() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "前{clipboard}后");
+        let mut fake = Fake::new(&state);
+        fake.sensitive = true;
+        assert_eq!(run_expansion(&state, &fake, id, 3).unwrap(), Some(2));
+        // 片段内容留在剪切板上，不把敏感内容去掉标记写回
+        assert_eq!(fake.calls(), ["bs3", "write:前后", "paste"]);
+        assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 11);
+        assert!(!state.writing.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn input_while_suspended_marks_typed() {
+        let _s = serial();
+        rt().keywords = vec![(7, "hsn".into())];
+        rt().buf.reset();
+        for c in ["h", "s"] {
+            assert_eq!(feed(&KeyInput::Chars(c.into())), None);
+        }
+        assert_eq!(feed(&KeyInput::Chars("n".into())), Some((7, 3)));
+        assert!(!INTERRUPTED.load(Ordering::SeqCst));
+        // 自己发的按键、修饰键不算
+        feed(&KeyInput::Ignore);
+        assert!(!INTERRUPTED.load(Ordering::SeqCst));
+        for k in [
+            KeyInput::Chars("x".into()),
+            KeyInput::Backspace,
+            KeyInput::Reset,
+        ] {
+            INTERRUPTED.store(false, Ordering::SeqCst);
+            feed(&k);
+            assert!(INTERRUPTED.load(Ordering::SeqCst), "{k:?}");
+        }
+        // 下一次对上关键词时清零
+        rt().buf.set_suspended(false);
+        for c in ["h", "s", "n"] {
+            feed(&KeyInput::Chars(c.into()));
+        }
+        assert!(!INTERRUPTED.load(Ordering::SeqCst));
+        rt().buf.set_suspended(false);
+        rt().keywords.clear();
     }
 
     #[test]
