@@ -21,7 +21,7 @@ use crate::state::AppState;
 
 /// 粘贴后等多久再恢复原剪切板（M25 规则 14）。建议值：有应用在恢复之后才读剪切板时调大，见真机验收
 const RESTORE_DELAY_MS: u64 = 300;
-/// 发退格前最多等修饰键松开这么久：Windows 上按着 Shift 时退格、← 会变成选中
+/// 发退格、← 前最多等修饰键松开这么久：按着 Shift 时退格、← 会变成选中
 const KEYS_UP_MS: u64 = 300;
 
 struct Runtime {
@@ -176,78 +176,89 @@ fn feed(k: &KeyInput) -> Option<(i64, usize)> {
     hit
 }
 
-/// `expand-run` 线程：跳过检查，过了就展开；最后不论成败都恢复记字（恢复时清空）。
+/// `expand-run` 线程：跳过检查，过了就展开（见 `run_expansion`）。
 fn run(app: &AppHandle, id: i64, kw_chars: usize) {
     let state = app.state::<AppState>();
-    // 跳过检查 panic 时也要恢复记字
-    let _done = Finish(&state);
-    if let Some(reason) = skip_reason(app) {
-        log::info!("expand 跳过 reason={reason}");
-    } else {
-        let t0 = Instant::now();
-        match run_expansion(&state, &Real(app), id, kw_chars) {
-            Ok(None) => {}
-            Ok(Some(chars)) => {
-                emit_summary(app, RECORD_UPDATED, id);
-                log::info!(
-                    "expand id={id} chars={chars} ms={}",
-                    t0.elapsed().as_millis()
-                );
-            }
-            Err(e) => log::warn!("expand 失败 id={id}：{e}"),
+    let t0 = Instant::now();
+    match run_expansion(&state, &Real(app), id, kw_chars) {
+        Ok(None) => {}
+        Ok(Some(chars)) => {
+            emit_summary(app, RECORD_UPDATED, id);
+            log::info!(
+                "expand id={id} chars={chars} ms={}",
+                t0.elapsed().as_millis()
+            );
+        }
+        Err(e) => log::warn!("expand 失败 id={id}：{e}"),
+    }
+}
+
+/// 展开结束时（成功、跳过、出错、panic 都算）恢复记字（恢复时清空）；这次开了 `writing` 和 `BUSY` 才关，
+/// 不替别处（面板粘贴）关掉它们，采集管道也不会一直把变化当成自身写入跳过。
+struct Finish<'a> {
+    state: &'a AppState,
+    /// `writing`、`BUSY` 是这次开的、还没关
+    writing: bool,
+}
+
+impl Finish<'_> {
+    fn begin_write(&mut self) {
+        BUSY.store(true, Ordering::SeqCst);
+        self.state.writing.store(true, Ordering::SeqCst);
+        self.writing = true;
+    }
+
+    fn end_write(&mut self) {
+        if std::mem::take(&mut self.writing) {
+            self.state.writing.store(false, Ordering::SeqCst);
+            BUSY.store(false, Ordering::SeqCst);
         }
     }
 }
 
-/// 展开结束时（成功、出错、panic 都算）关掉 `writing` 和 `BUSY`、恢复记字（恢复时清空），
-/// 采集管道不会一直把变化当成自身写入跳过。做几次都一样。
-struct Finish<'a>(&'a AppState);
-
 impl Drop for Finish<'_> {
     fn drop(&mut self) {
-        self.0.writing.store(false, Ordering::SeqCst);
-        BUSY.store(false, Ordering::SeqCst);
+        self.end_write();
         rt().buf.set_suspended(false);
     }
 }
 
-/// 不展开的情况（M25 规则 14）：安全输入开着、前台是 xPaste 自己、输入法正在组字。
-fn skip_reason(app: &AppHandle) -> Option<&'static str> {
-    let checks = on_main_wait(app, || {
-        let ime = xpaste_platform::ime_composing_likely();
-        // 调试构建里看输入法检测对不对：只记检测结果和输入法模式 ID，不记打的字
-        if cfg!(debug_assertions) {
-            log::debug!(
-                "expand ime={ime} mode={:?}",
-                xpaste_platform::input_mode_id()
-            );
+/// 最多等 `KEYS_UP_MS` 让修饰键松开，松开了为 true：按着 Shift 时退格、← 会变成选中。
+pub(crate) fn wait_keys_up() -> bool {
+    let t0 = Instant::now();
+    while xpaste_platform::modifiers_down() {
+        if t0.elapsed() >= Duration::from_millis(KEYS_UP_MS) {
+            return false;
         }
-        (
-            xpaste_platform::secure_input_on(),
-            xpaste_platform::frontmost_is_self(),
-            ime,
-        )
-    });
-    // 切不到主线程时照常展开：发按键同样要切过去，失败了记警告
-    match checks.unwrap_or_default() {
-        (true, _, _) => Some("secure"),
-        (_, true, _) => Some("self"),
-        (_, _, true) => Some("ime"),
-        _ => None,
+        std::thread::sleep(Duration::from_millis(10));
     }
+    true
 }
 
-/// 展开（M25 规则 14、15）：退格删关键词 → 写片段内容 → 粘贴 → 移光标 → 等一会儿 → 剪切板没被别人改过就写回原来的
-/// → 算用过一次。两次写入都不进历史：整个过程 `writing` 一直开着，结束时 `last_write_seq` 记最后一次写入的序号。
-/// 两端的监听都是处理时才读序号（macOS 300 ms 轮询，Windows 收到通知后等 40 ms 再读并去重），
-/// 内容那次的变化在 300 ms 等待里就被处理、按 `writing` 跳过；写回那次靠 `last_write_seq` 跳过。
-/// 粘贴失败也照样写回原剪切板，再报错。返回粘贴出去的字符数；发退格前发现用户又有输入、放弃这次时返回 None。
+/// 展开（M25 规则 14、15）：跳过检查 → 读原剪切板 → 写片段内容 → 退格删关键词 → 粘贴 → 移光标 → 等一会儿
+/// → 剪切板没被别人改过就写回原来的 → 算用过一次。两次写入都不进历史：整个过程 `writing` 一直开着，
+/// 结束时 `last_write_seq` 记最后一次写入的序号。两端的监听都是处理时才读序号（macOS 300 ms 轮询，
+/// Windows 收到通知后等 40 ms 再读并去重），内容那次的变化在 300 ms 等待里就被处理、按 `writing` 跳过；
+/// 写回那次靠 `last_write_seq` 跳过。
+///
+/// 先写内容再删关键词：写不上就直接放弃，关键词留在屏幕上。写上以后发退格失败、或发退格前一刻发现用户
+/// 又有输入，都把原剪切板放回去；粘贴失败也照样写回原剪切板，再报错。
+/// 返回粘贴出去的字符数；跳过、或因用户又有输入放弃时返回 None。
 fn run_expansion(
     state: &AppState,
     p: &impl Platform,
     id: i64,
     kw_chars: usize,
 ) -> Result<Option<usize>, AppError> {
+    // 跳过检查 panic 时也要恢复记字
+    let mut done = Finish {
+        state,
+        writing: false,
+    };
+    if let Some(reason) = p.skip_reason() {
+        log::info!("expand 跳过 reason={reason}");
+        return Ok(None);
+    }
     let text = state
         .store()
         .snippet_text(id)?
@@ -262,22 +273,31 @@ fn run_expansion(
     let (date, time) = now_date_time();
     let filled = fill(&text, clip.as_deref(), &date, &time);
     let orig_seq = p.change_count();
-    let _done = Finish(state);
     if p.typed_meanwhile() {
         log::info!("expand 跳过 reason=typing");
         return Ok(None);
     }
-    BUSY.store(true, Ordering::SeqCst);
-    state.writing.store(true, Ordering::SeqCst);
+    done.begin_write();
     let seq = p
-        .send_backspaces(kw_chars)
-        .and_then(|()| p.write(&[text_flavor(&filled.text)]))
+        .write(&[text_flavor(&filled.text)])
         .map_err(platform_err)?;
-    let pasted = p.paste().and_then(|()| match filled.cursor_back {
-        0 => Ok(()),
-        n => p.send_left(n),
+    let pasted = p.send_backspaces(kw_chars).and_then(|sent| {
+        if !sent {
+            log::info!("expand 跳过 reason=typing");
+            return Ok(false);
+        }
+        let r = p.paste().and_then(|()| match filled.cursor_back {
+            0 => Ok(()),
+            // 按着 Shift（等）发 ← 会变成选中：等不到松开就不移光标
+            n if p.keys_up() => p.send_left(n),
+            n => {
+                log::info!("expand 修饰键没松开，不移光标 n={n}");
+                Ok(())
+            }
+        });
+        p.sleep(RESTORE_DELAY_MS);
+        r.map(|()| true)
     });
-    p.sleep(RESTORE_DELAY_MS);
     let mut last = seq;
     // 等待期间用户又复制了别的：不恢复，留着用户的
     if !orig.is_empty() && p.change_count() == seq {
@@ -292,8 +312,10 @@ fn run_expansion(
     }
     // 先记序号再关 `writing`，中间没有空当
     state.last_write_seq.store(last, Ordering::SeqCst);
-    state.writing.store(false, Ordering::SeqCst);
-    pasted.map_err(platform_err)?;
+    done.end_write();
+    if !pasted.map_err(platform_err)? {
+        return Ok(None);
+    }
     // 和面板粘贴片段一样算用过一次（M25 规则 9），但不挪到最前
     state.store().bump_use(id, false, crate::clock::now_ms())?;
     Ok(Some(filled.text.chars().count()))
@@ -305,7 +327,10 @@ fn platform_err(e: PlatformError) -> AppError {
 
 /// 展开用到的系统调用，测试里换成记录调用的假实现。
 trait Platform {
-    fn send_backspaces(&self, n: usize) -> Result<(), PlatformError>;
+    /// 不展开的情况（M25 规则 14）：安全输入开着、前台是 xPaste 自己、输入法正在组字
+    fn skip_reason(&self) -> Option<&'static str>;
+    /// 发退格前一刻再看用户有没有又输入，有就不发、返回 false（macOS 上和打字回调同在主线程，没有空当）
+    fn send_backspaces(&self, n: usize) -> Result<bool, PlatformError>;
     fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError>;
     /// 原剪切板（全部格式和其中的文字，`{clipboard}` 用）；读不到时为空
     fn read_snapshot(&self) -> Snapshot;
@@ -313,6 +338,8 @@ trait Platform {
     fn typed_meanwhile(&self) -> bool;
     fn paste(&self) -> Result<(), PlatformError>;
     fn send_left(&self, n: usize) -> Result<(), PlatformError>;
+    /// 等修饰键松开（见 `wait_keys_up`）
+    fn keys_up(&self) -> bool;
     fn change_count(&self) -> u64;
     fn sleep(&self, ms: u64);
 }
@@ -320,19 +347,48 @@ trait Platform {
 struct Real<'a>(&'a AppHandle);
 
 impl Real<'_> {
-    /// macOS 上发按键要在主线程；发之前先等修饰键松开
-    fn keys(
+    /// macOS 上发按键要在主线程
+    fn keys<T: Send + 'static>(
         &self,
-        f: impl FnOnce() -> Result<(), PlatformError> + Send + 'static,
-    ) -> Result<(), PlatformError> {
+        f: impl FnOnce() -> Result<T, PlatformError> + Send + 'static,
+    ) -> Result<T, PlatformError> {
         on_main_wait(self.0, f)
             .unwrap_or_else(|| Err(PlatformError::Input("切换到主线程失败".into())))
     }
 }
 
 impl Platform for Real<'_> {
-    fn send_backspaces(&self, n: usize) -> Result<(), PlatformError> {
-        self.keys(move || xpaste_platform::send_backspaces(n))
+    fn skip_reason(&self) -> Option<&'static str> {
+        let checks = on_main_wait(self.0, || {
+            let ime = xpaste_platform::ime_composing_likely();
+            // 调试构建里看输入法检测对不对：只记检测结果和输入法模式 ID，不记打的字
+            if cfg!(debug_assertions) {
+                log::debug!(
+                    "expand ime={ime} mode={:?}",
+                    xpaste_platform::input_mode_id()
+                );
+            }
+            (
+                xpaste_platform::secure_input_on(),
+                xpaste_platform::frontmost_is_self(),
+                ime,
+            )
+        });
+        // 切不到主线程时照常展开：发按键同样要切过去，失败了记警告
+        match checks.unwrap_or_default() {
+            (true, _, _) => Some("secure"),
+            (_, true, _) => Some("self"),
+            (_, _, true) => Some("ime"),
+            _ => None,
+        }
+    }
+    fn send_backspaces(&self, n: usize) -> Result<bool, PlatformError> {
+        self.keys(move || {
+            if INTERRUPTED.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            xpaste_platform::send_backspaces(n).map(|()| true)
+        })
     }
     fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError> {
         xpaste_platform::write(flavors)
@@ -345,11 +401,7 @@ impl Platform for Real<'_> {
             .unwrap_or_default()
     }
     fn typed_meanwhile(&self) -> bool {
-        let t0 = Instant::now();
-        while xpaste_platform::modifiers_down() && t0.elapsed() < Duration::from_millis(KEYS_UP_MS)
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_keys_up();
         INTERRUPTED.load(Ordering::SeqCst)
     }
     fn paste(&self) -> Result<(), PlatformError> {
@@ -357,6 +409,9 @@ impl Platform for Real<'_> {
     }
     fn send_left(&self, n: usize) -> Result<(), PlatformError> {
         self.keys(move || xpaste_platform::send_left(n))
+    }
+    fn keys_up(&self) -> bool {
+        wait_keys_up()
     }
     fn change_count(&self) -> u64 {
         xpaste_platform::change_count()
@@ -413,6 +468,14 @@ mod tests {
         typed: bool,
         /// 原剪切板是密码管理器标记的敏感内容
         sensitive: bool,
+        /// 跳过检查的结果（安全输入、输入法组字等）
+        skip: Option<&'static str>,
+        /// 写剪切板失败
+        fail_write: bool,
+        /// 发退格前一刻（主线程上）发现用户又有输入
+        interrupt_at_backspaces: bool,
+        /// 修饰键一直按着不松
+        keys_held: bool,
     }
 
     impl<'a> Fake<'a> {
@@ -426,6 +489,10 @@ mod tests {
                 fail_paste: false,
                 typed: false,
                 sensitive: false,
+                skip: None,
+                fail_write: false,
+                interrupt_at_backspaces: false,
+                keys_held: false,
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -447,16 +514,25 @@ mod tests {
     }
 
     impl Platform for Fake<'_> {
-        fn send_backspaces(&self, n: usize) -> Result<(), PlatformError> {
+        fn skip_reason(&self) -> Option<&'static str> {
+            self.skip
+        }
+        fn send_backspaces(&self, n: usize) -> Result<bool, PlatformError> {
+            if self.interrupt_at_backspaces {
+                return Ok(false);
+            }
             self.calls.borrow_mut().push(format!("bs{n}"));
             if self.fail_backspaces {
                 return Err(PlatformError::Input("假的".into()));
             }
-            Ok(())
+            Ok(true)
         }
         fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError> {
             // 两次写入都在 writing 期间：采集线程按自身写入跳过
             assert!(self.state.writing.load(Ordering::SeqCst));
+            if self.fail_write {
+                return Err(PlatformError::Clipboard("假的".into()));
+            }
             self.calls
                 .borrow_mut()
                 .push(format!("write:{}", text_of(flavors)));
@@ -484,6 +560,9 @@ mod tests {
         fn send_left(&self, n: usize) -> Result<(), PlatformError> {
             self.calls.borrow_mut().push(format!("left{n}"));
             Ok(())
+        }
+        fn keys_up(&self) -> bool {
+            !self.keys_held
         }
         fn change_count(&self) -> u64 {
             self.count.get()
@@ -538,7 +617,7 @@ mod tests {
         run_expansion(&state, &fake, id, 3).unwrap();
         assert_eq!(
             fake.calls(),
-            ["bs3", "write:前原来的后", "paste", "write:原来的"]
+            ["write:前原来的后", "bs3", "paste", "write:原来的"]
         );
         // 恢复那次是最后的写入：记下它、清掉 writing
         assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 12);
@@ -548,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn backspace_failure_writes_nothing_and_resumes() {
+    fn backspace_failure_restores_clipboard_and_resumes() {
         let _s = serial();
         let state = AppState::for_test();
         let id = snippet(&state, "内容");
@@ -556,7 +635,9 @@ mod tests {
         let mut fake = Fake::new(&state);
         fake.fail_backspaces = true;
         assert!(run_expansion(&state, &fake, id, 3).is_err());
-        assert_eq!(fake.calls(), ["bs3"]);
+        // 内容已经写上了：放回原剪切板，不粘贴
+        assert_eq!(fake.calls(), ["write:内容", "bs3", "write:原来的"]);
+        assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 12);
         assert!(!state.writing.load(Ordering::SeqCst));
         assert!(!busy());
         assert!(buffer_resumed());
@@ -571,7 +652,7 @@ mod tests {
         let mut fake = Fake::new(&state);
         fake.fail_paste = true;
         assert!(run_expansion(&state, &fake, id, 3).is_err());
-        assert_eq!(fake.calls(), ["bs3", "write:内容", "paste", "write:原来的"]);
+        assert_eq!(fake.calls(), ["write:内容", "bs3", "paste", "write:原来的"]);
         assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 12);
         assert!(!state.writing.load(Ordering::SeqCst));
         assert_eq!(uses(&state, id), 0);
@@ -585,7 +666,7 @@ mod tests {
         let mut fake = Fake::new(&state);
         fake.copy_while_waiting = true;
         run_expansion(&state, &fake, id, 3).unwrap();
-        assert_eq!(fake.calls(), ["bs3", "write:内容", "paste"]);
+        assert_eq!(fake.calls(), ["write:内容", "bs3", "paste"]);
         // 自身写入只记内容那次；用户这次复制发生在 writing 期间，同样不进历史（已知限制）
         assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 11);
         assert!(!state.writing.load(Ordering::SeqCst));
@@ -600,7 +681,7 @@ mod tests {
         run_expansion(&state, &fake, id, 3).unwrap();
         assert_eq!(
             fake.calls(),
-            ["bs3", "write:abc", "paste", "left2", "write:原来的"]
+            ["write:abc", "bs3", "paste", "left2", "write:原来的"]
         );
     }
 
@@ -612,13 +693,79 @@ mod tests {
         rt().buf.set_suspended(true);
         let mut fake = Fake::new(&state);
         fake.typed = true;
+        // 别处（面板粘贴）正开着 writing：跳过时不能替它关掉
+        state.writing.store(true, Ordering::SeqCst);
         assert_eq!(run_expansion(&state, &fake, id, 3).unwrap(), None);
         // 不发退格、不写剪切板
+        assert!(fake.calls().is_empty());
+        assert!(state.writing.load(Ordering::SeqCst));
+        assert!(!busy());
+        assert!(buffer_resumed());
+        assert_eq!(uses(&state, id), 0);
+    }
+
+    #[test]
+    fn skip_leaves_others_writing_alone() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "内容");
+        for reason in ["secure", "self", "ime"] {
+            rt().buf.set_suspended(true);
+            let mut fake = Fake::new(&state);
+            fake.skip = Some(reason);
+            state.writing.store(true, Ordering::SeqCst);
+            assert_eq!(run_expansion(&state, &fake, id, 3).unwrap(), None);
+            assert!(fake.calls().is_empty());
+            // writing 不是这次开的，不关
+            assert!(state.writing.load(Ordering::SeqCst), "{reason}");
+            assert!(buffer_resumed(), "{reason}");
+        }
+        assert_eq!(uses(&state, id), 0);
+    }
+
+    #[test]
+    fn write_failure_keeps_keyword() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "内容");
+        rt().buf.set_suspended(true);
+        let mut fake = Fake::new(&state);
+        fake.fail_write = true;
+        assert!(run_expansion(&state, &fake, id, 3).is_err());
+        // 没写上就不删关键词
         assert!(fake.calls().is_empty());
         assert!(!state.writing.load(Ordering::SeqCst));
         assert!(!busy());
         assert!(buffer_resumed());
         assert_eq!(uses(&state, id), 0);
+    }
+
+    #[test]
+    fn input_right_before_backspaces_restores_clipboard() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "内容");
+        let mut fake = Fake::new(&state);
+        fake.interrupt_at_backspaces = true;
+        assert_eq!(run_expansion(&state, &fake, id, 3).unwrap(), None);
+        // 内容已写上：不发退格、不粘贴，放回原剪切板
+        assert_eq!(fake.calls(), ["write:内容", "write:原来的"]);
+        assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 12);
+        assert!(!state.writing.load(Ordering::SeqCst));
+        assert!(!busy());
+        assert_eq!(uses(&state, id), 0);
+    }
+
+    #[test]
+    fn held_modifier_skips_cursor_move() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "a{cursor}bc");
+        let mut fake = Fake::new(&state);
+        fake.keys_held = true;
+        // 按着 Shift 发 ← 会变成选中：不移光标，其余照常
+        assert_eq!(run_expansion(&state, &fake, id, 3).unwrap(), Some(3));
+        assert_eq!(fake.calls(), ["write:abc", "bs3", "paste", "write:原来的"]);
     }
 
     #[test]
@@ -630,7 +777,7 @@ mod tests {
         fake.sensitive = true;
         assert_eq!(run_expansion(&state, &fake, id, 3).unwrap(), Some(2));
         // 片段内容留在剪切板上，不把敏感内容去掉标记写回
-        assert_eq!(fake.calls(), ["bs3", "write:前后", "paste"]);
+        assert_eq!(fake.calls(), ["write:前后", "bs3", "paste"]);
         assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 11);
         assert!(!state.writing.load(Ordering::SeqCst));
     }

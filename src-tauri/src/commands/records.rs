@@ -311,9 +311,13 @@ pub async fn copy(
     Ok(r)
 }
 
-/// 粘贴后把光标退回 `n` 个字符（`{cursor}`）：等目标应用吃完粘贴，再到主线程发 ← 键。
+/// 粘贴后把光标退回 `n` 个字符（`{cursor}`）：等目标应用吃完粘贴、修饰键松开，再到主线程发 ← 键。
+/// Shift+Enter（粘贴为纯文本）的 Shift 还按着时发 ← 会变成选中，等不到松开就不移。
 fn move_cursor_back(app: &AppHandle, n: usize) {
     std::thread::sleep(Duration::from_millis(50));
+    if !crate::expand::wait_keys_up() {
+        return log::info!("移动光标 跳过：修饰键没松开 n={n}");
+    }
     let (tx, rx) = mpsc::channel();
     let sent = app.run_on_main_thread(move || {
         let _ = tx.send(xpaste_platform::send_left(n));
