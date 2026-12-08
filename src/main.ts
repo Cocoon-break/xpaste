@@ -5,7 +5,7 @@ import { pinsToggle } from './api/shot';
 import {
   accessibilityGranted, alfredImport, alfredScan, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickAlfredFile, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
-  setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
+  setDialogOpen, setSnipByHotkey, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
 import {
   onConfirmClear,
@@ -60,7 +60,7 @@ import { editApiState, imageApiReady, editClearAsk, editRecentText, MEME_PRESETS
 import { composing, justComposed } from './ime';
 import { errorControl, revealsFocus, shownTabTarget } from './settings-tabs';
 import {
-  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, kwRank, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, snippetTextChange, tabFilters, UNDO_MS, visible, type UndoState,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, filterMemo, groups, inFilter, isStale, isTextKind, extendRange, kwRank, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, snippetTextChange, tabFilters, UNDO_MS, visible, type FilterMemo, type UndoState,
 } from './view';
 import { layout, range, ROW_H, scrollTo, topOf, type Cell } from './virtual-list';
 
@@ -1551,12 +1551,21 @@ function persistUi(patch: Partial<Settings>) {
     );
   }, 300);
 }
-function persistFilter() { persistUi({ lastFilter: S.filter }); }
-function setFilter(k: Filter, instant: boolean) {
+/** 用户自己选的分类与“当前分类是不是片段快捷键带进来的”（M25 规则 13）；bootstrap 时取上次记住的 */
+let fmemo: FilterMemo = { remembered: 'all', byHotkey: false };
+/** 分类已切到 `S.filter` 后调用。`byHotkey`：片段快捷键切到“片段”，不记成用户的分类（M25 规则 13）；
+ * 其余切换都是用户自己的，照旧记住。进出“片段快捷键带进的片段”时告诉后端（唤起快捷键据此切回而不隐藏） */
+function persistFilter(byHotkey = false) {
+  const was = fmemo.byHotkey;
+  fmemo = filterMemo(fmemo, S.filter, byHotkey);
+  if (fmemo.byHotkey !== was) void setSnipByHotkey(fmemo.byHotkey).catch((e: AppError) => info(`同步片段快捷键分类失败 kind=${e.kind}`));
+  persistUi({ lastFilter: fmemo.remembered });
+}
+function setFilter(k: Filter, instant: boolean, byHotkey = false) {
   if (S.filter === k) return;
   S.filter = k;
   S.multi.clear();
-  persistFilter();
+  persistFilter(byHotkey);
   renderTabs(instant);
   updateSug(S.q);
   // M06 规则 6：切换分类后回到顶部并选中第一条
@@ -3992,8 +4001,10 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
   win.dataset.shown = 'true';
   q.value = '';
   q.focus();
-  // 片段快捷键唤起：停在“片段”分类，搜索框清空（M25 规则 13）
-  if (trigger === 'snippets') setFilter('snip', true);
+  // 片段快捷键唤起：停在“片段”分类，搜索框清空，不记成用户的分类（M25 规则 13）；
+  // 别的方式唤起（含淡出途中重新唤起）回到用户记住的分类
+  if (trigger === 'snippets') setFilter('snip', true, true);
+  else if (fmemo.byHotkey) setFilter(fmemo.remembered, true);
   // 隐藏期间不刷新相对时间与分组，唤起时补一次。启动后第一次唤起与之后一样即时：列表在启动时已渲染好，
   // 不再播 720 ms 首次编排（原型的首次编排让列表晚 260 ms 才出现，像“先空白再加载”）
   // 空查询同步完成，runSearch 里已按当前宽度与时刻重绘频谱；这里只让光束直接落位、不滑
@@ -4009,6 +4020,8 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
 // 一次隐藏可能收到两次 panel-hidden，这里只写状态，重复调用无副作用
 const hidden = () => {
   S.shown = false;
+  // 片段快捷键带进的“片段”不跨隐藏保留：后端隐藏时已复位标志，这里切回用户记住的分类（M25 规则 13）
+  if (fmemo.byHotkey) setFilter(fmemo.remembered, true);
   S.openSet = null;
   syncTaskTimer();
   // 分割状态不跨唤起保留
@@ -4322,9 +4335,17 @@ await onHotkeyPressed((role) => {
     else if (keepDlgs.some((d) => d.open)) return;
     else if (S.filter === 'snip') hide();
     else {
-      setFilter('snip', true);
+      setFilter('snip', true, true);
       q.focus();
     }
+    return;
+  }
+  // 停在片段快捷键带进的“片段”时按唤起快捷键（M25 规则 13）：切回用户记住的分类，保留已打的字；
+  // 前端这边刚由用户换过分类（标志还没同步到后端）就照常隐藏
+  if (role === 'back') {
+    if (!fmemo.byHotkey) return hide();
+    setFilter(fmemo.remembered, true);
+    q.focus();
     return;
   }
   if (role !== 'panel') {
@@ -4405,6 +4426,7 @@ paintPause();
 // ponytail: 快照之后、返回之前被删除的记录会被快照带回，下次 records-removed 或重启时消失
 for (const r of b.records) if (!S.records.has(r.id)) S.records.set(r.id, r);
 S.filter = FILTERS.some(([k]) => k === b.settings.lastFilter) ? (b.settings.lastFilter as Filter) : 'all';
+fmemo = { remembered: S.filter, byHotkey: false };
 if (b.settings.appearance === 'system') delete root.dataset.theme;
 else root.dataset.theme = b.settings.appearance;
 root.dataset.material = b.platform.material;

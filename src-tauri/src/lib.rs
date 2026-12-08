@@ -542,6 +542,7 @@ pub fn run() {
             commands::panel::hide_panel,
             commands::panel::frontend_ready,
             commands::panel::set_dialog_open,
+            commands::panel::set_snip_by_hotkey,
             commands::panel::accessibility_granted,
             commands::panel::request_accessibility,
             commands::panel::screen_capture_granted,

@@ -400,7 +400,7 @@ pub fn snippets_pressed(app: &AppHandle) {
         }
         ToggleAction::Reshow => crate::panel::show_panel(app, None, Trigger::Snippets),
         ToggleAction::Show { .. } => crate::panel::show(app, None, Trigger::Snippets),
-        ToggleAction::RequestHide | ToggleAction::Ignore => {}
+        ToggleAction::RequestHide | ToggleAction::Back | ToggleAction::Ignore => {}
     }
 }
 

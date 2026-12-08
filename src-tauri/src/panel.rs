@@ -485,6 +485,8 @@ pub fn hide(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.dialog_open.store(false, Ordering::SeqCst);
     state.blur_keeps.store(false, Ordering::SeqCst);
+    // 隐藏后下次打开是普通打开，前端隐藏时也会切回用户记住的分类（M25 规则 13）
+    state.snip_by_hotkey.store(false, Ordering::SeqCst);
     HIDE_REQ.store(0, Ordering::Relaxed);
     FADING.store(0, Ordering::Relaxed);
     UP.store(false, Ordering::SeqCst);
@@ -744,15 +746,18 @@ pub enum ToggleAction {
     RequestHide,
     /// 引导中或设置 / 确认框打开时面板不隐藏：有焦点（或引导中）时通知前端“快捷键已按下”，失焦时只把面板取回焦点
     HotkeyPressed,
+    /// 停在片段快捷键带进的“片段”时按唤起快捷键：不隐藏，请前端切回用户记住的分类（M25 规则 13）
+    Back,
     Ignore,
 }
 
 /// 淡出途中再按一次视为重新唤起；引导中或对话框打开时（`keep_visible`）可见时快捷键不隐藏，托盘与再次启动不算试按；
-/// 托盘单击刚让面板失焦隐藏时不再唤起。
+/// 停在片段快捷键带进的“片段”（`snip_back`）时唤起快捷键改为切回用户记住的分类；托盘单击刚让面板失焦隐藏时不再唤起。
 pub fn toggle_action(
     visible: bool,
     hide_pending: bool,
     keep_visible: bool,
+    snip_back: bool,
     trigger: Trigger,
     ms_since_hide: u64,
 ) -> ToggleAction {
@@ -760,6 +765,8 @@ pub fn toggle_action(
         ToggleAction::Reshow
     } else if visible && keep_visible && matches!(trigger, Trigger::Hotkey | Trigger::Snippets) {
         ToggleAction::HotkeyPressed
+    } else if visible && snip_back && trigger == Trigger::Hotkey {
+        ToggleAction::Back
     } else if visible {
         ToggleAction::RequestHide
     } else if trigger == Trigger::Tray && ms_since_hide < TRAY_AFTER_HIDE_MS {
@@ -787,7 +794,14 @@ pub fn hiding() -> bool {
 /// 片段快捷键（M25 规则 13）走和唤起快捷键同一套判断：淡出途中重新显示（停在“片段”）、不可见时显示；
 /// 可见且没在隐藏时一律交给前端（`HotkeyPressed`，由前端按录制框、对话框、当前分类决定）。
 pub fn snippets_action(visible: bool, hide_pending: bool) -> ToggleAction {
-    match toggle_action(visible, hide_pending, false, Trigger::Snippets, u64::MAX) {
+    match toggle_action(
+        visible,
+        hide_pending,
+        false,
+        false,
+        Trigger::Snippets,
+        u64::MAX,
+    ) {
         ToggleAction::RequestHide => ToggleAction::HotkeyPressed,
         a => a,
     }
@@ -810,7 +824,8 @@ pub fn toggle(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
     // 时钟回拨（差为负）当作很久以前隐藏，宁可漏挡一次也不让托盘失灵
     let since = crate::clock::now_ms().saturating_sub(LAST_HIDE_MS.load(Ordering::Relaxed));
     let since = u64::try_from(since).unwrap_or(u64::MAX);
-    match toggle_action(visible, hiding(), keep_visible, trigger, since) {
+    let snip_back = state.snip_by_hotkey.load(Ordering::SeqCst);
+    match toggle_action(visible, hiding(), keep_visible, snip_back, trigger, since) {
         ToggleAction::Show { then_hotkey } => {
             show(app, t0, trigger);
             // 引导中先切到别的应用（面板失焦隐藏）再按快捷键，也算试按成功。
@@ -834,6 +849,7 @@ pub fn toggle(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
                 crate::events::emit(app, crate::events::HOTKEY_PRESSED, "panel")
             }
         }
+        ToggleAction::Back => crate::events::emit(app, crate::events::HOTKEY_PRESSED, "back"),
         ToggleAction::Ignore => {}
     }
 }
@@ -1062,11 +1078,11 @@ mod tests {
     fn toggle_action_keeps_panel_while_dialog_open() {
         use Trigger::*;
         assert_eq!(
-            toggle_action(true, false, true, Hotkey, 9999),
+            toggle_action(true, false, true, false, Hotkey, 9999),
             ToggleAction::HotkeyPressed
         );
         assert_eq!(
-            toggle_action(true, false, false, Hotkey, 9999),
+            toggle_action(true, false, false, false, Hotkey, 9999),
             ToggleAction::RequestHide
         );
     }
@@ -1076,30 +1092,73 @@ mod tests {
         use Trigger::*;
         let show = |then_hotkey| ToggleAction::Show { then_hotkey };
         assert_eq!(
-            toggle_action(true, false, true, Hotkey, 9999),
+            toggle_action(true, false, true, false, Hotkey, 9999),
             ToggleAction::HotkeyPressed
         );
         assert_eq!(
-            toggle_action(true, false, true, Tray, 9999),
+            toggle_action(true, false, true, false, Tray, 9999),
             ToggleAction::RequestHide
         ); // 托盘不算试按
         assert_eq!(
-            toggle_action(true, false, true, Relaunch, 9999),
+            toggle_action(true, false, true, false, Relaunch, 9999),
             ToggleAction::RequestHide
         );
         assert_eq!(
-            toggle_action(true, true, false, Hotkey, 9999),
+            toggle_action(true, true, false, false, Hotkey, 9999),
             ToggleAction::Reshow
         );
         assert_eq!(
-            toggle_action(false, false, false, Tray, 120),
+            toggle_action(false, false, false, false, Tray, 120),
             ToggleAction::Ignore
         );
-        assert_eq!(toggle_action(false, false, false, Tray, 300), show(false));
-        assert_eq!(toggle_action(false, false, false, Hotkey, 120), show(false));
-        assert_eq!(toggle_action(false, false, true, Hotkey, 9999), show(true));
-        assert_eq!(toggle_action(false, false, true, Tray, 9999), show(false));
+        assert_eq!(
+            toggle_action(false, false, false, false, Tray, 300),
+            show(false)
+        );
+        assert_eq!(
+            toggle_action(false, false, false, false, Hotkey, 120),
+            show(false)
+        );
+        assert_eq!(
+            toggle_action(false, false, true, false, Hotkey, 9999),
+            show(true)
+        );
+        assert_eq!(
+            toggle_action(false, false, true, false, Tray, 9999),
+            show(false)
+        );
     }
+    #[test]
+    fn hotkey_goes_back_from_snippets_brought_by_snippet_hotkey() {
+        use Trigger::*;
+        // 片段快捷键带进“片段”后按唤起快捷键：不隐藏，交给前端切回用户记住的分类（M25 规则 13）
+        assert_eq!(
+            toggle_action(true, false, false, true, Hotkey, 9999),
+            ToggleAction::Back
+        );
+        // 对话框开着时仍按对话框处理；淡出途中仍是重新唤起；托盘、再次启动照常隐藏；不可见时照常显示
+        assert_eq!(
+            toggle_action(true, false, true, true, Hotkey, 9999),
+            ToggleAction::HotkeyPressed
+        );
+        assert_eq!(
+            toggle_action(true, true, false, true, Hotkey, 9999),
+            ToggleAction::Reshow
+        );
+        assert_eq!(
+            toggle_action(true, false, false, true, Tray, 9999),
+            ToggleAction::RequestHide
+        );
+        assert_eq!(
+            toggle_action(true, false, false, true, Relaunch, 9999),
+            ToggleAction::RequestHide
+        );
+        assert_eq!(
+            toggle_action(false, false, false, true, Hotkey, 9999),
+            ToggleAction::Show { then_hotkey: false }
+        );
+    }
+
     #[test]
     fn snippets_hotkey_reshows_while_hiding() {
         // 淡出途中（Esc / 点外面以后）按片段快捷键：重新显示并停在“片段”，不发给正在隐藏的前端
@@ -1118,7 +1177,7 @@ mod tests {
         assert!(hide_pending(7, 0));
         assert!(hide_pending(0, 9)); // Esc 后原生淡出途中（没有 HIDE_REQ）
         assert_eq!(
-            toggle_action(true, hide_pending(0, 9), false, Trigger::Hotkey, 0),
+            toggle_action(true, hide_pending(0, 9), false, false, Trigger::Hotkey, 0),
             ToggleAction::Reshow
         );
     }

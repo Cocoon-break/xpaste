@@ -95,6 +95,13 @@ export const cycleFilter = (f: Filter, dir: 1 | -1, meme: boolean): Filter => {
   return fs[(i + dir + fs.length) % fs.length];
 };
 
+/** 记住的分类：`remembered` 是用户自己选的（持久化成 lastFilter）；`byHotkey` 表示当前分类是片段快捷键带进来的 */
+export type FilterMemo = { remembered: Filter; byHotkey: boolean };
+/** 切到分类 `k` 后的记忆（M25 规则 13）：片段快捷键带进的“片段”不记住，用户自己切分类才记住（包括自己点回“片段”）。
+ * 调用方只在分类真的变了时调用 */
+export const filterMemo = (m: FilterMemo, k: Filter, byHotkey: boolean): FilterMemo =>
+  byHotkey ? { ...m, byHotkey: true } : { remembered: k, byHotkey: false };
+
 /** 异步结果的序号早于最新请求时丢弃。 */
 export const isStale = (seq: number, latest: number): boolean => seq < latest;
 

@@ -36,6 +36,14 @@ pub fn set_dialog_open(app: AppHandle, open: bool, keep: bool) {
     }
 }
 
+/// 前端进出“片段快捷键带进的片段分类”时同步（见 `AppState::snip_by_hotkey`，M25 规则 13）；只写原子变量。
+#[tauri::command]
+pub fn set_snip_by_hotkey(app: AppHandle, on: bool) {
+    app.state::<AppState>()
+        .snip_by_hotkey
+        .store(on, Ordering::SeqCst);
+}
+
 /// 请求系统辅助功能授权对话框并打开系统设置的辅助功能页（已授权或非 macOS 无操作）。AppKit 调用切到主线程。
 #[tauri::command(async)]
 pub fn request_accessibility(app: AppHandle) -> Result<(), AppError> {
