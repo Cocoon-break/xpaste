@@ -6234,6 +6234,7 @@ dependencies = [
  "gif",
  "image",
  "log",
+ "plist",
  "reqwest",
  "rusqlite",
  "serde",

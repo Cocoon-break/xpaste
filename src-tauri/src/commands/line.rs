@@ -1001,6 +1001,8 @@ mod tests {
                 duration_sec: None,
                 ocr_state: 0,
                 snippet_body: None,
+                snippet_keyword: None,
+                snippet_auto: false,
                 lines: None,
                 url: None,
                 file_count: None,

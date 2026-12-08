@@ -3,9 +3,9 @@ import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import { pinsToggle } from './api/shot';
 import {
-  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, alfredImport, alfredScan, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickAlfredFile, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
-  setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
+  setDialogOpen, setSnipByHotkey, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
 import {
   onConfirmClear,
@@ -33,21 +33,22 @@ import { mountRecipes } from './recipes';
 import { deviceLine, proCard, proControls, proLine } from './pro-status';
 import { popSelect } from './select-pop';
 import { installTips } from './tip';
-import type { AppError, Appearance, BoundDevice, CollageOpts, CopyResult, Engines, FileEntry, LineSide, LineStyle, Pace, PanelStyle, PlatformInfo, Recipe, RecordDetail, RecordSummary, Settings } from './api/types';
+import type { AlfredScan, AppError, Appearance, BoundDevice, CollageOpts, CopyResult, Engines, FileEntry, ImportReport, LineSide, LineStyle, Pace, PanelStyle, PlatformInfo, Recipe, RecordDetail, RecordSummary, Settings } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
 import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
 import { bulkVerb, COLLAGE_CHOICES, collageMenuHTML, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
-import { COMPACT, compactGroups, compactHeadH, rowParts } from './compact';
+import { BOLT, COMPACT, compactGroups, compactHeadH, kwTag, rowParts } from './compact';
 import { copyStatus, copyToast, needsAccessibility } from './copy-status';
 import {
   canInlinePlay, esc, FILTERS, FL, fmtBytes, fmtDateTime, fmtDur, fmtInt, hl, hlCode, host, isFav, isHttpUrl, isMeme, isSnip, LABEL, rel, truncate, videoChips,
   type Filter,
 } from './format';
-import { hotkeyFromEvent, hotkeyHint, hotkeyLabel } from './hotkey';
+import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, isDoubleTap, tapStep, type Tap } from './hotkey';
 import { keyAction } from './keymap';
-import { copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
+import { alfredHead, alfredNote, copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
 import { ocrLabel, ocrProgressLabel, snippetHTML } from './ocr-label';
 import { searchGate } from './search-gate';
+import { autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form';
 import { otherEngine, staleDelta, translatable, trAfterDelta, trAfterEnd, trBlockHTML, type Engine, type Tr } from './translate';
 import { nextStep, onboardSteps, type Step } from './onboarding';
 import { applyAdded, applyRemoved, applyUpdated } from './records';
@@ -59,7 +60,7 @@ import { editApiState, imageApiReady, editClearAsk, editRecentText, MEME_PRESETS
 import { composing, justComposed } from './ime';
 import { errorControl, revealsFocus, shownTabTarget } from './settings-tabs';
 import {
-  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, snippetTextChange, tabFilters, UNDO_MS, visible, type UndoState,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, filterMemo, groups, inFilter, isStale, isTextKind, extendRange, kwRank, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, snippetTextChange, tabFilters, UNDO_MS, visible, type FilterMemo, type UndoState,
 } from './view';
 import { layout, range, ROW_H, scrollTo, topOf, type Cell } from './virtual-list';
 
@@ -96,6 +97,8 @@ const I = {
   // 片段：书签与铅笔（M25 规则 2、6）
   snip: '<path d="M6 3.5h8v13l-4-3-4 3z"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8z"/><path d="M11.5 5.5l3 3"/>',
+  // 允许自动展开：闪电（M25 规则 14）
+  bolt: BOLT,
   // 翻译：“文”与“A”（M26 规则 2）
   // 分割长图：一张图中间一道虚线（M08 分割）
   split: '<rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M4.5 10h11" stroke-dasharray="2 1.8"/>',
@@ -216,7 +219,7 @@ async function paintVerb() {
 const favMin = () => S.settings.frequentMinUses;
 // 关掉表情包制作时表情包整个不出现（搜索里也没有），数据保留；网格里再按“全部 / 做好的 / AI 出的”筛
 const memeShown = (r: RecordSummary) => !isMeme(r) || (memeOn() && (S.filter !== 'meme' || ofSource(r, S.memeSrc)));
-const listed = () => fromApp(visible(S.records, S.filter, S.matchIds, favMin()), S.app).filter(memeShown);
+const listed = () => fromApp(visible(S.records, S.filter, S.matchIds, favMin(), S.q), S.app).filter(memeShown);
 /** 网格里看得见的格子：一套收成一格（搜索时不叠） */
 // 正在删的一叠显示的那一张不画，这一叠立刻换成下一张；别的正在删的格子照常画（带 is-removing 淡出）
 const restack = new Set<number>();
@@ -241,11 +244,17 @@ const modKey = () => (S.platform.os === 'macos' ? '⌘' : 'Ctrl');
 const compact = () => S.settings.panelStyle === 'compact';
 const rowH = () => (compact() ? COMPACT.row : ROW_H);
 // 精简行只有一行：标题加淡色补充，命中图中文字时标题换成命中片段（M27 规则 4、5）
+/** 高亮用的词：片段靠关键词命中时名字、内容不标（标在关键词标签上，M25 规则 12） */
+const hlTerm = (r: RecordSummary) => (kwRank(r, S.q) < 2 ? '' : S.marks.get(r.id) ?? S.q);
 const titleHTML = (r: RecordSummary) => {
   const mono = r.kind === 'code' && !isSnip(r) ? ' mono' : '';
-  if (!compact()) return `<div class="title${mono}">${hl(r.title, S.marks.get(r.id) ?? S.q)}</div>`;
+  if (!compact()) {
+    // 片段名字后面跟关键词标签
+    const kw = kwTag(r, S.q);
+    return kw ? `<div class="title kwt"><span class="t">${hl(r.title, hlTerm(r))}</span>${kw}</div>` : `<div class="title${mono}">${hl(r.title, hlTerm(r))}</div>`;
+  }
   const p = rowParts(r, { q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id)?.text });
-  return `<div class="title${p.rev ? ' rev' : ''}">${p.ocr ? '<span class="ocr-tag">图中文字</span>' : ''}<span class="t${mono}">${p.title}</span>${p.extra ? `<span class="cx">${p.extra}</span>` : ''}</div>`;
+  return `<div class="title${p.rev ? ' rev' : ''}">${p.ocr ? '<span class="ocr-tag">图中文字</span>' : ''}<span class="t${mono}">${p.title}</span>${p.kw}${p.extra ? `<span class="cx">${p.extra}</span>` : ''}</div>`;
 };
 const idxLabel = (i: number) => (!compact() ? String(i + 1) : S.platform.os === 'macos' ? `⌘${i + 1}` : `Ctrl+${i + 1}`);
 const newSnipHTML = () => `<button class="btn sm new-snip" type="button" data-act="new">${svg('plus')}新建片段<kbd>${modKey()} N</kbd></button>`;
@@ -261,7 +270,7 @@ const thumb = (r: RecordSummary) =>
 const metaLine = (r: RecordSummary) => {
   // 片段：内容摘要 + 用过 N 次，不显示来源与时间（M25 规则 2）
   if (r.meme) return r.meme.source === 'ai' ? 'AI 出的' : '做好的';
-  const parts = r.snippetBody !== null ? [`<span class="snip-of">${hl(r.snippetBody, S.q)}</span>`, `用过 ${fmtInt(r.uses)} 次`]
+  const parts = r.snippetBody !== null ? [`<span class="snip-of">${hl(r.snippetBody, hlTerm(r))}</span>`, `用过 ${fmtInt(r.uses)} 次`]
     : [...(S.app === null ? [esc(source(r))] : []), rel(r.copiedAt), r.kind === 'video' && r.durationSec !== null ? fmtDur(r.durationSec) : fmtBytes(r.size)];
   if (isFav(r, favMin())) parts.push(`<span class="uses">用过 ${fmtInt(r.uses)} 次</span>`);
   // 命中来自图中文字时片段放最前：它是这一行出现在结果里的原因，放末尾在常见宽度下关键词会被省略号截掉
@@ -273,7 +282,7 @@ const metaLine = (r: RecordSummary) => {
 
 const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id === S.newId, hung = lineOn() && S.line.hung.includes(r.id)) => `
     <div class="item${isNew ? ' is-new' : ''}${S.removing.has(r.id) ? ' is-removing' : ''}${S.multi.has(r.id) ? ' is-multi' : ''}${stagger && i < 12 ? ' stg' : ''}" data-id="${r.id}" style="--i:${i}">
-      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? '片段，' : isMeme(r) ? '表情包，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}${hung ? '，已挂在晾衣绳上' : ''}" data-type="${typeOf(r)}">
+      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? `片段，${r.snippetKeyword ? `关键词 ${esc(r.snippetKeyword)}，` : ''}` : isMeme(r) ? '表情包，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}${hung ? '，已挂在晾衣绳上' : ''}" data-type="${typeOf(r)}">
         <div class="row-in">
           ${thumb(r)}
           <div class="main">
@@ -604,7 +613,22 @@ function setPeek(on: boolean) {
 // 精简搜索框只写“搜索”（M27 规则 3）
 const Q_PLACEHOLDER = q.placeholder;
 const qPlaceholder = (style: PanelStyle = S.settings.panelStyle) =>
-  S.app !== null ? ([...S.app].length > 8 ? '只在这个应用里搜索' : `在 ${S.app} 的记录里搜索`) : style === 'compact' ? '搜索' : Q_PLACEHOLDER;
+  S.app !== null ? ([...S.app].length > 8 ? '只在这个应用里搜索' : `在 ${S.app} 的记录里搜索`)
+  : snipMode() ? (style === 'compact' ? '名字或关键词' : '搜索片段名字或关键词…')
+  : style === 'compact' ? '搜索' : Q_PLACEHOLDER;
+/** 在“片段”分类：搜索框换成片段色、书签图标，占位文字改成搜片段（M25 规则 13） */
+const snipMode = (): boolean => S.filter === 'snip';
+const qIcon = $('.search > [data-icon]');
+function paintSearchMode() {
+  const m = snipMode() ? 'snip' : 'search';
+  win.dataset.mode = snipMode() ? 'snip' : '';
+  if (qIcon.dataset.icon !== m) {
+    qIcon.dataset.icon = m;
+    qIcon.innerHTML = svg(m);
+  }
+  q.setAttribute('aria-label', snipMode() ? '搜索片段' : '搜索剪切板历史');
+  q.placeholder = qPlaceholder();
+}
 function setStyleRoot(style: PanelStyle) {
   root.dataset.style = style;
   q.placeholder = qPlaceholder(style);
@@ -713,12 +737,16 @@ function ocrBlockHTML(d: RecordDetail): string {
   return `<details class="ocr-block"><summary>图中文字 <span class="muted">${esc(ocrLabel(st, d.ocrText))}</span></summary><div class="ocr-actions">${act}</div>${st === 1 ? `<pre class="ocr-text">${esc(d.ocrText ?? '')}</pre>` : ''}</details>`;
 }
 
-function bodyHTML(d: RecordDetail): string {
+// 片段内容里认识的占位符（M25 规则 15）：预览里标出来
+const PH = /(\{(?:cursor|clipboard|date|time)\})/;
+const phHTML = (t: string, each: (s: string) => string) => t.split(PH).map((p, i) => (i % 2 ? `<span class="ph">${p}</span>` : each(p))).join('');
+function bodyHTML(d: RecordDetail, snip = false): string {
   const text = d.text ?? '';
+  const ph = (t: string, each: (s: string) => string) => (snip ? phHTML(t, each) : each(t));
   const trunc = d.truncated ? '<p class="trunc">仅显示前 200 KB，复制时为完整内容</p>' : '';
   switch (d.kind) {
     case 'text':
-      return `<div class="p-text">${esc(text)}</div>${trunc}`;
+      return `<div class="p-text">${ph(text, esc)}</div>${trunc}`;
     case 'link': {
       const h = host(text);
       // 链接判定按去掉首尾空白的文字，库里存的是原文
@@ -729,7 +757,7 @@ function bodyHTML(d: RecordDetail): string {
           <div class="chips">${u.startsWith('https:') ? '<span class="chip ok">HTTPS</span>' : '<span class="chip">HTTP</span>'}<span class="chip">${esc(h)}</span></div></div>`;
     }
     case 'code':
-      return `<pre class="p-code" translate="no"><code>${text.split('\n').map((l) => `<span class="ln">${hlCode(l) || ' '}</span>`).join('')}</code></pre>${trunc}`;
+      return `<pre class="p-code" translate="no"><code>${text.split('\n').map((l) => `<span class="ln">${ph(l, hlCode) || ' '}</span>`).join('')}</code></pre>${trunc}`;
     case 'image': {
       const im = d.image;
       if (!im) return `<div class="p-empty">${MISSING}</div>`;
@@ -754,7 +782,8 @@ function bodyHTML(d: RecordDetail): string {
 
 function metaHTML(r: RecordSummary, d: RecordDetail | null) {
   // 片段没有来源与复制时间，换成上次使用（M25 规则 4）
-  const meta: [string, string][] = isSnip(r) ? [['上次使用', fmtDateTime(r.copiedAt)]] : [['来源', source(r)], ['复制于', fmtDateTime(r.copiedAt)]];
+  // 片段有关键词时信息栏第一项是关键词（M25 规则 12）
+  const meta: [string, string][] = isSnip(r) ? [...(r.snippetKeyword ? [['关键词', r.snippetKeyword] as [string, string]] : []), ['上次使用', fmtDateTime(r.copiedAt)]] : [['来源', source(r)], ['复制于', fmtDateTime(r.copiedAt)]];
   meta.push(['大小', fmtBytes(r.size)], ['使用', `${fmtInt(r.uses)} 次`]);
   if (r.kind === 'video' && r.durationSec !== null) meta.push(['时长', fmtDur(r.durationSec)]);
   if (d) {
@@ -773,7 +802,7 @@ function metaHTML(r: RecordSummary, d: RecordDetail | null) {
   // “来源”可点：只看这个应用（M29 规则 2）
   return meta.map(([k, v]) => k === '来源' && r.app?.name
     ? `<div><dt>${k}</dt><dd><button class="src-btn" type="button" data-act="src" title="只看来自 ${esc(v)} 的记录">${esc(v)}</button></dd></div>`
-    : `<div><dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd></div>`).join('');
+    : `<div><dt>${k}</dt><dd${k === '关键词' ? ' class="mono"' : ''} title="${esc(v)}">${esc(v)}</dd></div>`).join('');
 }
 
 // 摘要立即渲染；正文异步取详情，序号过期的结果丢弃。同一条只取一次（摘要更新只刷新头部与信息栏）
@@ -781,7 +810,9 @@ function metaHTML(r: RecordSummary, d: RecordDetail | null) {
 let detailSeq = 0, bodyFor: number | null = null;
 const details = new Map<number, RecordDetail>();
 // 片段的名字大字放在正文最上方，高亮与列表标题一致（M25 规则 4）
-const snipNameHTML = (r: RecordSummary) => `<h3 class="p-snip-name">${hl(r.title, S.marks.get(r.id) ?? S.q)}</h3>`;
+// 有关键词时名字下面一行写关键词，允许自动展开的接着写“自动展开”，总开关关着时注明（M25 规则 12、14）
+const snipNameHTML = (r: RecordSummary) => `<h3 class="p-snip-name">${hl(r.title, hlTerm(r))}</h3>`
+  + (r.snippetKeyword ? `<p class="p-snip-kw">关键词 ${kwTag(r, S.q, false)}${r.snippetAuto ? ` · <span class="on">${svg('bolt')}自动展开${S.settings.autoExpand ? '' : '（设置里没打开）'}</span>` : ''}</p>` : '');
 // 表情包的预览：大图用原文件（会动），按钮在正文里
 const memeBodyHTML = (r: RecordSummary, d: RecordDetail | null) =>
   previewHTML(r, { nameHTML: hl(r.title, S.marks.get(r.id) ?? S.q), src: d?.image?.src ?? null, w: d?.image?.w ?? 0, h: d?.image?.h ?? 0, verb: copyVerb(S.canPaste), mod: modKey() });
@@ -791,7 +822,7 @@ function showBody(d: RecordDetail | null, fade: boolean) {
   const cur = d && S.records.get(d.id);
   // 译文区块挂在正文最后：文本、代码在原文之后，图片、文件在图中文字之后（M26 规则 3）
   pbody.innerHTML = d && cur && isMeme(cur) ? memeBodyHTML(cur, d)
-    : d ? (cur && isSnip(cur) ? snipNameHTML(cur) : '') + bodyHTML(d) + `<div class="tr-slot">${trSlotHTML(d)}</div>` : '';
+    : d ? (cur && isSnip(cur) ? snipNameHTML(cur) : '') + bodyHTML(d, !!cur && isSnip(cur)) + `<div class="tr-slot">${trSlotHTML(d)}</div>` : '';
   pbody.scrollTop = 0;
   if (cur) pmeta.innerHTML = isMeme(cur) ? '' : metaHTML(cur, d);
   paintSplitBtn();
@@ -1029,7 +1060,10 @@ function renderPreview(fade = false) {
   if (bodyFor === r.id) {
     // 搜索词变了、选中没变：只换名字的高亮
     const nm = pbody.querySelector('.p-snip-name');
-    if (nm && snip) nm.outerHTML = snipNameHTML(r);
+    if (nm && snip) {
+      pbody.querySelector('.p-snip-kw')?.remove();
+      nm.outerHTML = snipNameHTML(r);
+    }
     return;
   }
   bodyFor = r.id;
@@ -1152,7 +1186,8 @@ function revealTr(id: number) {
 }
 // 设置已开着时停在原来的标签（M26 规则 19）
 const openSettingsAt = (tab: string) => {
-  if (!dlg.classList.contains('is-shown')) stTab = stTabs.findIndex((t) => t.id === tab);
+  const i = stTabs.findIndex((t) => t.id === tab);
+  if (!dlg.classList.contains('is-shown') && i >= 0) stTab = i;
   openSettings();
 };
 const openTrSettings = () => openSettingsAt('st-tab-translate');
@@ -1497,6 +1532,7 @@ function renderTabs(instant: boolean) {
   qChip.hidden = S.filter === 'all';
   qChip.dataset.type = S.filter;
   qChip.lastElementChild!.textContent = FL[S.filter];
+  paintSearchMode();
 }
 // 界面记忆（分类 M06 等）：合并写进 settings，失败不提示。
 // 防抖 300ms：按住 Mod+←/→ 连续切换时只写最后落定的值；成功后只合并本次 patch，不回滚同时进行的设置保存
@@ -1515,12 +1551,21 @@ function persistUi(patch: Partial<Settings>) {
     );
   }, 300);
 }
-function persistFilter() { persistUi({ lastFilter: S.filter }); }
-function setFilter(k: Filter, instant: boolean) {
+/** 用户自己选的分类与“当前分类是不是片段快捷键带进来的”（M25 规则 13）；bootstrap 时取上次记住的 */
+let fmemo: FilterMemo = { remembered: 'all', byHotkey: false };
+/** 分类已切到 `S.filter` 后调用。`byHotkey`：片段快捷键切到“片段”，不记成用户的分类（M25 规则 13）；
+ * 其余切换都是用户自己的，照旧记住。进出“片段快捷键带进的片段”时告诉后端（唤起快捷键据此切回而不隐藏） */
+function persistFilter(byHotkey = false) {
+  const was = fmemo.byHotkey;
+  fmemo = filterMemo(fmemo, S.filter, byHotkey);
+  if (fmemo.byHotkey !== was) void setSnipByHotkey(fmemo.byHotkey).catch((e: AppError) => info(`同步片段快捷键分类失败 kind=${e.kind}`));
+  persistUi({ lastFilter: fmemo.remembered });
+}
+function setFilter(k: Filter, instant: boolean, byHotkey = false) {
   if (S.filter === k) return;
   S.filter = k;
   S.multi.clear();
-  persistFilter();
+  persistFilter(byHotkey);
   renderTabs(instant);
   updateSug(S.q);
   // M06 规则 6：切换分类后回到顶部并选中第一条
@@ -2044,13 +2089,14 @@ const handlers = {
 // 结果在点击时就交出去（调用方不必等收起动画），面板隐藏时直接 close 也按 false 结算。
 // 同一时间只有一个确认框：已有一个在等待时，新的请求直接得到 false
 const cfDlg = $<HTMLDialogElement>('#confirm'), cfOk = $<HTMLButtonElement>('#cfOk');
-// 设置、确认框或片段对话框（M25 规则 5）打开时后端不因快捷键隐藏面板；失焦时只有片段对话框开着（写了一半的内容不能丢）
-// 或正在选文件夹（系统的选择窗口会抢焦点）才不隐藏，设置、确认框开着照常隐藏（M04 规则 3）。
+// 设置、确认框、片段对话框（M25 规则 5）或 Alfred 导入对话框（M25 规则 16）打开时后端不因快捷键隐藏面板；
+// 失焦时只有片段对话框开着（写了一半的内容不能丢）、Alfred 导入对话框开着或正在选文件夹 / 文件（系统的选择窗口会抢焦点）才不隐藏，
+// 设置、确认框开着照常隐藏（M04 规则 3）。
 // 每次 showModal 之后与每个 close 事件里按 DOM 实际状态同步。引导不算：其中“授权”要切去系统设置，照旧失焦隐藏
-const keepDlgs = [...document.querySelectorAll<HTMLDialogElement>('#settings, #confirm, #snippet')];
+const keepDlgs = [...document.querySelectorAll<HTMLDialogElement>('#settings, #confirm, #snippet, #alfred')];
 let picking = false;
 const syncDialogOpen = () =>
-  void setDialogOpen(keepDlgs.some((d) => d.open), picking || $<HTMLDialogElement>('#snippet').open)
+  void setDialogOpen(keepDlgs.some((d) => d.open), picking || $<HTMLDialogElement>('#snippet').open || $<HTMLDialogElement>('#alfred').open)
     .catch((e: AppError) => void info(`同步对话框状态失败 kind=${e.kind}`));
 keepDlgs.forEach((d) => d.addEventListener('close', syncDialogOpen));
 let cfResolve: ((ok: boolean) => void) | null = null, cfReturn: HTMLElement | null = null, cfTimer = 0;
@@ -2142,6 +2188,7 @@ function popSel(sel: HTMLSelectElement) {
   return sel;
 }
 for (const sel of [retainIn, recQualityIn, recFpsIn]) popSelect(sel, dlg);
+const DOUBLE_PERM = '双击修饰键需要辅助功能权限，授权后生效';
 const HOTKEY_IDLE = '点击输入框，然后按下新的组合键', OPT_IDLE = '点击输入框后按下新的组合键；按 ⌫ 清空表示不启用';
 let pendingHotkey = '', dlgReturn: HTMLElement | null = null, closeTimer = 0, saving = false;
 
@@ -2174,8 +2221,8 @@ function showStControl(el: HTMLElement) {
 const paintStErr = () => stTabs.forEach((t, j) => t.toggleAttribute('data-err', !!stPanes[j].querySelector('.err:not([hidden])')));
 
 // 截图、录屏、翻译快捷键录制框（M15、M24、M26 规则 18）：同唤起快捷键，另可按不带修饰键的 ⌫ / Delete 清空，表示不启用。
-// idle：不在录制时的说明
-function optHotkey(id: string, idle = OPT_IDLE) {
+// idle：不在录制时的说明；taps：还能录连按两下修饰键（只有片段快捷键，M25 规则 13）
+function optHotkey(id: string, idle = OPT_IDLE, taps = false) {
   const input = $<HTMLInputElement>(`#${id}`), help = $(`#${id}Help`);
   const f = {
     input,
@@ -2198,23 +2245,35 @@ function optHotkey(id: string, idle = OPT_IDLE) {
       fx(input, [{ transform: 'scale(.98)' }, { transform: 'scale(1)' }], { duration: 300, easing: EASE_SPRING });
     },
   };
-  input.addEventListener('focus', () => f.setHelp('请按下组合键，至少包含一个修饰键；⌫ 清空…'));
+  const tapHint = () => (S.platform.os === 'macos' ? '⌥ / ⌘ / ⌃ / ⇧' : 'Alt / Ctrl / Shift');
+  input.addEventListener('focus', () => f.setHelp(taps ? `请按下组合键，或连按两下 ${tapHint()}；⌫ 清空…` : '请按下组合键，至少包含一个修饰键；⌫ 清空…'));
   input.addEventListener('blur', () => f.setHelp(idle));
   recordKeys(input, f.setHelp, f.record, () => {
     f.pending = '';
     input.value = '';
     f.setHelp('已清空，保存后不启用');
-  });
+  }, taps);
   return f;
 }
 // 所有快捷键录制框共用的按键处理；clear 给了就能按不带修饰键的 ⌫ / Delete 清空。
 // 从按下第一个修饰键到全部松开都没收到主键：这组多半已被系统或其他应用的全局快捷键先拿走，网页收不到（M15 交互规则 3）
 const MOD_KEYS = ['Control', 'Meta', 'Shift', 'Alt'];
 let hotkeyGot = false;
-function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record: (h: string) => void, clear?: () => void) {
+// taps：还能录连按两下修饰键（M25 规则 13），单按一下修饰键松开时不报“没收到组合键”
+function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record: (h: string) => void, clear?: () => void, taps = false) {
+  let tap: Tap = null;
+  const tapEv = (e: KeyboardEvent, down: boolean) => ({ down, key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Tab' || e.key === 'Escape') return;
     e.preventDefault();
+    if (taps) {
+      let h: string | null;
+      [tap, h] = tapStep(tap, tapEv(e, true), e.timeStamp, S.platform.os);
+      if (h) {
+        hotkeyGot = true;
+        return record(h);
+      }
+    }
     if (MOD_KEYS.includes(e.key)) {
       if ([e.metaKey, e.ctrlKey, e.altKey, e.shiftKey].filter(Boolean).length === 1) hotkeyGot = false;
       return;
@@ -2229,7 +2288,8 @@ function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record
     record(h);
   });
   input.addEventListener('keyup', (e) => {
-    if (MOD_KEYS.includes(e.key) && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) && !hotkeyGot) help('没收到组合键：可能已被系统或其他应用占用，请换一个');
+    if (taps) [tap] = tapStep(tap, tapEv(e, false), e.timeStamp, S.platform.os);
+    if (MOD_KEYS.includes(e.key) && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) && !hotkeyGot && !tap) help('没收到组合键：可能已被系统或其他应用占用，请换一个');
   });
 }
 const shotKey = optHotkey('shotHotkey'), recKey = optHotkey('recHotkey');
@@ -2241,6 +2301,18 @@ const beltBackKey = optHotkey('beltBackHotkey', '退回上一件：带子往回�
 const memeKey = optHotkey('memeHotkey', '打开空白的表情包制作窗口；面板里选中记录时按 ⌘E 带着它打开');
 const editKey = optHotkey('editHotkey', '框屏幕上的图，或用刚复制的图');
 const mixerKey = optHotkey('mixerHotkey', '打开或关闭搅拌机；面板开着时，把选中的记录放进去');
+const snippetKey = optHotkey('snippetHotkey', '按下直接打开面板的“片段”分类。点击输入框后按下新的组合键，或连按两下同一个修饰键；按 ⌫ 清空表示不启用', true);
+// 自动展开（M25 规则 14）：开着但没有辅助功能权限时多一行“前往授权”（Windows 不需要，accessibilityGranted 恒为真）
+const autoExpandIn = $<HTMLInputElement>('#autoExpand'), autoPermRow = $('#autoPermRow');
+const paintAutoHelp = () => {
+  const n = [...S.records.values()].filter((r) => isSnip(r) && r.snippetAuto && !S.removing.has(r.id)).length;
+  $('#autoExpandHelp').textContent = `在任何应用里打出片段的关键词，立即换成片段内容；只对勾了“允许自动展开”的片段生效（现在 ${n} 个）。打的字只在内存里比对，不保存`;
+};
+async function paintAutoPerm() {
+  const ok = !autoExpandIn.checked || (await accessibilityGranted().catch(() => false));
+  autoPermRow.hidden = ok || !autoExpandIn.checked;
+}
+autoExpandIn.addEventListener('change', () => void paintAutoPerm());
 
 // “Pro”标签（只在含晾衣绳的版本里显示）：状态行、联网激活、设备满员时解绑、购买入口、在本机停用。
 // 出错写在输入框下方（提示条会被设置框盖住）
@@ -3196,6 +3268,10 @@ function openSettings() {
   for (const i of editModeEl.querySelectorAll('input')) i.checked = i.value === draftEditMode;
   paintEditClearErr();
   mixerKey.reset(st.mixerHotkey);
+  snippetKey.reset(st.snippetHotkey);
+  autoExpandIn.checked = st.autoExpand;
+  paintAutoHelp();
+  void paintAutoPerm();
   mixerOnIn.checked = st.mixerEnabled;
   draftRecipes = st.mixerRecipes;
   recipes.reset();
@@ -3243,6 +3319,8 @@ function openSettings() {
     if (h.mixer && S.line.available) mixerKey.setHelp(taken('搅拌机'), true);
     if (h.meme && S.line.available) memeKey.setHelp(taken('表情包'), true);
     if (h.edit && S.line.edit) editKey.setHelp(taken('改字'), true);
+    if (h.snippets) snippetKey.setHelp(taken('片段'), true);
+    if (h.snippetsPerm) snippetKey.setHelp(DOUBLE_PERM, true);
   }, (e: AppError) => void info(`读取快捷键状态失败 kind=${e.kind}`));
   shotDir.pending = st.shotDir;
   shotDir.paint();
@@ -3353,6 +3431,7 @@ function recordHotkey(h: string) {
 const grantScreenCapture = () => void requestScreenCapture().then(hide, (err: AppError) => toast(err.message));
 permBtn.addEventListener('click', () => void requestAccessibility().then(hide, (err: AppError) => toast(err.message)));
 $('#shotPermBtn').addEventListener('click', grantScreenCapture);
+$('#autoPermBtn').addEventListener('click', () => void requestAccessibility().then(hide, (err: AppError) => toast(err.message)));
 form.addEventListener('submit', (e) => {
   e.preventDefault();
   void submitSettings();
@@ -3389,6 +3468,7 @@ async function submitSettings() {
     memeEnabled: memeOnIn.checked, memeHotkey: memeKey.pending, memeImageProvider: memeProvider, memeImageFormat: memeFormat,
     memeImageBaseUrl: memeUrlIn.value.trim(), memeImageApiKey: memeKeyIn.value, memeImageModel: memeModelIn.value.trim(),
     editEnabled: editOnIn.checked, editHotkey: editKey.pending, editMode: draftEditMode,
+    snippetHotkey: snippetKey.pending, autoExpand: autoExpandIn.checked,
   });
   saving = true;
   try {
@@ -3415,6 +3495,7 @@ async function submitSettings() {
     const styleChanged = s.panelStyle !== S.settings.panelStyle;
     S.settings = s;
     refreshEngines();
+    if (snipDlg.open) syncSnipKw();
     // 常用阈值只在前端用：立即按新阈值重算分类计数、列表与预览标签
     if (favChanged) {
       renderTabs(true);
@@ -3422,9 +3503,12 @@ async function submitSettings() {
       renderSpectrum();
       renderList();
     }
+    // 片段快捷键是连按两下修饰键、却没有辅助功能权限：照样保存，提示授权后生效（M25 规则 13）
+    const needPerm = isDoubleTap(s.snippetHotkey) && !(await accessibilityGranted().catch(() => true));
     closeSettings();
     if (styleChanged) applyStyle(s.panelStyle);
-    toast(styleKept ? '设置已保存；试用已结束，晾衣绳样式没有改' : '设置已保存');
+    if (needPerm) toast(`设置已保存；${DOUBLE_PERM}`, { action: { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message)) } });
+    else toast(styleKept ? '设置已保存；试用已结束，晾衣绳样式没有改' : '设置已保存');
   } catch (e) {
     const err = e as AppError;
     // 快捷键被占用或校验不过（与唤起相同等）写在对应录制框下方；先聚焦再写错误：focus 处理器会改帮助文字
@@ -3433,7 +3517,7 @@ async function submitSettings() {
       showStControl(hotkeyIn);
       setHotkeyHelp(err.message, true);
     } else if (at) {
-      const f = { shotHotkey: shotKey, recHotkey: recKey, trHotkey: trKey, pinsHotkey: pinsKey, lineHotkey: lineKey, beltHotkey: beltKey, beltBackHotkey: beltBackKey, mixerHotkey: mixerKey, memeHotkey: memeKey, editHotkey: editKey }[at];
+      const f = { shotHotkey: shotKey, recHotkey: recKey, trHotkey: trKey, pinsHotkey: pinsKey, lineHotkey: lineKey, beltHotkey: beltKey, beltBackHotkey: beltBackKey, mixerHotkey: mixerKey, memeHotkey: memeKey, editHotkey: editKey, snippetHotkey: snippetKey }[at];
       showStControl(f.input);
       f.setHelp(err.message, true);
     } else toast(err.message);
@@ -3449,14 +3533,32 @@ $('#settingsBtn').addEventListener('click', openSettings);
 type SnipMode = 'save' | 'edit' | 'new';
 const snipDlg = $<HTMLDialogElement>('#snippet'), snipNameIn = $<HTMLInputElement>('#snipName'), snipTextIn = $<HTMLTextAreaElement>('#snipText');
 const snipNameErr = $('#snipNameErr'), snipTextErr = $('#snipTextErr'), snipTextField = $('#snipTextField'), snipNote = $('#snipNote');
-const SNIP_NOTE = '搜索名字就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里';
+const snipKwIn = $<HTMLInputElement>('#snipKw'), snipKwErr = $('#snipKwErr'), snipKwHelp = $('#snipKwHelp');
+const snipAutoIn = $<HTMLInputElement>('#snipAuto'), snipAutoNote = $('#snipAutoNote'), snipAutoRow = $('#snipAutoRow');
+const SNIP_NOTE = snipNote.textContent!;
 // text：打开时的内容，提交时没改就不发（改内容会重新识别类型并清掉链接标题）
 let snipFor: { mode: SnipMode; id: number | null; text: string } = { mode: 'new', id: null, text: '' };
-let snipReturn: HTMLElement | null = null, snipTimer = 0, snipSaving = false;
+let snipReturn: HTMLElement | null = null, snipTimer = 0, snipSaving = false, snipOverSettings = false;
 function snipErr(el: HTMLInputElement | HTMLTextAreaElement, err: HTMLElement, msg: string) {
   if (msg) err.textContent = msg;
   err.hidden = !msg;
   el.setAttribute('aria-invalid', String(!!msg));
+}
+// 别的片段的关键词：校验重名、互为开头（后端提交时再校验一遍）
+const snipOthers = () => [...S.records.values()].filter((r) => isSnip(r) && !S.removing.has(r.id)).map((r) => ({ id: r.id, name: r.title, kw: r.snippetKeyword, auto: r.snippetAuto }));
+// 关键词边打边校验；没填或有错时勾不了“允许自动展开”，旁边的说明随状态变（M25 规则 12、14）
+function syncSnipKw() {
+  const me = snipFor.mode === 'edit' ? snipFor.id : null, others = snipOthers(), v = snipKwIn.value;
+  const err = keywordError(v, others, me);
+  snipErr(snipKwIn, snipKwErr, err);
+  snipKwHelp.hidden = !!err;
+  // 设置里的总开关没开时勾不了（已勾的照样保存，打开总开关后生效），免得以为勾上就能用（M25 规则 5、14）
+  snipAutoIn.disabled = !v.trim() || !!err || !S.settings.autoExpand;
+  const clash = snipAutoIn.checked && !err ? prefixClash(v, others, me) : null;
+  // 从设置里新建时设置就开在下面，不再给“去打开”
+  const note = autoNote(v, err, clash, S.settings.autoExpand, !snipOverSettings);
+  snipAutoNote.className = note.warn ? 'warn2' : '';
+  snipAutoNote.innerHTML = note.html;
 }
 async function openSnippet(mode: SnipMode, id?: number) {
   if (snipDlg.classList.contains('is-shown')) return;
@@ -3489,10 +3591,18 @@ async function openSnippet(mode: SnipMode, id?: number) {
   snipTextIn.value = text;
   // ponytail: 预览只取到前 200 KB 的超长文字不让改内容，免得保存时截掉后半段；要改再加整段读取
   snipTextIn.readOnly = !!d?.truncated;
+  snipDlg.querySelectorAll<HTMLButtonElement>('[data-ph]').forEach((b) => (b.disabled = snipTextIn.readOnly));
   // 基准取输入框实际的值（CRLF、单独的 CR 已归一成 LF），不然没动内容也算改过，富文本会被冲成纯文本（M25 规则 5）
   snipFor = { mode, id: r?.id ?? null, text: snipTextIn.value };
   snipErr(snipNameIn, snipNameErr, '');
   snipErr(snipTextIn, snipTextErr, '');
+  // 关键词：编辑取现有的，新建、存为片段为空且不勾自动展开；图片、文件片段只能设关键词，不能自动展开
+  snipKwIn.value = mode === 'edit' ? (r?.snippetKeyword ?? '') : '';
+  snipAutoIn.checked = mode === 'edit' && !!r?.snippetAuto;
+  snipAutoRow.hidden = fixed;
+  snipOverSettings = dlg.classList.contains('is-shown');
+  $('#snipPhHelp').textContent = phHelp(new Date());
+  syncSnipKw();
   clearTimeout(snipTimer);
   if (!snipDlg.open) {
     snipReturn = document.activeElement as HTMLElement | null;
@@ -3528,6 +3638,26 @@ for (const [el, err] of [[snipNameIn, snipNameErr], [snipTextIn, snipTextErr]] a
   el.addEventListener('input', () => {
     if (!err.hidden && el.value.trim()) snipErr(el, err, '');
   });
+// 输入法组字时不校验，组完再算（同搜索框）
+snipKwIn.addEventListener('input', (e) => (e as InputEvent).isComposing || syncSnipKw());
+snipKwIn.addEventListener('compositionend', syncSnipKw);
+snipAutoIn.addEventListener('change', syncSnipKw);
+// 占位符按钮：不抢内容框的焦点，点一下插到光标处（替换选中的字）（M25 规则 15）
+snipDlg.addEventListener('mousedown', (e) => {
+  if ((e.target as Element).closest('[data-ph]')) e.preventDefault();
+});
+snipDlg.addEventListener('click', (e) => {
+  const t = e.target as Element, ph = t.closest<HTMLElement>('[data-ph]')?.dataset.ph;
+  if (ph) {
+    const r = insertAt(snipTextIn.value, snipTextIn.selectionStart, snipTextIn.selectionEnd, ph);
+    snipTextIn.value = r.text;
+    snipTextIn.focus();
+    snipTextIn.setSelectionRange(r.caret, r.caret);
+    snipTextIn.dispatchEvent(new Event('input'));
+  }
+  // “去打开”：设置叠在对话框上方并切到“片段”标签，保存后回来说明随之更新
+  if (t.closest('[data-go]')) openSettingsAt('st-tab-snippets');
+});
 $('#snipForm').addEventListener('submit', (e) => {
   e.preventDefault();
   void submitSnippet();
@@ -3538,22 +3668,25 @@ async function submitSnippet() {
   const nameMsg = name ? '' : '请填写名字', textMsg = textual && !text.trim() ? '请填写内容' : '';
   snipErr(snipNameIn, snipNameErr, nameMsg);
   snipErr(snipTextIn, snipTextErr, textMsg);
-  if (nameMsg || textMsg) return (nameMsg ? snipNameIn : snipTextIn).focus();
+  syncSnipKw();
+  const kwBad = !snipKwErr.hidden;
+  if (nameMsg || kwBad || textMsg) return (nameMsg ? snipNameIn : kwBad ? snipKwIn : snipTextIn).focus();
+  const keyword = snipKwIn.value.trim() || null, auto = !!keyword && textual && snipAutoIn.checked;
   const { mode, id } = snipFor, changed = textual ? snippetTextChange(text, snipFor.text, snipTextIn.readOnly) : null;
   snipSaving = true;
   try {
-    if (mode === 'new') await createSnippet(name, text);
-    else if (mode === 'edit') await updateSnippet(id!, name, changed);
+    if (mode === 'new') await createSnippet(name, text, keyword, auto);
+    else if (mode === 'edit') await updateSnippet(id!, name, changed, keyword, auto);
     else {
       // 存为片段复制原记录；内容改过再改一次
-      const nid = await saveSnippet(id!, name);
+      const nid = await saveSnippet(id!, name, keyword, auto);
       // 片段已建好：对话框改为编辑这一条，改内容失败后重试不会再建一条
       snipFor = { mode: 'edit', id: nid, text: snipFor.text };
       $('#snip-title').textContent = '编辑片段';
       $('#snipSubmit').textContent = '保存修改';
       if (changed !== null) {
         try {
-          await updateSnippet(nid, name, changed);
+          await updateSnippet(nid, name, changed, keyword, auto);
         } catch (e) {
           const err = e as AppError;
           snipErr(snipTextIn, snipTextErr, `片段已存好，但内容没有改成：${err.message}`);
@@ -3563,19 +3696,32 @@ async function submitSnippet() {
       }
     }
   } catch (e) {
-    // 后端再校验一遍（名字为空、超长，内容为空）：写在对应输入框下方，其余错误走提示条
-    const err = e as AppError, at = err.message.includes('名字') ? 'name' : err.message.includes('内容') ? 'text' : null;
-    if (at === 'name') snipErr(snipNameIn, snipNameErr, err.message);
-    if (at === 'text') snipErr(snipTextIn, snipTextErr, err.message);
-    if (at) (at === 'name' ? snipNameIn : snipTextIn).focus();
-    else toast(err.message);
+    // 后端再校验一遍：写在对应控件下方，其余错误走提示条。先认关键词再认自动展开（重名的提示里带着别的片段名字，什么字都可能有）
+    const err = e as AppError, m = err.message;
+    const at = m.startsWith('关键词') ? 'kw' : m.includes('自动展开') ? 'auto' : m.includes('名字') ? 'name' : m.includes('内容') ? 'text' : null;
+    if (at === 'auto') {
+      snipAutoNote.className = 'err';
+      snipAutoNote.textContent = m;
+      snipAutoIn.focus();
+    } else if (at === 'kw') {
+      snipErr(snipKwIn, snipKwErr, m);
+      snipKwHelp.hidden = true;
+      snipKwIn.focus();
+    } else if (at) {
+      if (at === 'name') snipErr(snipNameIn, snipNameErr, m);
+      else snipErr(snipTextIn, snipTextErr, m);
+      (at === 'name' ? snipNameIn : snipTextIn).focus();
+    } else toast(m);
     return;
   } finally {
     snipSaving = false;
   }
   closeSnippet();
   if (dlg.open) snipNote.textContent = `已新建片段“${name}”，在面板的“片段”分类里`;
-  else toast(mode === 'edit' ? '片段已更新' : mode === 'new' ? `已新建片段“${name}”，搜索这个名字就能找到` : `已存为片段“${name}”，搜索这个名字就能找到`, { icon: 'snip' });
+  else {
+    const find = keyword ? `搜索名字或关键词 ${keyword} 就能找到` : '搜索这个名字就能找到';
+    toast(mode === 'edit' ? '片段已更新' : `${mode === 'new' ? '已新建' : '已存为'}片段“${name}”，${find}`, { icon: 'snip' });
+  }
 }
 $('#stNewSnip').addEventListener('click', () => void openSnippet('new'));
 // 片段备份（M25 规则 11）：系统的保存 / 打开窗口会抢走面板的焦点，期间失焦不隐藏（同选文件夹）；结果写在这一行里
@@ -3602,6 +3748,128 @@ $('#snipImportBtn').addEventListener('click', () => snipIo(async () => {
   if (res.imported) snipExportBtn.disabled = false;
   return importNote(res);
 }));
+
+// 从 Alfred 导入（M25 规则 16）：叠在设置上方。本机找到 Alfred 就列分组（默认全勾），找不到（Windows 一律）让用户选 .alfredsnippets；
+// 选错文件留在“没找到”的样子并写明原因。完成后列出被清空关键词的片段，同一句写进“片段备份”的说明
+const alDlg = $<HTMLDialogElement>('#alfred'), alBody = $('#alBody'), alFoot = $('#alFoot'), alfredBtn = $<HTMLButtonElement>('#alfredBtn');
+// alGen：每次打开加一，打开前发起的导入回来时不再动新的对话框
+let alScan: AlfredScan | null = null, alOff = new Set<string>(), alBusy = false, alScanning = false, alTimer = 0, alGen = 0;
+const alSel = () => alScan?.groups.filter((g) => !alOff.has(g.name)) ?? [];
+// 只重画页脚：勾选分组、导入开始与结束时不重放正文的弹入动画
+function paintAlfredFoot() {
+  const sel = alSel(), off = alBusy ? ' disabled' : '';
+  alFoot.innerHTML = alScan
+    ? `<span class="al-sum">已选 ${sel.length} 个分组</span><button class="btn" type="button" data-close>取消</button><button class="btn primary" type="button" data-a="go"${sel.length ? off : ' disabled'}>导入 ${sel.reduce((a, g) => a + g.count, 0)} 个片段</button>`
+    : `<button class="btn" type="button" data-close>取消</button><button class="btn primary" type="button" data-a="file"${off}>选择 .alfredsnippets 文件…</button>`;
+}
+function paintAlfred() {
+  if (alScan) {
+    const fix = (p: string, s: string) => (p || s ? `${p ? `前缀 <code>${esc(p)}</code>` : ''}${s ? ` 后缀 <code>${esc(s)}</code>` : ''}` : '关键词原样');
+    const auto = (n: number, a: number) => (a ? `${a === n ? '都' : `${a} 个`}允许自动展开` : '都不自动展开');
+    // 举例用列表里第一个有前缀或后缀的分组；都没有就不举例
+    const ex = alScan.groups.find((g) => g.prefix || g.suffix);
+    const exS = ex ? `：“${esc(ex.name)}”里的关键词${[ex.prefix && `前面加 ${esc(ex.prefix)}`, ex.suffix && `后面加 ${esc(ex.suffix)}`].filter(Boolean).join('、')}` : '';
+    alBody.innerHTML = `<div class="field" style="--i:0"><p class="help" style="color:var(--muted)">在这台电脑上找到了 Alfred 的片段，勾选要导入的分组：</p><p class="al-path">${esc(alScan.path.replace(/^\/Users\/[^/]+(?=\/)/, '~'))}</p></div>
+      <div class="al-groups" role="group" aria-label="Alfred 片段分组" style="--i:1">${alScan.groups.map((g) => `<label class="al-g"><span class="ck"><input type="checkbox" data-g="${esc(g.name)}"${alOff.has(g.name) ? '' : ' checked'}></span><span><b>${esc(g.name)}</b><small>${g.count} 个片段 · ${auto(g.count, g.autoCount)}</small></span><span class="al-fix">${fix(g.prefix, g.suffix)}</span></label>`).join('')}</div>
+      <p class="help" style="--i:2">关键词按“前缀 + 关键词 + 后缀”拼起来${exS}；分组名不保留。是否允许自动展开照 Alfred 里的设置。名字和内容都和已有片段一样的跳过；关键词重名的，先来的保留，后面的清空关键词照常导入。</p>`;
+  } else {
+    alBody.innerHTML = `<div class="al-none" style="--i:0"><div class="ring">${svg('file')}</div><p>没有在这台电脑上找到 Alfred 的片段</p></div>
+      <p class="help" style="--i:1">可以在装了 Alfred 的电脑上导出：Alfred 设置 → Features → Snippets，右键一个分组导出成 .alfredsnippets 文件，再在这里选它。</p>`;
+  }
+  paintAlfredFoot();
+}
+function paintAlfredDone(r: ImportReport, file?: string) {
+  alFoot.innerHTML = '<button class="btn primary" type="button" data-close>完成</button>';
+  alFoot.querySelector('button')!.focus();
+  // 一个也没导入（都已经有了）：不用成功的绿勾
+  if (!r.imported) {
+    alBody.innerHTML = `<div class="al-none" style="--i:0"><div class="ring">${svg('inbox')}</div><p>${esc(alfredNote(r, file))}</p></div>`;
+    return;
+  }
+  const head = alfredHead(r, file), tail = alfredNote(r, file).slice(head.length + 1);
+  alBody.innerHTML = `<div class="al-done" style="--i:0"><span class="okc">${svg('check')}</span><div><b>${esc(head)}</b>${tail ? `<small>${esc(tail)}</small>` : ''}</div></div>`
+    + (r.cleared.length ? `<div class="field" style="--i:1"><span class="lbl">清空了关键词的片段</span><ul class="al-list">${r.cleared.map((n) => `<li>${esc(n)}</li>`).join('')}</ul><p class="help">在面板的“片段”分类里编辑它们，换个关键词</p></div>` : '');
+}
+alfredBtn.addEventListener('click', async () => {
+  if (alScanning || alDlg.open) return;
+  alScanning = true;
+  alScan = await alfredScan().catch((e: AppError) => (void info(`读取本机 Alfred 失败 kind=${e.kind}`), null));
+  alScanning = false;
+  alGen += 1;
+  alBusy = picking = false;
+  alOff = new Set();
+  paintAlfred();
+  clearTimeout(alTimer);
+  if (!alDlg.open) alDlg.showModal();
+  syncDialogOpen();
+  void alDlg.offsetWidth;
+  alDlg.classList.add('is-shown');
+  alFoot.querySelector<HTMLButtonElement>('.primary:not(:disabled)')?.focus();
+});
+function closeAlfred() {
+  alDlg.classList.remove('is-shown');
+  clearTimeout(alTimer);
+  alTimer = window.setTimeout(() => alDlg.close(), reduced.matches ? 0 : 150);
+}
+alDlg.addEventListener('close', () => {
+  alDlg.classList.remove('is-shown');
+  if (S.shown && alfredBtn.isConnected) alfredBtn.focus({ preventScroll: true });
+});
+alDlg.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  closeAlfred();
+});
+let alDownOnBackdrop = false;
+alDlg.addEventListener('pointerdown', (e) => (alDownOnBackdrop = e.target === alDlg));
+alBody.addEventListener('change', (e) => {
+  const g = (e.target as HTMLInputElement).dataset.g;
+  if (g === undefined) return;
+  if ((e.target as HTMLInputElement).checked) alOff.delete(g);
+  else alOff.add(g);
+  paintAlfredFoot();
+});
+// 导入勾选的本机分组，或选一个文件导入；选文件、导入期间失焦不隐藏（picking）。失败（如选错文件）留在原状态，正文末尾写明原因
+async function runAlfred(file: boolean) {
+  const gen = alGen, live = () => gen === alGen;
+  alBusy = true;
+  paintAlfredFoot();
+  alBody.querySelector('.err')?.remove();
+  picking = true;
+  syncDialogOpen();
+  let done = false;
+  try {
+    const path = file ? await pickAlfredFile() : null;
+    if (live() && (!file || path)) {
+      const r = await alfredImport(alSel().map((g) => g.name), path);
+      const name = path ? (path.split(/[\\/]/).pop() ?? path) : undefined;
+      snipIoNote.textContent = alfredNote(r, name);
+      if (r.imported) snipExportBtn.disabled = false;
+      done = true;
+      if (live() && alDlg.open) paintAlfredDone(r, name);
+    }
+  } catch (e) {
+    if (!live()) return;
+    const p = document.createElement('p');
+    p.className = 'err';
+    p.textContent = `导入失败：${(e as AppError).message ?? String(e)}`;
+    alBody.append(p);
+  } finally {
+    if (live()) {
+      alBusy = false;
+      picking = false;
+      syncDialogOpen();
+    }
+  }
+  if (!done && live() && alDlg.open) {
+    paintAlfredFoot();
+    alFoot.querySelector<HTMLButtonElement>('.primary:not(:disabled)')?.focus();
+  }
+}
+alDlg.addEventListener('click', (e) => {
+  const t = e.target as Element, a = t.closest<HTMLElement>('[data-a]')?.dataset.a;
+  if (a) void runAlfred(a === 'file');
+  else if (t.closest('[data-close]') || (t === alDlg && alDownOnBackdrop)) closeAlfred();
+});
 
 // —— 首次启动引导（M18） ——
 // 与设置对话框同一套弹入 / 150ms 收起。每步一个 .dlg-body，切步时新显示的那个重放 rowIn。
@@ -3733,6 +4001,10 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
   win.dataset.shown = 'true';
   q.value = '';
   q.focus();
+  // 片段快捷键唤起：停在“片段”分类，搜索框清空，不记成用户的分类（M25 规则 13）；
+  // 别的方式唤起（含淡出途中重新唤起）回到用户记住的分类
+  if (trigger === 'snippets') setFilter('snip', true, true);
+  else if (fmemo.byHotkey) setFilter(fmemo.remembered, true);
   // 隐藏期间不刷新相对时间与分组，唤起时补一次。启动后第一次唤起与之后一样即时：列表在启动时已渲染好，
   // 不再播 720 ms 首次编排（原型的首次编排让列表晚 260 ms 才出现，像“先空白再加载”）
   // 空查询同步完成，runSearch 里已按当前宽度与时刻重绘频谱；这里只让光束直接落位、不滑
@@ -3748,6 +4020,8 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
 // 一次隐藏可能收到两次 panel-hidden，这里只写状态，重复调用无副作用
 const hidden = () => {
   S.shown = false;
+  // 片段快捷键带进的“片段”不跨隐藏保留：后端隐藏时已复位标志，这里切回用户记住的分类（M25 规则 13）
+  if (fmemo.byHotkey) setFilter(fmemo.remembered, true);
   S.openSet = null;
   syncTaskTimer();
   // 分割状态不跨唤起保留
@@ -3921,9 +4195,18 @@ await attachConsole();
 await onPanelShown(({ t0, trigger }) => shown(t0, trigger));
 await onPanelHidden(hidden);
 await onPanelHideRequested(hide);
-await onRecordAdded((s) => handlers.added(s));
-await onRecordUpdated((s) => handlers.updated(s));
-await onRecordsRemoved((ids) => handlers.removed(ids));
+await onRecordAdded((s) => {
+  handlers.added(s);
+  if (dlg.open) paintAutoHelp();
+});
+await onRecordUpdated((s) => {
+  handlers.updated(s);
+  if (dlg.open) paintAutoHelp();
+});
+await onRecordsRemoved((ids) => {
+  handlers.removed(ids);
+  if (dlg.open) paintAutoHelp();
+});
 // 面板翻译的增量（截图翻译的 id 为 null）；只接进行中的那条，结果先于最后一段到达时不把完成态改回翻译中
 await onTranslateDelta(({ id, lang, engine, text }) => {
   if (id === null || trs.get(id)?.state !== 'busy' || staleDelta(engine, trReq.get(id)?.want)) return;
@@ -4036,10 +4319,35 @@ await onShotNeedPermission(({ pane, mode }) =>
 // 只认面板有焦点时的按键：失焦时后端不发到这里，这里再防一道
 const hkOn = (el: Element) => document.activeElement === el && document.hasFocus();
 const hkOpts = [[shotKey, '截图', 'shot'], [recKey, '录屏', 'rec'], [trKey, '翻译', 'translate'], [pinsKey, '贴图', 'pins'], [lineKey, '便签', 'line'], [beltKey, '传送带', 'belt'],
-  [beltBackKey, '退回', 'beltBack'], [mixerKey, '搅拌机', 'mixer'], [memeKey, '表情包', 'meme'], [editKey, '改字', 'edit']] as const;
+  [beltBackKey, '退回', 'beltBack'], [mixerKey, '搅拌机', 'mixer'], [memeKey, '表情包', 'meme'], [editKey, '改字', 'edit'], [snippetKey, '片段', 'snippets']] as const;
 await onHotkeyPressed((role) => {
   // 被自己的全局快捷键拦下的组合也算收到了主键，松开修饰键时不报“没收到组合键”
   hotkeyGot = true;
+  // 片段快捷键（M25 规则 13）：面板可见时后端发到这里。录制框聚焦时写入或提示冲突；设置、确认框、片段对话框开着时不动；
+  // 已在“片段”分类时隐藏面板（同唤起快捷键是开关），否则切到“片段”，保留已打的字
+  if (role === 'snippets') {
+    const other = hkOpts.find(([f]) => f !== snippetKey && hkOn(f.input));
+    // 录制框聚焦时连按两下修饰键：它自己的 keydown 也录到了同一个值，这里再记一次无妨；别的录制框录不了这种形式，不报相同
+    if (hkOn(snippetKey.input)) snippetKey.record(S.settings.snippetHotkey);
+    else if (isDoubleTap(S.settings.snippetHotkey) && (hkOn(hotkeyIn) || other)) return;
+    else if (hkOn(hotkeyIn)) setHotkeyHelp('不能与片段快捷键相同', true);
+    else if (other) other[0].setHelp(`${other[1]}快捷键不能与片段快捷键相同`, true);
+    else if (keepDlgs.some((d) => d.open)) return;
+    else if (S.filter === 'snip') hide();
+    else {
+      setFilter('snip', true, true);
+      q.focus();
+    }
+    return;
+  }
+  // 停在片段快捷键带进的“片段”时按唤起快捷键（M25 规则 13）：切回用户记住的分类，保留已打的字；
+  // 前端这边刚由用户换过分类（标志还没同步到后端）就照常隐藏
+  if (role === 'back') {
+    if (!fmemo.byHotkey) return hide();
+    setFilter(fmemo.remembered, true);
+    q.focus();
+    return;
+  }
   if (role !== 'panel') {
     const [self, name] = hkOpts.find((o) => o[2] === role)!;
     const other = hkOpts.find(([f]) => f !== self && hkOn(f.input));
@@ -4118,6 +4426,7 @@ paintPause();
 // ponytail: 快照之后、返回之前被删除的记录会被快照带回，下次 records-removed 或重启时消失
 for (const r of b.records) if (!S.records.has(r.id)) S.records.set(r.id, r);
 S.filter = FILTERS.some(([k]) => k === b.settings.lastFilter) ? (b.settings.lastFilter as Filter) : 'all';
+fmemo = { remembered: S.filter, byHotkey: false };
 if (b.settings.appearance === 'system') delete root.dataset.theme;
 else root.dataset.theme = b.settings.appearance;
 root.dataset.material = b.platform.material;

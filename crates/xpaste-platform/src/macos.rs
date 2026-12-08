@@ -81,6 +81,18 @@ unsafe extern "C" {
 const AX_POINT: u32 = 1;
 const AX_SIZE: u32 = 2;
 
+// HIToolbox（由 Carbon 伞框架导出）：安全输入、当前输入源（M25 规则 14）。TISInputSourceRef 是 CFType
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+    fn TISCopyCurrentKeyboardInputSource() -> Option<NonNull<CFType>>;
+    fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> *const c_void;
+    static kTISPropertyInputSourceType: Option<&'static CFString>;
+    static kTISTypeKeyboardInputMode: Option<&'static CFString>;
+    static kTISPropertyInputModeID: Option<&'static CFString>;
+    static kTISPropertyInputSourceID: Option<&'static CFString>;
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
@@ -1291,15 +1303,16 @@ pub fn paste(_target: Option<isize>) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Command、Option、Shift、Control 中有没有按着的（M26 规则 18）。
-pub(crate) fn modifiers_down() -> bool {
+/// 实体键盘上 Command、Option、Shift、Control 中有没有按着的（M26 规则 18、M25 规则 14）。
+/// 只看硬件状态：合并的会话状态会带上我们刚发出的 ⌘V 的 Command，粘贴后等它松开会一直等到超时。
+pub fn modifiers_down() -> bool {
     let mask = CGEventFlags::MaskCommand
         | CGEventFlags::MaskAlternate
         | CGEventFlags::MaskShift
         | CGEventFlags::MaskControl;
-    // kCGEventSourceStateCombinedSessionState = 0
+    // kCGEventSourceStateHIDSystemState = 1
     // SAFETY: 纯查询，无指针参数
-    unsafe { CGEventSourceFlagsState(0) & mask.0 != 0 }
+    unsafe { CGEventSourceFlagsState(1) & mask.0 != 0 }
 }
 
 /// 向前台应用发 ⌘C，标志显式只带 Command（不叠上还按着的 ⌥⇧）。调用方已查过辅助功能权限。
@@ -1776,6 +1789,205 @@ fn is_v_key(event: &objc2_app_kit::NSEvent) -> bool {
     };
     let chars = chars.to_string();
     chars.eq_ignore_ascii_case("v") || (!chars.is_ascii() && event.keyCode() == KVK_ANSI_V)
+}
+
+/// 连按两下修饰键的监听（M25 规则 13）：全局监听加本进程的本地监听，丢弃时都卸掉。
+pub struct DoubleTapWatch {
+    _global: PasteKeyWatch,
+    _local: Option<PasteKeyWatch>,
+}
+
+/// 连按两下 `key` 时调 `on_tap`（第二次按下时）。全局监听收不到发给 xPaste 自己窗口的事件，
+/// 再装一个本地监听，事件原样放行。左右两侧算同一个键；按下别的键作废。只判断修饰键，不记录任何按键。
+/// 必须在主线程调，回调也在主线程上来；没有辅助功能权限或不在主线程时返回 None。
+pub fn watch_double_tap(
+    key: xpaste_core::TapMod,
+    on_tap: impl Fn() + Send + Sync + 'static,
+) -> Option<DoubleTapWatch> {
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+    objc2::MainThreadMarker::new()?;
+    if !accessibility_trusted() {
+        return None;
+    }
+    let tap = std::rc::Rc::new(std::cell::RefCell::new(crate::DoubleTap::new(key)));
+    let on_tap = std::rc::Rc::new(on_tap);
+    let feed = move |event: &NSEvent| {
+        // ⌘ 右左、⇧ 左右、⌥ 左右、⌃ 左右的 keyCode；Caps Lock、Fn 也走 FlagsChanged，当作别的键
+        const MOD_KEYS: [u16; 8] = [54, 55, 56, 60, 58, 61, 59, 62];
+        let mut tap = tap.borrow_mut();
+        let fired = match event.r#type() {
+            NSEventType::FlagsChanged if MOD_KEYS.contains(&event.keyCode()) => {
+                let f = event.modifierFlags();
+                let held = crate::Mods {
+                    cmd: f.contains(NSEventModifierFlags::Command),
+                    ctrl: f.contains(NSEventModifierFlags::Control),
+                    shift: f.contains(NSEventModifierFlags::Shift),
+                    alt: f.contains(NSEventModifierFlags::Option),
+                };
+                tap.mods(held, (event.timestamp() * 1000.0) as u64)
+            }
+            _ => {
+                tap.other();
+                false
+            }
+        };
+        drop(tap);
+        if fired {
+            on_tap();
+        }
+    };
+    let feed = std::rc::Rc::new(feed);
+    let mask = NSEventMask::FlagsChanged | NSEventMask::KeyDown;
+    let f = feed.clone();
+    let global = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit 传来的事件在回调期间有效
+        f(unsafe { event.as_ref() });
+    });
+    let Some(global) = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global) else {
+        log::warn!("连按修饰键全局监听安装失败");
+        return None;
+    };
+    let local = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit 传来的事件在回调期间有效
+        feed(unsafe { event.as_ref() });
+        // 原样交还，不吞掉事件
+        event.as_ptr()
+    });
+    // SAFETY: 处理块总是返回传进来的有效事件
+    let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+    if local.is_none() {
+        log::warn!("连按修饰键本地监听安装失败");
+    }
+    Some(DoubleTapWatch {
+        _global: PasteKeyWatch(global),
+        _local: local.map(PasteKeyWatch),
+    })
+}
+
+/// 自动展开的打字监听句柄，丢弃时卸掉；和粘贴键监听是同一种全局监听（M25 规则 14）。
+pub type TypingWatch = PasteKeyWatch;
+
+/// 本进程发的退格、方向键带的标记（`kCGEventSourceUserData`，"xpex"），打字监听据此认出不是用户按的
+const EXPAND_MARK: i64 = 0x7870_6578;
+
+/// 监听别的应用里的打字（M25 规则 14）：按键映射成 `KeyInput` 交给 `on_key`，鼠标按下给 `Reset`。
+/// 全局监听收不到发给 xPaste 自己窗口的事件；开了安全输入（密码框）时也收不到按键。
+/// 必须在主线程调，回调也在主线程上来；没有辅助功能权限或不在主线程时返回 None。
+pub fn watch_typing(
+    on_key: impl Fn(crate::KeyInput) + Send + Sync + 'static,
+) -> Option<TypingWatch> {
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+    objc2::MainThreadMarker::new()?;
+    if !accessibility_trusted() {
+        return None;
+    }
+    let handler = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit 传来的事件在回调期间有效
+        let event = unsafe { event.as_ref() };
+        let input = if event.r#type() != NSEventType::KeyDown {
+            crate::KeyInput::Reset
+        } else if event.CGEvent().is_some_and(|e| {
+            CGEvent::integer_value_field(Some(&e), CGEventField::EventSourceUserData) == EXPAND_MARK
+        }) {
+            crate::KeyInput::Ignore
+        } else {
+            let f = event.modifierFlags();
+            let chars = event
+                .characters()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            crate::mac_key_input(
+                event.keyCode(),
+                f.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control),
+                f.contains(NSEventModifierFlags::Option),
+                &chars,
+            )
+        };
+        on_key(input);
+    });
+    let token = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+        NSEventMask::KeyDown
+            | NSEventMask::LeftMouseDown
+            | NSEventMask::RightMouseDown
+            | NSEventMask::OtherMouseDown,
+        &handler,
+    );
+    if token.is_none() {
+        log::warn!("打字监听安装失败");
+    }
+    token.map(PasteKeyWatch)
+}
+
+/// 向前台应用连发 `n` 次某个键（按下、松开），不带修饰键（用户还按着 Shift 也不叠上），带上本进程的标记。
+/// 须在主线程调用。
+fn send_plain_key(key: u16, n: usize) -> Result<(), PlatformError> {
+    for _ in 0..n {
+        for down in [true, false] {
+            let event = CGEvent::new_keyboard_event(None, key, down)
+                .ok_or_else(|| PlatformError::Clipboard("创建按键事件失败".into()))?;
+            CGEvent::set_flags(Some(&event), CGEventFlags(0));
+            CGEvent::set_integer_value_field(
+                Some(&event),
+                CGEventField::EventSourceUserData,
+                EXPAND_MARK,
+            );
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        }
+    }
+    Ok(())
+}
+
+/// 发 `n` 次退格（`kVK_Delete` = 51），删掉用户打的关键词（M25 规则 14）。须在主线程调用。
+pub fn send_backspaces(n: usize) -> Result<(), PlatformError> {
+    send_plain_key(51, n)
+}
+
+/// 发 `n` 次左方向键（`kVK_LeftArrow` = 123），把光标挪到 `{cursor}` 处（M25 规则 15）。须在主线程调用。
+pub fn send_left(n: usize) -> Result<(), PlatformError> {
+    send_plain_key(123, n)
+}
+
+/// 安全输入（密码框等）开着没有：开着时不展开（M25 规则 14）。
+pub fn secure_input_on() -> bool {
+    // SAFETY: 无参数的只读查询
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+/// 读当前键盘输入源的一个字符串属性。TIS 要在主线程上调（macOS 14 起在别的线程上调会断言），
+/// 不在主线程时返回 None。
+fn input_source_prop(key: Option<&'static CFString>) -> Option<String> {
+    objc2::MainThreadMarker::new()?;
+    // SAFETY: Copy 规则返回 +1 引用，交给 CFRetained 释放
+    let src = unsafe { CFRetained::from_raw(TISCopyCurrentKeyboardInputSource()?) };
+    // SAFETY: Get 规则，返回值由 src 持有，src 存活期间有效；这几个属性都是 CFString
+    let v = unsafe { TISGetInputSourceProperty(&src, key?) };
+    // SAFETY: 同上，v 非空时是 CFStringRef
+    (!v.is_null()).then(|| unsafe { &*v.cast::<CFString>() }.to_string())
+}
+
+/// 当前输入源是不是中文等输入法的“组字”模式（M25 规则 14）：组字时打的字母不是最终的字，不展开。
+/// 判断规则见 `ime_mode_composing`。须在主线程调用（打字监听的回调就在主线程），不在主线程时返回 false。
+/// 中文输入法里按 Shift 切成的英文模式，模式 ID 可能不变，区分不出来，待真机验收。
+pub fn ime_composing_likely() -> bool {
+    // SAFETY: 读 HIToolbox 导出的常量
+    let (ty_key, mode_ty, mode_key) = unsafe {
+        (
+            kTISPropertyInputSourceType,
+            kTISTypeKeyboardInputMode,
+            kTISPropertyInputModeID,
+        )
+    };
+    let is_mode =
+        mode_ty.is_some_and(|m| input_source_prop(ty_key).is_some_and(|t| t == m.to_string()));
+    is_mode && input_source_prop(mode_key).is_some_and(|id| crate::ime_mode_composing(true, &id))
+}
+
+/// 当前输入源的模式 ID（没有就用输入源 ID），给调试日志看输入法检测对不对。不是用户内容。
+/// 须在主线程调用，不在主线程时返回 None。
+pub fn input_mode_id() -> Option<String> {
+    // SAFETY: 读 HIToolbox 导出的常量
+    let (mode_key, id_key) = unsafe { (kTISPropertyInputModeID, kTISPropertyInputSourceID) };
+    input_source_prop(mode_key).or_else(|| input_source_prop(id_key))
 }
 
 /// 未授权时先请求系统授权对话框（无 TCC 记录时弹出并把本应用加入列表），再打开系统设置的

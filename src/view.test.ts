@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import type { RecordSummary } from './api/types.ts';
 import { rel, type Filter } from './format.ts';
 import {
-  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groupOf, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, rangeIds, snippetTextChange, tabFilters, visible,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, filterMemo, groupOf, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, kwRank, pruneMulti, putOrder, rangeIds, snippetTextChange, tabFilters, visible,
 } from './view.ts';
 
 const mk = (id: number, over: Partial<RecordSummary>): RecordSummary => ({
   id, kind: 'text', title: '', app: null, copiedAt: 0, uses: 0, pinned: false,
-  size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, lines: null, url: null, fileCount: null, meme: null, qrCount: 0, ...over,
+  size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, snippetKeyword: null, snippetAuto: false, lines: null, url: null, fileCount: null, meme: null, qrCount: 0, ...over,
 });
 
 test('visible：分类 ∩ 搜索 → 置顶优先、时间倒序', () => {
@@ -72,6 +72,16 @@ test('ensureSelection 选中项被过滤掉时回到第一条', () => {
   assert.equal(ensureSelection([mk(5, {})], 9), 5);
   assert.equal(ensureSelection([mk(5, {})], 5), 5);
   assert.equal(ensureSelection([], 5), null);
+});
+
+test('filterMemo：片段快捷键带进的“片段”不记住，用户自己切分类才记住（M25 规则 13）', () => {
+  const m0 = { remembered: 'all' as Filter, byHotkey: false };
+  const m1 = filterMemo(m0, 'snip', true);
+  assert.deepEqual(m1, { remembered: 'all', byHotkey: true });
+  // 用户自己切走又点回“片段”：这时是用户的选择，记住
+  const m2 = filterMemo(m1, 'text', false);
+  assert.deepEqual(m2, { remembered: 'text', byHotkey: false });
+  assert.deepEqual(filterMemo(m2, 'snip', false), { remembered: 'snip', byHotkey: false });
 });
 
 test('cycleFilter 循环 9 个分类（没有表情包分类时）', () => {
@@ -207,4 +217,15 @@ test('collageable：至少两条且全是图片（M09 规则 8）', () => {
   assert.equal(collageable([img(1), img(2)]), true);
   assert.equal(collageable([img(1)]), false);
   assert.equal(collageable([img(1), mk(2, {})]), false);
+});
+
+test('关键词完全匹配排第一、前缀其次，不分大小写（M25 规则 12）', () => {
+  const a = mk(1, { snippetBody: 'x', snippetKeyword: 'hsnf', copiedAt: 9 });
+  const b = mk(2, { snippetBody: 'x', snippetKeyword: 'hsn', copiedAt: 1 });
+  const c = mk(3, { snippetBody: 'x', snippetKeyword: null, copiedAt: 99 });
+  const out = visible(new Map([[1, a], [2, b], [3, c]]), 'snip', new Set([1, 2, 3]), 0, 'HSN').map((r) => r.id);
+  assert.deepEqual(out, [2, 1, 3]);
+  assert.equal(kwRank(b, 'hsn'), 0); assert.equal(kwRank(a, 'hs'), 1); assert.equal(kwRank(c, 'hs'), 2); assert.equal(kwRank(a, ''), 2);
+  // 没有搜索词时照旧按时间
+  assert.deepEqual(visible(new Map([[1, a], [2, b], [3, c]]), 'snip', null, 0).map((r) => r.id), [3, 1, 2]);
 });

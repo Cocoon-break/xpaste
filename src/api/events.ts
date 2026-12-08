@@ -4,7 +4,7 @@ import type { RecordSummary, Settings, TranslateDelta } from './types';
 export const PANEL_SHOWN = 'panel-shown';
 
 /** `trigger`：唤起来源；托盘单击按鼠标时长进入，其余按键盘时长。 */
-export type PanelShown = { t0: number | null; trigger: 'hotkey' | 'tray' | 'relaunch' };
+export type PanelShown = { t0: number | null; trigger: 'hotkey' | 'tray' | 'relaunch' | 'snippets' };
 export const onPanelShown = (cb: (p: PanelShown) => void): Promise<UnlistenFn> =>
   listen<PanelShown>(PANEL_SHOWN, (e) => cb(e.payload));
 
@@ -20,7 +20,8 @@ export const onPanelHideRequested = (cb: () => void): Promise<UnlistenFn> => lis
 /** 引导或对话框打开时按下快捷键，面板保持显示：`panel` 唤起（引导据此推进），`shot` 截图、`rec` 录屏、`edit` 改字、`translate` 翻译（只在对话框开着且面板有焦点时发）。 */
 export const HOTKEY_PRESSED = 'hotkey-pressed';
 
-export type HotkeyRole = 'panel' | 'shot' | 'rec' | 'edit' | 'translate' | 'meme' | 'pins';
+/** `back`：停在片段快捷键带进的“片段”时按了唤起快捷键，切回用户记住的分类（M25 规则 13） */
+export type HotkeyRole = 'panel' | 'back' | 'shot' | 'rec' | 'edit' | 'translate' | 'meme' | 'pins' | 'snippets';
 export const onHotkeyPressed = (cb: (role: HotkeyRole) => void): Promise<UnlistenFn> =>
   listen<HotkeyRole>(HOTKEY_PRESSED, (e) => cb(e.payload));
 

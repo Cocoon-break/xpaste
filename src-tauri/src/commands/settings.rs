@@ -211,6 +211,8 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
         ("editEnabled", old.edit_enabled != new.edit_enabled),
         ("editHotkey", old.edit_hotkey != new.edit_hotkey),
         ("editMode", old.edit_mode != new.edit_mode),
+        ("snippetHotkey", old.snippet_hotkey != new.snippet_hotkey),
+        ("autoExpand", old.auto_expand != new.auto_expand),
         (
             "beltBackHotkey",
             old.belt_back_hotkey != new.belt_back_hotkey,
@@ -262,6 +264,7 @@ fn hotkeys_changed(changed: &[&str]) -> bool {
         "memeEnabled",
         "editHotkey",
         "editEnabled",
+        "snippetHotkey",
     ]
     .iter()
     .any(|k| changed.contains(k))
@@ -384,6 +387,7 @@ pub fn save_settings(
         mixer_hotkey,
         meme_hotkey,
         edit_hotkey,
+        snippet_hotkey,
     ) = (
         settings.hotkey.clone(),
         settings.shot_hotkey.clone(),
@@ -395,6 +399,7 @@ pub fn save_settings(
         settings.effective_mixer_hotkey().to_owned(),
         settings.effective_meme_hotkey().to_owned(),
         settings.effective_edit_hotkey().to_owned(),
+        settings.snippet_hotkey.clone(),
     );
     let (belt_on, belt_auto) = {
         let s = state.settings();
@@ -421,6 +426,7 @@ pub fn save_settings(
         mixer_missing,
         meme_missing,
         edit_missing,
+        snippets_missing,
     ) = crate::hotkey::unregistered(
         &app,
         &shot_hotkey,
@@ -432,6 +438,7 @@ pub fn save_settings(
         &mixer_hotkey,
         &meme_hotkey,
         &edit_hotkey,
+        &snippet_hotkey,
     );
     let action = hotkey_action(
         hotkeys_changed(&changed),
@@ -444,7 +451,8 @@ pub fn save_settings(
             || belt_missing
             || mixer_missing
             || meme_missing
-            || edit_missing,
+            || edit_missing
+            || snippets_missing,
     );
     log::info!("设置已保存 changed=[{}]", changed.join(", "));
     // 设置已持久化并生效：以下步骤失败不回滚、不算保存失败（都只记日志）
@@ -474,6 +482,7 @@ pub fn save_settings(
                         mixer: &mixer_hotkey,
                         meme: &meme_hotkey,
                         edit: &edit_hotkey,
+                        snippets: &snippet_hotkey,
                     }
                 ),
                 Err(AppError::HotkeyTaken)
@@ -491,6 +500,8 @@ pub fn save_settings(
         };
         crate::belt::configure(&app, on, auto);
     }
+    // 自动展开：总开关变了按需装卸打字监听（M25 规则 14）
+    crate::expand::configure(&app);
     // 搅拌机：总开关关掉时直接倒掉收起
     {
         let on = state.settings().mixer_enabled;
@@ -743,6 +754,46 @@ mod tests {
         }
     }
 
+    /// 片段快捷键是免费功能：不含晾衣绳的版本里设成 Pro 快捷键的默认组合照常保存，隐藏的 Pro 快捷键让出；
+    /// 含的版本照常报冲突（由排在前面校验的 Pro 快捷键报）。
+    #[test]
+    fn snippet_hotkey_takes_hidden_pro_hotkeys() {
+        let cases = [
+            ("Alt+Shift+N", crate::line::enabled(), "便签"),
+            ("Alt+Shift+B", crate::belt::enabled(), "传送带"),
+            ("Alt+Shift+Z", crate::belt::enabled(), "退回"),
+            ("Alt+Shift+M", crate::mixer::enabled(), "搅拌机"),
+            ("Alt+Shift+E", crate::meme::enabled(), "表情包"),
+            ("Alt+Shift+G", crate::hotkey::edit_enabled(), "改字"),
+        ];
+        for (key, pro, label) in cases {
+            let state = normalized_state();
+            let new = Settings {
+                snippet_hotkey: key.into(),
+                ..Settings::default()
+            };
+            let r = commit_settings(&state, new, |_| Ok(()));
+            if pro {
+                assert_eq!(
+                    r.unwrap_err().to_string(),
+                    format!("{label}快捷键不能与片段快捷键相同")
+                );
+            } else {
+                r.unwrap();
+                let s = state.store().load_settings();
+                let pro_key = match label {
+                    "便签" => &s.line_hotkey,
+                    "传送带" => &s.belt_hotkey,
+                    "退回" => &s.belt_back_hotkey,
+                    "搅拌机" => &s.mixer_hotkey,
+                    "表情包" => &s.meme_hotkey,
+                    _ => &s.edit_hotkey,
+                };
+                assert_eq!((s.snippet_hotkey.as_str(), pro_key.as_str()), (key, ""));
+            }
+        }
+    }
+
     /// 同真实启动：内存里的设置已整理过配方列表（含 Pro 的构建会补齐自带配方），比较“改了哪些字段”时才不会多出配方
     fn normalized_state() -> AppState {
         let state = AppState::for_test();
@@ -871,6 +922,19 @@ mod tests {
                 "lineHotkey"
             ]
         );
+    }
+
+    #[test]
+    fn snippet_fields_are_tracked() {
+        let old = Settings::default();
+        let new = Settings {
+            snippet_hotkey: "Alt+Shift+K".into(),
+            auto_expand: true,
+            ..Settings::default()
+        };
+        assert_eq!(changed_fields(&old, &new), ["snippetHotkey", "autoExpand"]);
+        assert!(hotkeys_changed(&["snippetHotkey"]));
+        assert!(!hotkeys_changed(&["autoExpand"]));
     }
 
     #[test]
@@ -1134,10 +1198,9 @@ mod tests {
         tauri::test::mock_builder()
             .manage(AppState::for_test())
             .invoke_handler(tauri::generate_handler![
-                // 带 AppHandle 参数的命令（含 get_record、finish_onboarding、set_dialog_open）只能用于 Wry 运行时，由 lib.rs 的 generate_handler! 编译覆盖
+                // 带 AppHandle 参数的命令（含 get_record、finish_onboarding、set_dialog_open、accessibility_granted）只能用于 Wry 运行时，由 lib.rs 的 generate_handler! 编译覆盖
                 bootstrap,
                 prune_preview,
-                crate::commands::panel::accessibility_granted,
                 crate::commands::panel::screen_capture_granted,
                 crate::commands::records::search,
                 crate::commands::records::count_unpinned,
@@ -1163,11 +1226,15 @@ pub struct HotkeyStatus {
     mixer: bool,
     meme: bool,
     edit: bool,
+    snippets: bool,
+    /// 片段快捷键是连按两下修饰键、却没有辅助功能权限（M25 规则 13）
+    #[serde(rename = "snippetsPerm")]
+    snippets_perm: bool,
 }
 
 #[tauri::command]
 pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus {
-    let (shot, rec, tr, pins, line, belt, mixer, meme, edit) = {
+    let (shot, rec, tr, pins, line, belt, mixer, meme, edit, snippets) = {
         let s = state.settings();
         (
             s.shot_hotkey.clone(),
@@ -1179,11 +1246,14 @@ pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus
             s.effective_mixer_hotkey().to_owned(),
             s.effective_meme_hotkey().to_owned(),
             s.effective_edit_hotkey().to_owned(),
+            s.snippet_hotkey.clone(),
         )
     };
-    let (shot, rec, translate, pins, line, belt, mixer, meme, edit) = crate::hotkey::unregistered(
-        &app, &shot, &rec, &tr, &pins, &line, &belt, &mixer, &meme, &edit,
-    );
+    let snippets_perm = crate::hotkey::double_tap_needs_perm(&snippets);
+    let (shot, rec, translate, pins, line, belt, mixer, meme, edit, snippets) =
+        crate::hotkey::unregistered(
+            &app, &shot, &rec, &tr, &pins, &line, &belt, &mixer, &meme, &edit, &snippets,
+        );
     HotkeyStatus {
         panel: crate::tray::hotkey_failed(),
         shot,
@@ -1195,5 +1265,7 @@ pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus
         mixer,
         meme,
         edit,
+        snippets,
+        snippets_perm,
     }
 }

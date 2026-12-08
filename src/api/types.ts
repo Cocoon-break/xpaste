@@ -106,6 +106,10 @@ export interface Settings {
   memeLastTextStyle: string;
   memeLastTextPos: string;
   memeMoreOpen: boolean;
+  /** 打开面板并切到“片段”的全局快捷键；'' 表示不启用，默认不设（M25 规则 13） */
+  snippetHotkey: string;
+  /** 允许自动展开片段关键词的总开关，默认关（M25 规则 14） */
+  autoExpand: boolean;
 }
 
 /** 搅拌机的配方；builtin 是自带配方的键名，自定义的为 null */
@@ -156,6 +160,8 @@ export interface RecordSummary {
   ocrState: number;
   /** 不为 null 即片段，值是列表第二行的摘要（M25 规则 10） */
   snippetBody: string | null;
+  snippetKeyword: string | null;
+  snippetAuto: boolean;
   /** 文本、代码的行数；链接的地址；文件记录的文件个数（M27 规则 4 的单行补充）。
    *  文件个数不叫 files：`RecordDetail.files` 是文件列表 */
   lines: number | null;
@@ -241,6 +247,7 @@ export interface AppError {
     | 'recHotkeyTaken'
     | 'translateHotkeyTaken'
     | 'pinsHotkeyTaken'
+    | 'snippetHotkeyTaken'
     | 'lineHotkeyTaken'
     | 'beltHotkeyTaken'
     | 'mixerHotkeyTaken'
@@ -382,4 +389,8 @@ export type UpdateView = { version: string; current: string; notes: string; warn
 
 /** 片段导出、导入的结果（M25 规则 11） */
 export type ExportReport = { exported: number; skipped: number };
-export type ImportReport = { imported: number; skipped: number; invalid: number };
+/** `cleared`：关键词不合规或重名、被清空的片段名字；`invalidKeywords`：其中因不合规清空的个数（M25 规则 12） */
+export type ImportReport = { imported: number; skipped: number; invalid: number; cleared: string[]; invalidKeywords: number };
+/** 本机 Alfred 的片段分组（M25 规则 16）；`autoCount` 是勾了自动展开的个数 */
+export type AlfredGroup = { name: string; count: number; autoCount: number; prefix: string; suffix: string };
+export type AlfredScan = { path: string; groups: AlfredGroup[] };

@@ -1,3 +1,4 @@
+mod alfred;
 mod assets;
 mod belt;
 mod belt_window;
@@ -9,6 +10,7 @@ mod diag;
 mod enrich;
 pub mod error;
 mod events;
+mod expand;
 mod float_drag;
 mod float_hide;
 #[cfg(debug_assertions)]
@@ -156,6 +158,7 @@ pub fn run() {
                 mixer_hotkey,
                 meme_hotkey,
                 edit_hotkey,
+                snippet_hotkey,
                 appearance,
             ) = (
                 settings.hotkey.clone(),
@@ -168,6 +171,7 @@ pub fn run() {
                 settings.effective_mixer_hotkey().to_owned(),
                 settings.effective_meme_hotkey().to_owned(),
                 settings.effective_edit_hotkey().to_owned(),
+                settings.snippet_hotkey.clone(),
                 settings.appearance,
             );
             line::configure(
@@ -220,6 +224,7 @@ pub fn run() {
                     mixer: &mixer_hotkey,
                     meme: &meme_hotkey,
                     edit: &edit_hotkey,
+                    snippets: &snippet_hotkey,
                 },
             ) {
                 log::warn!("快捷键注册失败：{e}");
@@ -235,6 +240,7 @@ pub fn run() {
                     mixer_failed,
                     meme_failed,
                     edit_failed,
+                    snippets_failed,
                 ) = hotkey::unregistered(
                     app.handle(),
                     &shot_hotkey,
@@ -246,6 +252,7 @@ pub fn run() {
                     &mixer_hotkey,
                     &meme_hotkey,
                     &edit_hotkey,
+                    &snippet_hotkey,
                 );
                 if let Some(body) = hotkey::failure_notice(
                     panel_failed,
@@ -258,6 +265,7 @@ pub fn run() {
                     mixer_failed,
                     meme_failed,
                     edit_failed,
+                    snippets_failed,
                 ) {
                     notify(app.handle(), &body);
                 }
@@ -270,6 +278,7 @@ pub fn run() {
             shot::prewarm(app.handle());
             trcard::prewarm(app.handle());
             belt::configure(app.handle(), belt_on, belt_auto);
+            expand::configure(app.handle());
             if crate::belt::enabled() {
                 belt::start(app.handle());
             }
@@ -348,7 +357,7 @@ pub fn run() {
                     if belt::back_pressed(app, shortcut) {
                         return;
                     }
-                    let (p, s, r, t, k, l, b, m, e, g) = {
+                    let (p, s, r, t, k, l, b, m, e, g, n) = {
                         let st = app.state::<AppState>();
                         let s = st.settings();
                         (
@@ -362,9 +371,10 @@ pub fn run() {
                             s.effective_mixer_hotkey().to_owned(),
                             s.effective_meme_hotkey().to_owned(),
                             s.effective_edit_hotkey().to_owned(),
+                            s.snippet_hotkey.clone(),
                         )
                     };
-                    match hotkey::role_of(shortcut, &p, &s, &r, &t, &k, &l, &b, &m, &e, &g) {
+                    match hotkey::role_of(shortcut, &p, &s, &r, &t, &k, &l, &b, &m, &e, &g, &n) {
                         Some(hotkey::Role::Panel) => {
                             panel::toggle(app, timing.then(now_unix_ms), panel::Trigger::Hotkey)
                         }
@@ -377,6 +387,7 @@ pub fn run() {
                         Some(hotkey::Role::Mixer) => mixer::hotkey_pressed(app),
                         Some(hotkey::Role::Meme) => meme::hotkey_pressed(app),
                         Some(hotkey::Role::Edit) => hotkey::edit_pressed(app),
+                        Some(hotkey::Role::Snippets) => hotkey::snippets_pressed(app),
                         None => {}
                     }
                 })
@@ -534,6 +545,7 @@ pub fn run() {
             commands::panel::hide_panel,
             commands::panel::frontend_ready,
             commands::panel::set_dialog_open,
+            commands::panel::set_snip_by_hotkey,
             commands::panel::accessibility_granted,
             commands::panel::request_accessibility,
             commands::panel::screen_capture_granted,
@@ -562,6 +574,8 @@ pub fn run() {
             commands::records::split_save,
             commands::snippets::export_snippets,
             commands::snippets::import_snippets,
+            commands::snippets::alfred_scan,
+            commands::snippets::alfred_import,
             commands::records::copy_text_plain,
             commands::records::reocr,
             commands::records::ocr_progress,
@@ -768,6 +782,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { api, .. } if rec::hold_exit(app) => api.prevent_exit(),
             // 贴图平时已延迟存盘（pins::schedule_save，⌘Q、关机不经过这里）；退出请求时再存一次兜底。录制拦下的那次不存（M23 规则 9）
             tauri::RunEvent::ExitRequested { .. } => pins::save(app),
+            tauri::RunEvent::Exit => hotkey::unwatch_double_tap(),
             _ => {}
         });
 }

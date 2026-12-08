@@ -15,12 +15,20 @@ export const memeCategory = (available: boolean, enabled: boolean, compact: bool
 /** 分类栏上的分类：全部、常用、片段、表情包 ｜ 文本……；没有表情包分类时去掉它 */
 export const tabFilters = (meme: boolean): Filter[] => FILTERS.map(([k]) => k).filter((k) => meme || k !== 'meme');
 
-/** 分类 ∩ 搜索结果（`null` 表示无搜索），常用按次数排，表情包按用过次数、上次使用排，其余片段、表情包在前，置顶优先再按时间、id 倒序。 */
+/** 片段关键词对搜索词的档次（M25 规则 12，不分大小写）：0 完全一样，1 以搜索词开头，2 其他（含没有关键词、没有搜索词） */
+export const kwRank = (r: RecordSummary, q: string): 0 | 1 | 2 => {
+  const k = r.snippetKeyword?.toLowerCase(), t = q.trim().toLowerCase();
+  return !k || !t ? 2 : k === t ? 0 : k.startsWith(t) ? 1 : 2;
+};
+
+/** 分类 ∩ 搜索结果（`null` 表示无搜索），常用按次数排，表情包按用过次数、上次使用排，其余片段、表情包在前，
+ *  片段里关键词完全对上、前缀对上的依次在前（`q` 为搜索词），置顶优先再按时间、id 倒序。 */
 export const visible = (
   records: Map<number, RecordSummary>,
   f: Filter,
   matchIds: Set<number> | null,
   min: number,
+  q = '',
 ): RecordSummary[] =>
   [...records.values()]
     .filter((r) => inFilter(r, f, min, matchIds !== null) && (matchIds === null || matchIds.has(r.id)))
@@ -29,7 +37,7 @@ export const visible = (
         ? (a, b) => b.uses - a.uses || b.copiedAt - a.copiedAt
         : f === 'meme' ? memeOrder
         : (a, b) => Number(isSnip(b)) - Number(isSnip(a)) || Number(isMeme(b)) - Number(isMeme(a)) || (isMeme(a) && isMeme(b) ? memeOrder(a, b) : 0)
-          || Number(b.pinned) - Number(a.pinned) || b.copiedAt - a.copiedAt || b.id - a.id,
+          || kwRank(a, q) - kwRank(b, q) || Number(b.pinned) - Number(a.pinned) || b.copiedAt - a.copiedAt || b.id - a.id,
     );
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
@@ -86,6 +94,13 @@ export const cycleFilter = (f: Filter, dir: 1 | -1, meme: boolean): Filter => {
   const fs = tabFilters(meme), i = fs.indexOf(f);
   return fs[(i + dir + fs.length) % fs.length];
 };
+
+/** 记住的分类：`remembered` 是用户自己选的（持久化成 lastFilter）；`byHotkey` 表示当前分类是片段快捷键带进来的 */
+export type FilterMemo = { remembered: Filter; byHotkey: boolean };
+/** 切到分类 `k` 后的记忆（M25 规则 13）：片段快捷键带进的“片段”不记住，用户自己切分类才记住（包括自己点回“片段”）。
+ * 调用方只在分类真的变了时调用 */
+export const filterMemo = (m: FilterMemo, k: Filter, byHotkey: boolean): FilterMemo =>
+  byHotkey ? { ...m, byHotkey: true } : { remembered: k, byHotkey: false };
 
 /** 异步结果的序号早于最新请求时丢弃。 */
 export const isStale = (seq: number, latest: number): boolean => seq < latest;

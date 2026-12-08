@@ -559,12 +559,95 @@ pub fn copy_selection() -> Result<bool, PlatformError> {
 }
 
 /// 按键那一刻按着的修饰键。`cmd` 在 macOS 是 ⌘，在 Windows 是 Win 键。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mods {
     pub cmd: bool,
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+}
+
+/// 自动展开监听到的一次输入（M25 规则 14）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyInput {
+    /// 打出的字（可能不止一个）
+    Chars(String),
+    /// 退格，删掉记着的最后一个字
+    Backspace,
+    /// 光标可能挪了（方向键、回车、快捷键、鼠标点击等），记着的字作废
+    Reset,
+    /// 与打字无关（修饰键本身、我们自己发的按键等）
+    Ignore,
+}
+
+/// 去掉控制字符和 AppKit 功能键私用区（U+F700–U+F8FF，方向键、F1 之类），剩下的才算打出的字。
+fn typed_chars(s: impl Iterator<Item = char>) -> KeyInput {
+    let t: String = s
+        .filter(|c| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(c))
+        .collect();
+    if t.is_empty() {
+        KeyInput::Ignore
+    } else {
+        KeyInput::Chars(t)
+    }
+}
+
+/// macOS 按键（`keyCode`、是否按着 ⌘ 或 ⌃、是否按着 ⌥、`characters`）映射成 `KeyInput`（M25 规则 14）。
+/// 带修饰键的退格（⌥⌫ 删词、⌘⌫ 删行）删的不止一个字，记着的字作废；⌥ 打出的字照常算。
+pub fn mac_key_input(key_code: u16, cmd_or_ctrl: bool, alt: bool, chars: &str) -> KeyInput {
+    match key_code {
+        51 if cmd_or_ctrl || alt => KeyInput::Reset,
+        51 => KeyInput::Backspace,
+        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return、Enter、向前删除
+        123..=126 | 115 | 119 | 116 | 121 | 53 | 48 | 36 | 76 | 117 => KeyInput::Reset,
+        _ if cmd_or_ctrl => KeyInput::Reset,
+        _ => typed_chars(chars.chars()),
+    }
+}
+
+/// Windows 低级键盘钩子的按键（虚拟键码、是否注入、是否按着 Ctrl 或 Win、是否按着 Alt、
+/// `ToUnicodeEx` 取到的字）映射成 `KeyInput`（M25 规则 14）。注入的按键是我们自己（或别的程序）发的，
+/// 不算用户打字。带修饰键的退格（Ctrl+⌫ 删词、Alt+⌫ 撤销）记着的字作废。
+pub fn windows_key_input(
+    vk: u16,
+    injected: bool,
+    ctrl_or_win: bool,
+    alt: bool,
+    ch: Option<char>,
+) -> KeyInput {
+    match vk {
+        _ if injected => KeyInput::Ignore,
+        0x08 if ctrl_or_win || alt => KeyInput::Reset,
+        0x08 => KeyInput::Backspace,
+        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return；Insert（Shift+Insert 粘贴）、
+        // Delete（删光标后的字，Shift+Delete 剪切）
+        0x25..=0x28 | 0x24 | 0x23 | 0x21 | 0x22 | 0x1B | 0x09 | 0x0D | 0x2D | 0x2E => {
+            KeyInput::Reset
+        }
+        // 修饰键本身：Shift / Ctrl / Alt、左右各一的、左右 Win
+        0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C => KeyInput::Ignore,
+        _ if ctrl_or_win => KeyInput::Reset,
+        _ => typed_chars(ch.into_iter()),
+    }
+}
+
+/// macOS 当前输入源算不算输入法的组字模式（M25 规则 14）：类型是 `kTISTypeKeyboardInputMode`，
+/// 且模式 ID 不以 `.Roman` 或 `.ABC` 结尾。系统拼音的 ID 是 `com.apple.inputmethod.SCIM.ITABC`，
+/// 所以不能按“含 ABC”排除；ABC 键盘本身是键盘布局（`com.apple.keylayout.ABC`），类型就不对。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn ime_mode_composing(is_input_mode: bool, mode_id: &str) -> bool {
+    is_input_mode && !mode_id.ends_with(".Roman") && !mode_id.ends_with(".ABC")
+}
+
+/// Windows 焦点窗口是不是密码框（M25 规则 14）：样式带 `ES_PASSWORD`（0x20），且窗口类是编辑框——
+/// `Edit`、`RichEdit20W` / `RICHEDIT50W` 等、WinForms 的 `WindowsForms10.EDIT.…`（不分大小写）。
+/// 0x20 在别的窗口类上是别的意思，所以必须同时看类名。UI Automation 认不出时的兜底。
+#[cfg(any(windows, test))]
+pub(crate) fn is_password_edit(style: u32, class: &str) -> bool {
+    const ES_PASSWORD: u32 = 0x20;
+    let c = class.to_ascii_lowercase();
+    style & ES_PASSWORD != 0
+        && (c == "edit" || c.starts_with("richedit") || c.starts_with("windowsforms10.edit."))
 }
 
 /// 只认普通的粘贴组合：macOS 是 ⌘ 单独加 V，Windows 是 Ctrl 单独加 V；键盘连发不算。
@@ -606,6 +689,81 @@ impl PasteArm {
     }
 }
 
+/// 连按两下修饰键：第一下最多按住这么久（毫秒）。建议值，真机调（M25 规则 13）
+pub const DOUBLE_TAP_HOLD_MS: u64 = 300;
+/// 连按两下修饰键：第一下松开到第二下按下最多隔这么久（毫秒）。建议值，真机调；前端录制框用同一个值
+pub const DOUBLE_TAP_GAP_MS: u64 = 350;
+
+impl From<xpaste_core::TapMod> for Mods {
+    fn from(k: xpaste_core::TapMod) -> Self {
+        use xpaste_core::TapMod::*;
+        Mods {
+            cmd: k == Command,
+            ctrl: k == Control,
+            shift: k == Shift,
+            alt: k == Alt,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TapPhase {
+    Idle,
+    /// 第一下按下的时刻
+    Down(u64),
+    /// 第一下松开的时刻
+    Up(u64),
+}
+
+/// 连按两下修饰键的判定（M25 规则 13），两端共用：只按着这一个修饰键 → 300 ms 内松开 → 350 ms 内再按下，
+/// 在第二次按下时触发。中间按了别的键（含别的修饰键）、按得太久、间隔太长都作废，从头算。不记是哪些键。
+pub(crate) struct DoubleTap {
+    want: Mods,
+    held: Mods,
+    phase: TapPhase,
+}
+
+impl DoubleTap {
+    pub(crate) fn new(key: xpaste_core::TapMod) -> Self {
+        DoubleTap {
+            want: key.into(),
+            held: Mods::default(),
+            phase: TapPhase::Idle,
+        }
+    }
+
+    /// 修饰键变了：`held` 是此刻按着的修饰键（左右两侧合并），`now` 是事件时刻（毫秒）。
+    /// 没变时（Windows 按住时的自动重复）不改状态。返回 true 表示触发。
+    pub(crate) fn mods(&mut self, held: Mods, now: u64) -> bool {
+        let prev = std::mem::replace(&mut self.held, held);
+        if prev == held {
+            return false;
+        }
+        let none = Mods::default();
+        let (pressed, released) = (
+            prev == none && held == self.want,
+            prev == self.want && held == none,
+        );
+        let (phase, fired) = match self.phase {
+            TapPhase::Up(t) if pressed && now.saturating_sub(t) <= DOUBLE_TAP_GAP_MS => {
+                (TapPhase::Idle, true)
+            }
+            _ if pressed => (TapPhase::Down(now), false),
+            TapPhase::Down(t) if released && now.saturating_sub(t) <= DOUBLE_TAP_HOLD_MS => {
+                (TapPhase::Up(now), false)
+            }
+            _ => (TapPhase::Idle, false),
+        };
+        self.phase = phase;
+        fired
+    }
+
+    /// 按下了修饰键以外的键：作废。
+    pub(crate) fn other(&mut self) {
+        self.phase = TapPhase::Idle;
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -626,6 +784,108 @@ mod tests {
         let mut c = [[0.0, 0.0], [0.1, 0.5], [0.0, 0.0]];
         super::fill_blank_chars(&mut c);
         assert_eq!(c, [[0.0, 0.1], [0.1, 0.5], [0.5, 0.5]]);
+    }
+
+    #[test]
+    fn mac_key_mapping() {
+        use super::{KeyInput, mac_key_input};
+        assert_eq!(
+            mac_key_input(51, false, false, "\u{7f}"),
+            KeyInput::Backspace
+        );
+        assert_eq!(
+            mac_key_input(123, false, false, "\u{f702}"),
+            KeyInput::Reset
+        );
+        assert_eq!(mac_key_input(4, true, false, "h"), KeyInput::Reset); // ⌘H
+        assert_eq!(
+            mac_key_input(4, false, false, "h"),
+            KeyInput::Chars("h".into())
+        );
+        assert_eq!(mac_key_input(36, false, false, "\r"), KeyInput::Reset);
+        assert_eq!(mac_key_input(56, false, false, ""), KeyInput::Ignore);
+        // 带修饰键的退格删一个词或一整行，记着的字跟屏幕对不上，作废
+        assert_eq!(mac_key_input(51, true, false, "\u{7f}"), KeyInput::Reset); // ⌘⌫ / ⌃⌫
+        assert_eq!(mac_key_input(51, false, true, "\u{7f}"), KeyInput::Reset); // ⌥⌫
+        assert_eq!(
+            mac_key_input(117, false, false, "\u{f728}"),
+            KeyInput::Reset
+        ); // 向前删除
+        // ⌥ 打出的字照常算（⌥2 是 ™，有的布局 ⌥L 是 @）
+        assert_eq!(
+            mac_key_input(19, false, true, "™"),
+            KeyInput::Chars("™".into())
+        );
+    }
+
+    #[test]
+    fn windows_key_mapping() {
+        // 带修饰键的退格：Ctrl+⌫ 删一个词，Alt+⌫ 是撤销，记着的字作废
+        assert_eq!(
+            super::windows_key_input(0x08, false, true, false, None),
+            super::KeyInput::Reset
+        );
+        assert_eq!(
+            super::windows_key_input(0x08, false, false, true, None),
+            super::KeyInput::Reset
+        );
+        use super::{KeyInput, windows_key_input};
+        assert_eq!(
+            windows_key_input(0x48, true, false, false, Some('h')),
+            KeyInput::Ignore
+        ); // 注入的按键（我们自己发的）
+        assert_eq!(
+            windows_key_input(0x08, false, false, false, None),
+            KeyInput::Backspace
+        );
+        assert_eq!(
+            windows_key_input(0x25, false, false, false, None),
+            KeyInput::Reset
+        );
+        assert_eq!(
+            windows_key_input(0x48, false, true, false, Some('h')),
+            KeyInput::Reset
+        ); // Ctrl+H
+        assert_eq!(
+            windows_key_input(0x10, false, false, false, None),
+            KeyInput::Ignore
+        );
+        assert_eq!(
+            windows_key_input(0x48, false, false, false, Some('h')),
+            KeyInput::Chars("h".into())
+        );
+        // Shift+Insert 粘贴、Shift+Delete 剪切，单按 Delete 删光标后的字：记着的字都对不上屏幕了
+        for alt in [false, true] {
+            assert_eq!(
+                windows_key_input(0x2D, false, false, alt, None),
+                KeyInput::Reset
+            );
+            assert_eq!(
+                windows_key_input(0x2E, false, false, alt, None),
+                KeyInput::Reset
+            );
+        }
+    }
+
+    #[test]
+    fn ime_mode_detection() {
+        use super::ime_mode_composing as f;
+        assert!(f(true, "com.apple.inputmethod.SCIM.ITABC")); // 系统拼音（本机实测的 ID）
+        assert!(!f(true, "com.apple.inputmethod.Japanese.Roman"));
+        assert!(!f(false, "com.apple.keylayout.ABC"));
+    }
+
+    #[test]
+    fn password_edit_detection() {
+        use super::is_password_edit as f;
+        assert!(f(0x20, "Edit"));
+        assert!(f(0x20, "edit"));
+        assert!(!f(0, "Edit"));
+        assert!(!f(0x20, "Button"));
+        assert!(f(0x20, "RICHEDIT50W"));
+        assert!(f(0x20 | 0x5000_0000, "RichEdit20W"));
+        assert!(f(0x20, "WindowsForms10.EDIT.app.0.141b42a_r9_ad1"));
+        assert!(!f(0x20, "Editor"));
     }
 
     #[test]
@@ -874,5 +1134,77 @@ mod tests {
         a.key_down(cmd, true, false, true, || 7);
         a.key_down(cmd, false, false, true, || 8);
         assert_eq!(a.key_up(true), None);
+    }
+
+    // 连按两下修饰键（M25 规则 13）
+    #[test]
+    fn double_tap_fires_on_second_press() {
+        use super::{DOUBLE_TAP_GAP_MS as GAP, DOUBLE_TAP_HOLD_MS as HOLD, DoubleTap};
+        use xpaste_core::TapMod;
+        let none = mods(false, false, false, false);
+        let alt = mods(false, false, false, true);
+        let cmd = mods(true, false, false, false);
+        // 轻点两下：第二次按下时触发一次，松开不再触发
+        let mut t = DoubleTap::new(TapMod::Alt);
+        assert!(!t.mods(alt, 0));
+        assert!(!t.mods(none, 80));
+        assert!(t.mods(alt, 200));
+        assert!(!t.mods(none, 260));
+        // 第三下重新算第一下
+        assert!(!t.mods(alt, 300));
+        // 第二下来得太晚
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 80 + GAP + 1));
+        // 太晚的那下算新的第一下
+        t.mods(none, 80 + GAP + 50);
+        assert!(t.mods(alt, 80 + GAP + 100));
+        // 中间夹了别的键（含按住 ⌥ 打字）
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.other();
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 150));
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        t.other();
+        assert!(!t.mods(alt, 150));
+        // 按住太久
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, HOLD + 1);
+        assert!(!t.mods(alt, HOLD + 50));
+        // ⌥ 之后按 ⌘，或 ⌥ 和 ⌘ 一起按
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(!t.mods(cmd, 150));
+        t.mods(none, 200);
+        assert!(!t.mods(alt, 250));
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(mods(true, false, false, true), 40);
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 150));
+        // 要的是 ⌘：轻点两下 ⌥ 不触发
+        let mut t = DoubleTap::new(TapMod::Command);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 150));
+        // 左 ⌥ 一下、右 ⌥ 一下：左右算同一个键（调用方合并成同一个 Mods）
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(t.mods(alt, 150));
+        // Windows 按住时自动重复的按下：修饰键没变，不算新按下
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        assert!(!t.mods(alt, 30));
+        t.mods(none, 80);
+        assert!(t.mods(alt, 100));
+        assert!(!t.mods(alt, 130));
+        assert!(!t.mods(alt, 210));
     }
 }

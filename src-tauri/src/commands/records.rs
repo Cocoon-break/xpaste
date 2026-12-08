@@ -7,8 +7,10 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
 use xpaste_core::collage::{self, CollageOpts, MAX_PIXELS, MAX_SIDE, Plan};
+use xpaste_core::expand::{Filled, fill, has_placeholder};
 use xpaste_core::{
-    Flavor, ImageInfo, Kind, RecordDetail, SearchHit, ocr_state, snippet_name, text_flavor,
+    Flavor, ImageInfo, Kind, RecordDetail, SearchHit, SnippetMeta, ocr_state, snippet_keyword,
+    snippet_name, text_flavor,
 };
 use xpaste_platform::{PasteBlock, PlatformError};
 
@@ -103,6 +105,7 @@ pub fn delete(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Resu
     state.store().soft_delete(&ids, now)?;
     crate::housekeeping::schedule_purge(&app, &ids, now);
     emit_removed(&app, &ids);
+    crate::expand::refresh(&app);
     log::info!("删除 n={}", ids.len());
     Ok(())
 }
@@ -118,7 +121,20 @@ pub fn undo_delete(
     for &id in &restored {
         emit_summary(&app, RECORD_ADDED, id);
     }
+    crate::expand::refresh(&app);
     Ok(restored.len() as u32)
+}
+
+/// 前端传来的关键词与勾选；关键词的校验（空白、长度）在 `snippet_keyword`，唯一性与“只有文字类能勾”在 store。
+fn snippet_meta(keyword: Option<String>, auto_expand: bool) -> Result<SnippetMeta, AppError> {
+    let keyword = match keyword {
+        Some(k) => snippet_keyword(&k)?,
+        None => None,
+    };
+    Ok(SnippetMeta {
+        keyword,
+        auto_expand,
+    })
 }
 
 /// 把历史记录存为片段（M25 规则 10）。
@@ -128,17 +144,21 @@ pub fn save_snippet(
     state: State<'_, AppState>,
     id: i64,
     name: String,
+    keyword: Option<String>,
+    auto_expand: bool,
 ) -> Result<i64, AppError> {
     let name = snippet_name(&name)?;
+    let meta = snippet_meta(keyword, auto_expand)?;
     let (saved, kind, first_path) = {
         let mut store = state.store();
-        let saved = store.save_snippet(id, &name, now_ms())?;
+        let saved = store.save_snippet(id, &name, &meta, now_ms())?;
         let d = store.detail(saved.id)?;
         let kind = d.as_ref().map_or(Kind::Text, |d| d.summary.kind);
         let first = d.and_then(|d| d.files.first().map(|f| std::path::PathBuf::from(&f.path)));
         (saved, kind, first)
     };
     emit_summary(&app, RECORD_ADDED, saved.id);
+    crate::expand::refresh(&app);
     if saved.needs_thumb {
         crate::clipboard::enqueue_followups(&app, saved.id, kind, first_path, false);
     }
@@ -155,14 +175,18 @@ pub fn create_snippet(
     state: State<'_, AppState>,
     name: String,
     text: String,
+    keyword: Option<String>,
+    auto_expand: bool,
 ) -> Result<i64, AppError> {
     let name = snippet_name(&name)?;
+    let meta = snippet_meta(keyword, auto_expand)?;
     let (id, kind) = {
         let mut store = state.store();
-        let id = store.create_snippet(&name, &text, now_ms())?;
+        let id = store.create_snippet(&name, &text, &meta, now_ms())?;
         (id, store.summary(id)?.map(|s| s.kind))
     };
     emit_summary(&app, RECORD_ADDED, id);
+    crate::expand::refresh(&app);
     log::info!("片段 新建 id={id} kind={kind:?} bytes={}", text.len());
     Ok(id)
 }
@@ -174,14 +198,18 @@ pub fn update_snippet(
     id: i64,
     name: String,
     text: Option<String>,
+    keyword: Option<String>,
+    auto_expand: bool,
 ) -> Result<(), AppError> {
     let name = snippet_name(&name)?;
+    let meta = snippet_meta(keyword, auto_expand)?;
     let kind = {
         let mut store = state.store();
-        store.update_snippet(id, &name, text.as_deref())?;
+        store.update_snippet(id, &name, text.as_deref(), &meta)?;
         store.summary(id)?.map(|s| s.kind)
     };
     emit_summary(&app, RECORD_UPDATED, id);
+    crate::expand::refresh(&app);
     log::info!(
         "片段 修改 id={id} kind={kind:?} bytes={}",
         text.as_ref().map_or(0, String::len)
@@ -263,11 +291,73 @@ pub async fn copy(
     } else {
         None
     };
-    let flavors = match plain {
-        Some(f) => f,
-        None => precheck(&state, id)?,
+    // 含占位符的片段按纯文本替换后粘贴（M25 规则 15）
+    let filled = snippet_fill(&state, id)?;
+    let flavors = match (&filled, plain) {
+        (Some(f), _) => vec![text_flavor(&f.text)],
+        (None, Some(f)) => f,
+        (None, None) => precheck(&state, id)?,
     };
-    write_then_paste(&app, &state, &flavors, &[id], paste).await
+    let r = write_then_paste(&app, &state, &flavors, &[id], paste).await?;
+    if let (CopyResult::Pasted, Some(f)) = (&r, &filled)
+        && f.cursor_back > 0
+    {
+        let n = f.cursor_back;
+        // Shift + Enter（粘贴为纯文本）的 Shift 可能还按着：move_cursor_back 等它松开再发 ←
+        tauri::async_runtime::spawn_blocking(move || move_cursor_back(&app, n))
+            .await
+            .map_err(|e| AppError::Invalid(format!("阻塞任务失败：{e}")))?;
+    }
+    Ok(r)
+}
+
+/// 粘贴后把光标退回 `n` 个字符（`{cursor}`）：等目标应用吃完粘贴、修饰键松开，再到主线程发 ← 键。
+/// Shift+Enter（粘贴为纯文本）的 Shift 还按着时发 ← 会变成选中，等不到松开就不移。
+fn move_cursor_back(app: &AppHandle, n: usize) {
+    std::thread::sleep(Duration::from_millis(50));
+    if !crate::expand::wait_keys_up() {
+        return log::info!("移动光标 跳过：修饰键没松开 n={n}");
+    }
+    let (tx, rx) = mpsc::channel();
+    let sent = app.run_on_main_thread(move || {
+        let _ = tx.send(xpaste_platform::send_left(n));
+    });
+    match sent.map_err(|e| e.to_string()).and_then(|()| {
+        rx.recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(()) => {}
+        Err(e) => log::warn!("移动光标失败 n={n}：{e}"),
+    }
+}
+
+/// 本地时间的 `YYYY-MM-DD` 与 `HH:mm`（`{date}`、`{time}`）。
+pub fn now_date_time() -> (String, String) {
+    let now = chrono::Local::now();
+    (
+        now.format("%Y-%m-%d").to_string(),
+        now.format("%H:%M").to_string(),
+    )
+}
+
+/// 文字类片段且含占位符时替换占位符（M25 规则 15），`{clipboard}` 取当前剪切板文字（敏感内容换成空）；否则 None，走原来的流程。
+fn snippet_fill(state: &AppState, id: i64) -> Result<Option<Filled>, AppError> {
+    let text = state.store().snippet_text(id)?;
+    let Some(text) = text.filter(|t| has_placeholder(t)) else {
+        return Ok(None);
+    };
+    // 密码管理器标记的敏感内容不填（只读标记、不读内容，text 为空）
+    let clip = if text.contains("{clipboard}") {
+        xpaste_platform::read_snapshot(true)
+            .ok()
+            .flatten()
+            .and_then(|s| s.text)
+    } else {
+        None
+    };
+    let (date, time) = now_date_time();
+    Ok(Some(fill(&text, clip.as_deref(), &date, &time)))
 }
 
 /// 合并粘贴（M09 规则 8）：把几条文字按给的顺序用换行连成一段，作为纯文本写回并粘贴一次；每条的使用次数各 +1。
@@ -295,7 +385,11 @@ fn merged_text(state: &AppState, ids: &[i64]) -> Result<String, AppError> {
                 "选中的里有图片或文件，不能合并粘贴".into(),
             ));
         }
-        parts.push(state.store().text(id)?.ok_or_else(gone)?);
+        // 片段先替换占位符，`{cursor}` 删掉、不移光标（M25 规则 15）
+        parts.push(match snippet_fill(state, id)? {
+            Some(f) => f.text,
+            None => state.store().text(id)?.ok_or_else(gone)?,
+        });
     }
     Ok(parts.join("\n"))
 }

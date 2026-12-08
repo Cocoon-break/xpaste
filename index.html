@@ -162,6 +162,7 @@
         <div class="st-tabs" role="tablist" aria-label="设置分类" id="stTabs">
           <button type="button" role="tab" id="st-tab-general" aria-controls="st-general" aria-selected="true">通用</button>
           <button type="button" role="tab" id="st-tab-records" aria-controls="st-records" aria-selected="false" tabindex="-1">记录</button>
+          <button type="button" role="tab" id="st-tab-snippets" aria-controls="st-snippets" aria-selected="false" tabindex="-1">片段</button>
           <button type="button" role="tab" id="st-tab-search" aria-controls="st-search" aria-selected="false" tabindex="-1">搜索</button>
           <button type="button" role="tab" id="st-tab-shot" aria-controls="st-shot" aria-selected="false" tabindex="-1">截图</button>
           <button type="button" role="tab" id="st-tab-rec" class="os-mac" aria-controls="st-rec" aria-selected="false" tabindex="-1">录屏</button>
@@ -241,16 +242,30 @@
               <label class="switch"><span><b>跳过密码管理器与敏感内容</b><small>来自密码管理器或被标记为敏感的内容不会被记录</small></span><input type="checkbox" id="sensitive" name="sensitive" checked></label>
             </div>
             <div class="line" style="--i:3">
-              <span><b>片段</b><small id="snipNote" aria-live="polite">搜索名字就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里</small></span>
-              <button class="btn sm" type="button" id="stNewSnip"><span data-icon="plus"></span>新建片段…</button>
-            </div>
-            <div class="line" style="--i:4">
-              <span><b>片段备份</b><small id="snipIoNote" aria-live="polite">导出成一个文件，换电脑或重装后导入</small></span>
-              <span class="btns"><button class="btn sm" type="button" id="snipImportBtn">导入…</button><button class="btn sm" type="button" id="snipExportBtn">导出…</button></span>
-            </div>
-            <div class="line" style="--i:5">
               <span><b>历史记录</b><small id="clearNote" aria-live="polite">置顶记录与片段会保留</small></span>
               <button class="btn sm" type="button" id="clearBtn">清空历史…</button>
+            </div>
+          </section>
+          <section class="dlg-body" role="tabpanel" id="st-snippets" aria-labelledby="st-tab-snippets" inert>
+            <div class="field" style="--i:0">
+              <label for="snippetHotkey">片段快捷键</label>
+              <input id="snippetHotkey" readonly autocomplete="off" spellcheck="false" placeholder="未启用" aria-describedby="snippetHotkeyHelp">
+              <p class="help" id="snippetHotkeyHelp">按下直接打开面板的“片段”分类。点击输入框后按下新的组合键，或连按两下同一个修饰键；按 ⌫ 清空表示不启用</p>
+            </div>
+            <div class="switches" style="--i:1">
+              <label class="switch"><span><b>自动展开</b><small id="autoExpandHelp"></small></span><input type="checkbox" id="autoExpand"></label>
+              <div class="line perm" id="autoPermRow" hidden>
+                <span><b>辅助功能权限</b><small>自动展开要靠它删掉打出的关键词、再粘贴内容；没授权时不会展开</small></span>
+                <button class="btn sm" type="button" id="autoPermBtn">前往授权</button>
+              </div>
+            </div>
+            <div class="line" style="--i:2">
+              <span><b>片段</b><small id="snipNote" aria-live="polite">搜索名字或关键词就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里</small></span>
+              <button class="btn sm" type="button" id="stNewSnip"><span data-icon="plus"></span>新建片段…</button>
+            </div>
+            <div class="line" style="--i:3">
+              <span><b>片段备份</b><small id="snipIoNote" aria-live="polite">导出成一个文件，换电脑或重装后导入；也能导入 Alfred 的片段</small></span>
+              <span class="btns"><button class="btn sm" type="button" id="snipImportBtn">导入…</button><button class="btn sm" type="button" id="snipExportBtn">导出…</button><button class="btn sm" type="button" id="alfredBtn">从 Alfred 导入…</button></span>
             </div>
           </section>
           <section class="dlg-body" role="tabpanel" id="st-search" aria-labelledby="st-tab-search" inert>
@@ -617,15 +632,21 @@
           <button class="btn icon ghost" type="button" data-close aria-label="关闭"><span data-icon="x"></span></button>
         </header>
         <div class="dlg-body">
+          <!-- 名字和关键词同一行；关键词的错误与说明在这一行下面（M25 规则 12、14） -->
           <div class="field" style="--i:0">
-            <label for="snipName">名字</label>
-            <input id="snipName" maxlength="100" autocomplete="off" spellcheck="false" placeholder="例如：fmctl 批量执行" aria-describedby="snipNameHelp snipNameErr">
-            <p class="help" id="snipNameHelp">在面板里搜这个名字就能找到它，支持拼音与首字母</p>
-            <p class="err" id="snipNameErr" hidden>请填写名字</p>
+            <div class="nk">
+              <div class="field"><label for="snipName">名字</label><input id="snipName" maxlength="100" autocomplete="off" spellcheck="false" placeholder="例如：查看 hostname" aria-describedby="snipNameErr"><p class="err" id="snipNameErr" hidden>请填写名字</p></div>
+              <div class="field"><label for="snipKw">关键词<span class="opt">可不填</span></label><input id="snipKw" class="mono" maxlength="32" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="例如 hsn" aria-describedby="snipKwHelp snipKwErr"></div>
+            </div>
+            <p class="err" id="snipKwErr" hidden></p>
+            <p class="help" id="snipKwHelp">搜名字或关键词都能找到它；关键词完全对上时排第一</p>
+            <div class="auto-row" id="snipAutoRow"><label class="ck"><input type="checkbox" id="snipAuto" aria-describedby="snipAutoNote"><span>允许自动展开</span></label><small id="snipAutoNote" aria-live="polite"></small></div>
           </div>
           <div class="field" style="--i:1" id="snipTextField">
             <label for="snipText">内容</label>
-            <textarea id="snipText" rows="6" spellcheck="false" aria-describedby="snipTextErr"></textarea>
+            <textarea id="snipText" rows="6" spellcheck="false" aria-describedby="snipPhHelp snipTextErr"></textarea>
+            <div class="ph-bar" role="group" aria-label="插入占位符"><span>插入</span><button class="btn sm" type="button" data-ph="{cursor}">{cursor}</button><button class="btn sm" type="button" data-ph="{clipboard}">{clipboard}</button><button class="btn sm" type="button" data-ph="{date}">{date}</button><button class="btn sm" type="button" data-ph="{time}">{time}</button></div>
+            <p class="help" id="snipPhHelp"></p>
             <p class="err" id="snipTextErr" hidden>请填写内容</p>
           </div>
           <div class="field" style="--i:1" id="snipFixedField" hidden>
@@ -639,6 +660,16 @@
           <button class="btn primary" type="submit" id="snipSubmit">保存片段</button>
         </footer>
       </form>
+    </dialog>
+
+    <!-- 从 Alfred 导入（M25 规则 16）：找到本机 Alfred / 没找到 / 选错文件 / 导入完成四种内容，由 main.ts 按状态填 -->
+    <dialog id="alfred" aria-labelledby="al-title">
+      <header class="dlg-head">
+        <h2 id="al-title">从 Alfred 导入片段</h2>
+        <button class="btn icon ghost" type="button" data-close aria-label="关闭"><span data-icon="x"></span></button>
+      </header>
+      <div class="dlg-body" id="alBody"></div>
+      <footer class="dlg-foot" id="alFoot"></footer>
     </dialog>
 
     <dialog id="onboard" aria-labelledby="ob-title" tabindex="-1">

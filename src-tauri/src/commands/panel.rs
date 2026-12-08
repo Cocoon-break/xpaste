@@ -36,6 +36,14 @@ pub fn set_dialog_open(app: AppHandle, open: bool, keep: bool) {
     }
 }
 
+/// 前端进出“片段快捷键带进的片段分类”时同步（见 `AppState::snip_by_hotkey`，M25 规则 13）；只写原子变量。
+#[tauri::command]
+pub fn set_snip_by_hotkey(app: AppHandle, on: bool) {
+    app.state::<AppState>()
+        .snip_by_hotkey
+        .store(on, Ordering::SeqCst);
+}
+
 /// 请求系统辅助功能授权对话框并打开系统设置的辅助功能页（已授权或非 macOS 无操作）。AppKit 调用切到主线程。
 #[tauri::command(async)]
 pub fn request_accessibility(app: AppHandle) -> Result<(), AppError> {
@@ -44,9 +52,18 @@ pub fn request_accessibility(app: AppHandle) -> Result<(), AppError> {
 }
 
 /// 是否已获得粘贴所需的辅助功能权限（Windows 恒为 true）。
+/// 有权限时顺带重新配置自动展开的打字监听（`expand::configure`）：设置页、引导页查权限时调到它，
+/// 用户刚授权就能补装上，不用重启（M25 规则 14）。没变化时 configure 只读一次设置和关键词就返回。
 #[tauri::command(async)]
-pub fn accessibility_granted() -> Result<bool, AppError> {
-    Ok(xpaste_platform::can_paste(None) == xpaste_platform::PasteBlock::None)
+pub fn accessibility_granted(app: AppHandle) -> Result<bool, AppError> {
+    let ok = xpaste_platform::can_paste(None) == xpaste_platform::PasteBlock::None;
+    if ok {
+        crate::expand::configure(&app);
+        // 片段快捷键是连按两下修饰键时补装监听（M25 规则 13）
+        let key = app.state::<AppState>().settings().snippet_hotkey.clone();
+        crate::hotkey::sync_double_tap(&app, &key);
+    }
+    Ok(ok)
 }
 
 /// 请求屏幕录制授权并打开系统设置的对应页（已授权或非 macOS 无操作）。理由与线程要求同 `request_accessibility`。

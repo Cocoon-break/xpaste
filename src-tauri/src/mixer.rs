@@ -485,7 +485,8 @@ fn close(rt: &mut Runtime, fx: &mut Fx, undo: bool) {
 pub fn on_change(app: &AppHandle, seq: u64) {
     {
         let mut rt = rt();
-        if !rt.clip_is_result || seq == rt.result_seq {
+        // 自动展开写进去又写回来的不算换掉了结果（M25 规则 14）
+        if !rt.clip_is_result || seq == rt.result_seq || crate::expand::busy() {
             return;
         }
         rt.clip_is_result = false;
@@ -497,6 +498,15 @@ pub fn on_change(app: &AppHandle, seq: u64) {
         snapshot(app, Cause::Other, None, false),
     );
     sync_watch(app);
+}
+
+/// 自动展开把原剪切板写回去之后（M25 规则 14）：原来是结果，就认写回后的新序号，
+/// 不然展开结束后读到那次变化时会当成结果被换掉了。
+pub fn restored(old: u64, new: u64) {
+    let mut rt = rt();
+    if rt.result_seq == old {
+        rt.result_seq = new;
+    }
 }
 
 /// 一次复制记进了历史（新增或合并）之后：搅拌机开着、新复制归它时放进杯子。
@@ -1560,6 +1570,17 @@ fn pasted(app: &AppHandle, at_press: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 自动展开写回原剪切板后认新序号：原来是结果就还是结果，不是就不动
+    #[test]
+    fn restored_follows_result_seq() {
+        rt().result_seq = 7;
+        restored(7, 9);
+        assert_eq!(rt().result_seq, 9);
+        restored(5, 11);
+        assert_eq!(rt().result_seq, 9);
+        rt().result_seq = u64::MAX;
+    }
 
     #[test]
     fn meme_refused() {

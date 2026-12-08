@@ -23,11 +23,25 @@ export const fileTextHelp = (os: PlatformInfo['os']) =>
 /** 设置“片段备份”一行的结果文字（M25 规则 11） */
 export const exportNote = (r: { exported: number; skipped: number }, file: string) =>
   `已导出 ${r.exported} 个片段到 ${file}` + (r.skipped ? `；${r.skipped} 个图片、文件片段没有导出` : '');
-export const importNote = (r: { imported: number; skipped: number; invalid: number }) => {
+type Report = { imported: number; skipped: number; invalid: number; cleared?: string[]; invalidKeywords?: number };
+// 清空关键词的分两种说：重名的、不合规的（M25 规则 11、16）
+const clearedNote = (r: Report) => {
+  const bad = r.invalidKeywords ?? 0, dup = (r.cleared?.length ?? 0) - bad;
+  const parts = [dup > 0 && `${dup} 个关键词重名`, bad > 0 && `${bad} 个关键词不合规`].filter(Boolean);
+  return parts.length ? `；${parts.join('、')}，已清空关键词` : '';
+};
+// 跳过、不合规、清空关键词（M25 规则 12、16）的后半句
+const rest = (r: Report) => (r.skipped ? `，跳过 ${r.skipped} 个已有的` : '') + (r.invalid ? `，${r.invalid} 个名字或内容不合规没有导入` : '')
+  + clearedNote(r);
+export const importNote = (r: Report) => {
   if (!r.imported && !r.skipped && !r.invalid) return '文件里没有片段';
   if (!r.imported && r.skipped && !r.invalid) return `没有新的片段，${r.skipped} 个都已经有了`;
-  return `已导入 ${r.imported} 个片段` + (r.skipped ? `，跳过 ${r.skipped} 个已有的` : '') + (r.invalid ? `，${r.invalid} 个名字或内容不合规没有导入` : '');
+  return `已导入 ${r.imported} 个片段` + rest(r);
 };
+/** 从 Alfred 导入的结果（M25 规则 16）：`file` 是选的 .alfredsnippets 文件名，导入本机设置时不传。对话框里头半句加粗、后半句另起一行 */
+export const alfredHead = (r: Report, file?: string) => `已从 ${file ?? 'Alfred'} 导入 ${r.imported} 个片段`;
+export const alfredNote = (r: Report, file?: string) =>
+  !r.imported && r.skipped && !r.invalid ? `没有新的片段，${r.skipped} 个都已经有了` : alfredHead(r, file) + rest(r);
 /** 导出文件的默认名：xPaste-片段-年-月-日.json（本地日期） */
 export const snippetExportName = (d: Date) =>
   `xPaste-片段-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;

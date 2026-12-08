@@ -118,3 +118,9 @@ test('清空“最近改过”之前先确认', () => {
   assert.equal(main.split('teRecentClear()').length, 2, '只有一处会清空');
   assert.match(main, /!\(await confirm\(editClearAsk\(n\)\)\)\) return;[\s\S]{0,200}teRecentClear\(\)/);
 });
+
+test('片段快捷键错误定位', () => {
+  assert.equal(errorControl('snippetHotkeyTaken', ''), 'snippetHotkey');
+  assert.equal(errorControl('invalidSettings', '片段快捷键不能与唤起快捷键相同'), 'snippetHotkey');
+  assert.equal(errorControl('invalidSettings', '片段快捷键至少需要包含 Mod 或 Alt'), 'snippetHotkey');
+});

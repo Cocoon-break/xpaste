@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, hotkeyString, parseHotkey, type ModEv } from './hotkey.ts';
+import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, hotkeyString, isDoubleTap, parseHotkey, tapStep, type ModEv, type Tap, type TapEv } from './hotkey.ts';
 
 test('默认快捷键的标签', () => {
   assert.equal(hotkeyLabel('CommandOrControl+Shift+V', 'macos'), '⌘ + Shift + V');
@@ -53,4 +53,49 @@ test('录不进时的提示：缺修饰键与主键不能用分开说', () => {
   assert.equal(hotkeyHint(ev({ code: 'KeyC', shift: true }), 'macos'), '至少需要包含 ⌘、⌃ 或 ⌥');
   assert.equal(hotkeyHint(ev({ code: 'KeyC', meta: true }), 'windows'), '至少需要包含 Ctrl 或 Alt');
   assert.match(hotkeyHint(ev({ code: 'Enter', meta: true }), 'macos'), /不能用作快捷键/);
+});
+
+// 片段快捷键可以是连按两下修饰键（M25 规则 13）
+test('连按两下修饰键的标签', () => {
+  assert.equal(hotkeyLabel('Double+Alt', 'macos'), '⌥ ⌥');
+  assert.equal(hotkeyLabel('Double+Alt', 'windows'), 'Alt Alt');
+  assert.equal(hotkeyLabel('Double+Command', 'macos'), '⌘ ⌘');
+  assert.equal(hotkeyLabel('Double+Control', 'macos'), '⌃ ⌃');
+  assert.equal(hotkeyLabel('Double+Control', 'windows'), 'Ctrl Ctrl');
+  assert.equal(hotkeyLabel('Double+Shift', 'macos'), '⇧ ⇧');
+  assert.equal(hotkeyLabel('Double+Shift', 'windows'), 'Shift Shift');
+  assert.ok(isDoubleTap('Double+Alt') && !isDoubleTap('Alt+Shift+S') && !isDoubleTap(''));
+});
+test('录制框里连按两下修饰键', () => {
+  const ev = (down: boolean, key: string, o: Partial<TapEv> = {}): TapEv => ({
+    down, key, ctrl: key === 'Control', meta: key === 'Meta', alt: down && key === 'Alt', shift: key === 'Shift' && down, repeat: false, ...o,
+  });
+  // 按下再松开 ⌥、350 ms 内又按下 ⌥ → Double+Alt；单按一下什么都不记
+  const run = (steps: [TapEv, number][], os: 'macos' | 'windows' = 'macos') => {
+    let st: Tap = null, got: string | null = null;
+    for (const [e, t] of steps) {
+      let h: string | null;
+      [st, h] = tapStep(st, e, t, os);
+      got = h ?? got;
+    }
+    return got;
+  };
+  const up = (key: string) => ev(false, key, { ctrl: false, meta: false });
+  assert.equal(run([[ev(true, 'Alt'), 0], [up('Alt'), 80], [ev(true, 'Alt'), 200]]), 'Double+Alt');
+  assert.equal(run([[ev(true, 'Alt'), 0], [up('Alt'), 80]]), null);
+  assert.equal(run([[ev(true, 'Meta'), 0], [up('Meta'), 80], [ev(true, 'Meta'), 200]]), 'Double+Command');
+  assert.equal(run([[ev(true, 'Shift'), 0], [up('Shift'), 80], [ev(true, 'Shift'), 200]], 'windows'), 'Double+Shift');
+  assert.equal(run([[ev(true, 'Control'), 0], [up('Control'), 80], [ev(true, 'Control'), 200]], 'windows'), 'Double+Control');
+  // Windows 不支持 Win 键
+  assert.equal(run([[ev(true, 'Meta'), 0], [up('Meta'), 80], [ev(true, 'Meta'), 200]], 'windows'), null);
+  // 间隔太长、按得太久、中间按了别的键或别的修饰键：不记
+  assert.equal(run([[ev(true, 'Alt'), 0], [up('Alt'), 80], [ev(true, 'Alt'), 500]]), null);
+  assert.equal(run([[ev(true, 'Alt'), 0], [up('Alt'), 400], [ev(true, 'Alt'), 450]]), null);
+  assert.equal(run([[ev(true, 'Alt'), 0], [ev(true, 'a', { alt: true }), 40], [up('Alt'), 80], [ev(true, 'Alt'), 200]]), null);
+  assert.equal(run([[ev(true, 'Alt'), 0], [up('Alt'), 80], [ev(true, 'Meta'), 150]]), null);
+  assert.equal(run([[ev(true, 'Alt'), 0], [up('Alt'), 80], [ev(true, 'Meta'), 150], [up('Meta'), 180], [ev(true, 'Alt'), 220]]), null);
+  // 按着 ⌘ 再按 ⌥ 不算
+  assert.equal(run([[ev(true, 'Alt', { meta: true }), 0], [up('Alt'), 80], [ev(true, 'Alt', { meta: true }), 200]]), null);
+  // 按住时的重复按下不改状态
+  assert.equal(run([[ev(true, 'Alt'), 0], [ev(true, 'Alt', { repeat: true }), 30], [up('Alt'), 80], [ev(true, 'Alt'), 200]]), 'Double+Alt');
 });

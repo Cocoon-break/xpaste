@@ -1,0 +1,2035 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-style="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>片段关键词与自动展开原型</title>
+<style>
+/* ===== 以下原样内联 src/tokens.css、src/ui.css、src/styles.css（只去掉了 @import） ===== */
+/* 面板、截图遮罩与贴图共用的字体与设计变量（M16）。styles.css 与 shot/shot.css 各自 @import。 */
+
+/* 方向：「刻度」——系统材质上的中性面板，一根品牌青，时间轴画成刻度带。
+   暗色为默认，亮色在同一套 token 上重新取值。 */
+:root {
+  color-scheme: dark;
+  --ink: #1C1C1E;
+  /* 两级表面：工具区与状态栏是材质（--glass），列表与预览再压暗一层（--sheet） */
+  --glass: rgb(40 40 43 / .74);
+  --sheet: rgb(20 20 22 / .55);
+  --glass-2: rgb(255 255 255 / .04);
+  --glass-3: rgb(255 255 255 / .06);
+  --line: rgb(255 255 255 / .07);
+  --line-2: rgb(255 255 255 / .09);
+  --fg: #ECECEE; --muted: #ABABB2; --faint: #93939A;
+  --c-text: #9CB3BF; --c-link: #8EA3E2; --c-code: #82C2A6; --c-accent: #CF93C0;
+  --c-image: #D6A35E; --c-video: #DE877E; --c-file: #AA97D4; --c-fav: #C8C27A;
+  /* 片段：沿用已删掉的颜色类型那一档（M25 规则 2）；按钮与列表第二行拿它当文字色，亮暗都过 4.5 : 1 */
+  --c-snip: #CF93C0;
+  --c-str: #E0B275;
+  /* 图形色：只给频谱刻线、分类色点等非文字标记；文本类压成暗钢灰，少数类型才跳得出来 */
+  --g-text: #6F7F88; --g-link: #8DA2E6; --g-code: #6FC3A0; --g-image: #DDA65A; --g-video: #E58A80; --g-file: #AE9AE0;
+  --beam: #23809F; --beam-hover: #2B8CAE; --on-beam: #FFFFFF; --cursor: #5FA3BC; --on-rec: #1A0507; --on-pill: #06101C; --danger: #C9434F; --danger-hover: #D4515D; --on-danger: #FFFFFF;
+  --well: rgb(0 0 0 / .16); --well-2: rgb(0 0 0 / .24);
+  --pop: rgb(38 38 41 / .96); --pop-solid: #262629;
+  --hover: rgb(255 255 255 / .06); --sel: rgb(255 255 255 / .075); --tick-base: rgb(255 255 255 / .16);
+  --seg-on: rgb(255 255 255 / .12); --seg-ring: 0 0 0 1px rgb(255 255 255 / .05);
+  --kbd-bg: rgb(255 255 255 / .07);
+  --search-bg: rgb(0 0 0 / .22);
+  --preview-bg: transparent;
+  --shadow-win: 0 30px 80px -24px rgb(0 0 0 / .6);
+  --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / .6);
+  --scrim: rgb(0 0 0 / .45);
+  --track-off: rgb(255 255 255 / .1); --knob: #ECECEE;
+  --mark-bg: rgb(214 163 94 / .28); --mark-fg: #F2D9B3; --mark-ring: transparent;
+  --img-check: rgb(255 255 255 / .04);
+
+  --ease-enter: cubic-bezier(.22, 1, .36, 1);
+  --ease-move: cubic-bezier(.25, 1, .5, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-display: var(--font-ui);
+  --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --ink: #F5F5F7;
+    --glass: rgb(228 229 234 / .84);
+    --sheet: rgb(255 255 255 / .84);
+    --glass-2: rgb(0 0 0 / .035);
+    --glass-3: rgb(0 0 0 / .05);
+    --line: rgb(0 0 0 / .08);
+    --line-2: rgb(0 0 0 / .10);
+    --fg: #1D1D1F; --muted: #5C5C64; --faint: #6E6E76;
+    --c-text: #44707F; --c-link: #3E5DB5; --c-code: #2F7A5F; --c-accent: #95427F;
+    --c-image: #93600F; --c-video: #B24A40; --c-file: #6A50A8; --c-fav: #66701C;
+    /* 片段：沿用已删掉的颜色类型那一档（M25 规则 2）；按钮与列表第二行拿它当文字色，亮暗都过 4.5 : 1 */
+    --c-snip: #95427F;
+    --c-str: #A8590A;
+    --g-text: #8A9AA3; --g-link: #5A78D6; --g-code: #28906C; --g-image: #B47A16; --g-video: #D45A4C; --g-file: #8C70D0;
+    --beam: #0E7FA3; --beam-hover: #0B6E8E; --on-beam: #FFFFFF; --cursor: #0E7FA3; --on-rec: #FFFFFF; --on-pill: #FFFFFF; --danger: #C8334A; --danger-hover: #B02B40; --on-danger: #FFFFFF;
+    --well: rgb(0 0 0 / .035); --well-2: rgb(255 255 255 / .7);
+    --pop: rgb(255 255 255 / .96); --pop-solid: #FFFFFF;
+    --hover: rgb(0 0 0 / .045); --sel: rgb(0 0 0 / .055); --tick-base: rgb(0 0 0 / .16);
+    --seg-on: #FFFFFF; --seg-ring: 0 0 0 1px rgb(0 0 0 / .06), 0 1px 2px rgb(0 0 0 / .08);
+    --kbd-bg: rgb(0 0 0 / .055);
+    --search-bg: rgb(255 255 255 / .9);
+    --preview-bg: transparent;
+    --shadow-win: 0 30px 80px -24px rgb(0 0 0 / .28);
+    --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / .22);
+    --scrim: rgb(0 0 0 / .18);
+    --track-off: rgb(0 0 0 / .12); --knob: #FFFFFF;
+    --mark-bg: #FBE3A6; --mark-fg: #3A2A00; --mark-ring: transparent;
+    --img-check: rgb(0 0 0 / .05);
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ink: #F5F5F7;
+  --glass: rgb(228 229 234 / .84);
+  --sheet: rgb(255 255 255 / .84);
+  --glass-2: rgb(0 0 0 / .035);
+  --glass-3: rgb(0 0 0 / .05);
+  --line: rgb(0 0 0 / .08);
+  --line-2: rgb(0 0 0 / .10);
+  --fg: #1D1D1F; --muted: #5C5C64; --faint: #6E6E76;
+  --c-text: #44707F; --c-link: #3E5DB5; --c-code: #2F7A5F; --c-accent: #95427F;
+  --c-image: #93600F; --c-video: #B24A40; --c-file: #6A50A8; --c-fav: #66701C;
+  /* 片段：沿用已删掉的颜色类型那一档（M25 规则 2）；按钮与列表第二行拿它当文字色，亮暗都过 4.5 : 1 */
+  --c-snip: #95427F;
+  --c-str: #A8590A;
+  --g-text: #8A9AA3; --g-link: #5A78D6; --g-code: #28906C; --g-image: #B47A16; --g-video: #D45A4C; --g-file: #8C70D0;
+  --beam: #0E7FA3; --beam-hover: #0B6E8E; --on-beam: #FFFFFF; --cursor: #0E7FA3; --on-rec: #FFFFFF; --on-pill: #FFFFFF; --danger: #C8334A; --danger-hover: #B02B40; --on-danger: #FFFFFF;
+  --well: rgb(0 0 0 / .035); --well-2: rgb(255 255 255 / .7);
+  --pop: rgb(255 255 255 / .96); --pop-solid: #FFFFFF;
+  --hover: rgb(0 0 0 / .045); --sel: rgb(0 0 0 / .055); --tick-base: rgb(0 0 0 / .16);
+  --seg-on: #FFFFFF; --seg-ring: 0 0 0 1px rgb(0 0 0 / .06), 0 1px 2px rgb(0 0 0 / .08);
+  --kbd-bg: rgb(0 0 0 / .055);
+  --search-bg: rgb(255 255 255 / .9);
+  --preview-bg: transparent;
+  --shadow-win: 0 30px 80px -24px rgb(0 0 0 / .28);
+  --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / .22);
+  --scrim: rgb(0 0 0 / .18);
+  --track-off: rgb(0 0 0 / .12); --knob: #FFFFFF;
+  --mark-bg: #FBE3A6; --mark-fg: #3A2A00; --mark-ring: transparent;
+  --img-check: rgb(0 0 0 / .05);
+}
+
+/* 各页面共用的控件外观：不用系统原生的样子，整个应用一个风格。各页面的样式表都引入这一份 */
+
+/* 滚动条：平时不显示滑块，鼠标进到能滚动的区域才出现一根细的圆角滑块（同浮层的描边色） */
+::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 5px; background: transparent; background-clip: content-box; }
+:hover::-webkit-scrollbar-thumb { background-color: var(--line-2); }
+::-webkit-scrollbar-thumb:hover { background-color: var(--tick-base); }
+
+/* 数字输入框不显示系统的上下箭头，方向键照常加减 */
+input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* 悬停提示（tip.ts）：代替系统的 title 小黄条，样子同浮层 */
+.ui-tip {
+  position: fixed; z-index: 2147483000; max-width: 260px; padding: 5px 9px; border-radius: 7px;
+  background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); color: var(--fg);
+  font: 12px/1.45 var(--font-ui); white-space: pre-line; pointer-events: none;
+  -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  opacity: 0; transform: translateY(-2px); transition: opacity 120ms ease-out, transform 160ms var(--ease-enter);
+}
+.ui-tip[data-show] { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) { .ui-tip { transform: none; transition: opacity 120ms ease-out; } }
+
+/* 下拉（select-pop.ts）：按钮同输入框的底色和描边，弹层同面板的右键菜单 */
+.sel-btn { flex: none; display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 112px; height: 32px; padding: 0 8px 0 12px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--well); color: var(--fg); font: inherit; font-size: 13px; cursor: pointer; transition: border-color 160ms ease, box-shadow 160ms ease; }
+.field .sel-btn { width: 100%; height: 38px; padding: 0 10px 0 12px; }
+/* 说明在左、下拉在右的一行（录屏清晰度、帧率等）：同原生下拉的 112 px，不撑满把说明挤成窄条 */
+.field .line .sel-btn { width: 112px; height: 32px; padding: 0 8px 0 12px; }
+.sel-btn .chev { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--faint); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms var(--ease-enter); }
+.sel-btn[aria-expanded="true"], .sel-btn:focus-visible { outline: none; border-color: var(--beam); box-shadow: 0 0 0 3px color-mix(in srgb, var(--beam) 18%, transparent); }
+.sel-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+@media (hover: hover) and (pointer: fine) { .sel-btn:hover:not(:disabled) { border-color: var(--tick-base); } }
+.sel-btn:disabled { opacity: .5; cursor: default; }
+.sel-menu {
+  position: absolute; z-index: 8; padding: 5px;
+  background: var(--pop); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow-pop);
+  opacity: 0; transform: scale(.94); visibility: hidden;
+  transition: opacity 120ms ease-out, transform 120ms ease-out, visibility 0s 120ms;
+}
+.sel-menu[data-open="true"] { opacity: 1; transform: none; visibility: visible; transition: opacity 180ms var(--ease-enter), transform 260ms var(--ease-spring), visibility 0s; }
+.sel-menu button {
+  width: 100%; height: 32px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; color: var(--fg); cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; font: inherit; font-size: 13px; text-align: left; white-space: nowrap;
+  opacity: 0; transform: translateY(-4px);
+  transition: opacity 140ms ease-out, transform 220ms var(--ease-enter), background-color 100ms ease;
+}
+.sel-menu[data-open="true"] button { opacity: 1; transform: none; transition-delay: calc(var(--i) * 24ms), calc(var(--i) * 24ms), 0ms; }
+.sel-menu button:hover, .sel-menu button:focus-visible { background: color-mix(in srgb, var(--beam) 12%, transparent); }
+.sel-menu button:focus-visible { outline: 2px solid var(--beam); outline-offset: -2px; }
+.sel-menu .ck { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--beam); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.sel-menu button[aria-selected="true"] .ck { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .sel-menu, .sel-menu[data-open="true"], .sel-menu button, .sel-menu[data-open="true"] button { transform: none; transition: opacity 120ms ease-out, visibility 0s; } }
+
+
+[data-type="text"]  { --tc: var(--c-text); --tg: var(--g-text); }
+[data-type="link"]  { --tc: var(--c-link); --tg: var(--g-link); }
+[data-type="code"]  { --tc: var(--c-code); --tg: var(--g-code); }
+[data-type="image"] { --tc: var(--c-image); --tg: var(--g-image); }
+[data-type="video"] { --tc: var(--c-video); --tg: var(--g-video); }
+[data-type="file"]  { --tc: var(--c-file); --tg: var(--g-file); }
+[data-type="fav"]   { --tc: var(--c-fav); }
+[data-type="snip"]  { --tc: var(--c-snip); }
+[data-type="meme"]  { --tc: var(--c-snip); --tg: var(--c-snip); }
+[data-type="all"]   { --tc: var(--beam); }
+
+/* 主题切换期间关闭所有过渡，避免每个属性各自渐变 */
+[data-theme-switching] *, [data-theme-switching] *::before, [data-theme-switching] *::after { transition: none !important; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+img { max-width: 100%; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+/* 毛玻璃由系统材质负责，webview 透明；不支持系统材质时用不透明底色 */
+body { font: 13.5px/1.5 var(--font-ui); color: var(--fg); background: transparent; -webkit-font-smoothing: antialiased; }
+:root[data-material="opaque"] body { background: var(--ink); }
+button { font: inherit; color: inherit; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 2px solid var(--beam); outline-offset: 2px; }
+.ic { width: 16px; height: 16px; flex: none; display: block; }
+kbd {
+  font: 500 11px/1 var(--font-ui);
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 4px;
+  color: var(--muted); background: var(--kbd-bg); border: 0;
+}
+@keyframes fadeIn { from { opacity: 0; } }
+@keyframes rowIn { from { opacity: 0; transform: translateY(10px); filter: blur(4px); } }
+
+/* —— 按钮 —— 不描边，靠底色分层；描边只留给输入框与窗口 */
+.btn {
+  height: 32px; padding: 0 12px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 7px; font-size: 13px;
+  border: 1px solid transparent; background: var(--glass-3); color: var(--fg);
+  transition: transform 140ms var(--ease-enter), background-color 160ms ease, border-color 160ms ease;
+}
+.btn:active:not(:disabled) { transform: scale(.96); }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.btn.primary {
+  background: var(--beam); color: var(--on-beam); border-color: transparent; font-weight: 600;
+}
+.btn.primary kbd { background: color-mix(in srgb, var(--on-beam) 18%, transparent); color: var(--on-beam); }
+.btn.danger {
+  background: var(--danger); color: var(--on-danger); border-color: transparent; font-weight: 600;
+}
+.btn.icon { width: 32px; padding: 0; justify-content: center; }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn.sm { height: 26px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) { background: var(--hover); }
+  .btn.primary:hover:not(:disabled) { background: var(--beam-hover); }
+  .btn.ghost:hover:not(:disabled) { color: var(--fg); background: var(--glass-3); }
+  .btn.danger:hover:not(:disabled) { background: var(--danger-hover); }
+}
+
+/* 图标替换：模糊 + 弹性缩放 */
+.swap { display: inline-grid; }
+.swap > * { grid-area: 1 / 1; display: grid; transition: opacity 180ms ease-out, transform 320ms var(--ease-spring), filter 180ms ease-out; }
+.swap[data-state="a"] > [data-s="b"], .swap[data-state="b"] > [data-s="a"] { opacity: 0; transform: scale(.3) rotate(-35deg); filter: blur(3px); }
+.swap[data-instant] > * { transition: none; }
+
+/* —— 窗口：整个 webview 就是面板，窗口框由系统提供 —— */
+.window {
+  position: relative; isolation: isolate;
+  height: 100%;
+  display: grid; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+  background: var(--glass);
+  border: 1px solid var(--line-2); border-radius: 14px;
+  box-shadow: var(--shadow-win);
+  transform-origin: 50% 12%;
+}
+:root[data-material="opaque"] .window { background: var(--ink); }
+/* 显隐由 Tauri 负责。前端发起的隐藏先把 data-shown 置 false 播 160ms 淡出再隐藏窗口
+   （macOS 系统材质下见下面 data-native-fade：内容只位移，透明度由窗口 alpha 承担）；唤起时 shown() 按来源设 data-instant：
+   快捷键与再次启动照原型 data-instant 打开的时长（90 / 120ms），托盘单击是鼠标唤起（240 / 320ms 弹性回位）；
+   启动后第一次唤起与之后相同，没有单独的首次编排（列表在启动时已渲染好） */
+.window[data-shown="false"] { opacity: 0; transform: scale(.965) translateY(10px); transition: opacity 140ms ease-out, transform 160ms ease-out; }
+.window[data-shown="true"] { transform: none; transition: opacity 240ms var(--ease-enter), transform 320ms var(--ease-spring); }
+.window[data-instant][data-shown="true"] { transition-duration: 90ms, 120ms; }
+:root:not([data-material="opaque"]) .window[data-shown="false"] { transform: translateY(10px); }
+/* macOS 系统材质：内容只位移、不自己变透明，整个面板的透明度由窗口 alpha 承担——隐藏 160ms 淡到 0
+   （panel.rs hide_animated），唤起 90ms（托盘 240ms）从 0 淡入（try_show / fade_in_ms）；
+   否则内容透明度 × 窗口 alpha 会让内容先消失、只剩底板 */
+:root[data-native-fade] .window[data-shown="false"] { opacity: 1; }
+
+.titlebar { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 18px; }
+.titlebar b { font: 600 13px var(--font-ui); }
+.titlebar .sub { color: var(--faint); font-size: 12px; }
+/* 状态点不发光、不画胶囊（M16 7.2）；暂停时点为 --faint */
+.titlebar .live { margin-left: auto; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); padding: 2px 6px; background: none; border: 0; border-radius: 5px; }
+@media (hover: hover) and (pointer: fine) { .titlebar .live:hover { background: var(--hover); } }
+.titlebar .live i { width: 6px; height: 6px; border-radius: 50%; background: var(--c-code); }
+.titlebar .live[data-paused="true"] i { background: var(--faint); }
+
+/* min-width: 0：输入框的固有宽度（约 20 个字符）加上来源建议，在精简面板里会把整列撑宽 */
+.searchbar { display: flex; gap: 10px; align-items: center; padding: 2px 18px 12px; min-width: 0; }
+.search {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px 0 14px;
+  background: var(--search-bg); border: 1px solid var(--line-2); border-radius: 9px; color: var(--muted);
+  transition: border-color 200ms ease, background-color 200ms ease;
+}
+.search:focus-within { border-color: var(--beam); }
+.search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--fg); font: inherit; font-size: 15px; }
+.search input::placeholder { color: var(--faint); }
+.search input::-webkit-search-cancel-button { display: none; }
+/* 来源筛选（M29）：搜索框里的来源胶囊；右侧“只看 xx”的建议不另起一行，输入时界面不跳 */
+.q-app:not([hidden]) { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 46%; height: 26px; padding: 0 4px 0 6px; border-radius: 7px; background: var(--glass-3); color: var(--fg); font-size: 13px; }
+.q-app > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-app img, .q-sug img { flex: none; width: 16px; height: 16px; border-radius: 4px; }
+.q-app button { flex: none; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; }
+.q-app button svg { width: 10px; height: 10px; }
+.q-sug:not([hidden]) { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 52%; height: 26px; padding: 0 4px 0 6px; border: 0; border-radius: 7px; background: var(--glass-2); color: var(--muted); font: 12.5px var(--font-ui); cursor: pointer; }
+.q-sug .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.q-sug small { font-size: 12px; color: var(--faint); white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .q-app button:hover, .q-sug:hover { background: var(--hover); color: var(--fg); } }
+/* 预览信息栏的“来源”可点：只看这个应用 */
+.pmeta .src-btn { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .pmeta .src-btn:hover { color: var(--cursor); text-decoration: underline; } }
+.count { font: 500 13px var(--font-display); font-variant-numeric: tabular-nums; color: var(--fg); display: inline-block; white-space: nowrap; }
+.count small { font: 12px var(--font-ui); color: var(--faint); margin-left: 3px; }
+
+/* —— 复制频谱：刻度带（M14）—— 一次复制是一根刻线，高度表示大小，下面是一把尺 */
+.spectrum { margin: 0 18px 10px; padding: 4px 0 0; position: relative; }
+/* 整行可点收起 / 展开；一行放不下时说明文字截断，统计与按钮不换行 */
+.sp-head { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--muted); margin-bottom: 8px; cursor: pointer; }
+.sp-head b { color: var(--fg); font-weight: 600; }
+.sp-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.presets { flex: none; display: flex; gap: 4px; }
+.presets button { font: 11.5px var(--font-ui); font-variant-numeric: tabular-nums; color: var(--faint); background: none; border: 1px solid transparent; border-radius: 5px; padding: 1px 7px; cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .presets button:hover { color: var(--fg); } }
+.presets button.on { color: var(--fg); background: var(--seg-on); box-shadow: var(--seg-ring); }
+.sp-head .stat { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* 与其他图标按钮同尺寸（32px），负外边距让标题行只高出 2px，焦点环不压容器边框 */
+#spToggle { flex: none; margin: -6px -4px; }
+#spToggle .ic { transition: transform 140ms var(--ease-enter); }
+.spectrum[data-collapsed="true"] #spToggle .ic { transform: rotate(180deg); }
+.spectrum[data-collapsed="true"] .sp-track, .spectrum[data-collapsed="true"] .sp-axis { display: none; }
+.spectrum[data-collapsed="true"] .presets, .spectrum[data-collapsed="true"] .sp-mini { display: none; }
+/* 轨道只画一条基线；默认视图（含“更早”段）在 6% 处画一根虚线分界 */
+.sp-track {
+  position: relative; height: 38px; cursor: crosshair; touch-action: none; user-select: none;
+  background: linear-gradient(var(--tick-base), var(--tick-base)) 0 100% / 100% 1px no-repeat;
+}
+.sp-track.has-early::before {
+  content: ""; position: absolute; left: calc(6% - .5px); top: 4px; bottom: 0; width: 1px;
+  background: repeating-linear-gradient(to bottom, var(--line-2) 0 2px, transparent 2px 5px);
+}
+.sp-track.panning { cursor: grabbing; }
+.layer { position: absolute; inset: 0; }
+.bar {
+  position: absolute; bottom: 0; width: 2px; margin-left: -1px; border-radius: 0;
+  background: var(--tg); cursor: pointer;
+  transform-origin: 50% 100%;
+  transition: opacity 200ms ease;
+}
+.bar::before { content: ""; position: absolute; inset: -6px -5px 0; }
+.bar.dim { opacity: .22; }
+.bar.on { opacity: 1; }
+.bar.fresh { animation: barIn 700ms var(--ease-spring) both; }
+@keyframes barIn { from { transform: scaleY(0); } }
+/* 选中指针：从轨道顶上 4 px 到基线下 6 px，顶端朝下的小三角，像卷尺上的指针 */
+.sp-beam {
+  position: absolute; top: -4px; bottom: -6px; width: 1px; left: 0; pointer-events: none; opacity: 0;
+  background: var(--cursor);
+  transition: transform 360ms var(--ease-move), opacity 300ms ease; /* 位置用 translateX(px)，left 恒为 0（原则 4） */
+}
+.sp-beam::before { content: ""; position: absolute; top: -5px; left: -3px; border: 3.5px solid transparent; border-top: 5px solid var(--cursor); border-bottom: 0; }
+.sp-beam.show { opacity: 1; }
+.sp-now { position: absolute; right: -2px; bottom: -2px; width: 4px; height: 4px; background: var(--fg); }
+/* 时间轴是尺子：次刻度为基线下 4 px 短刻度，有文字的标签上方 7 px 长刻度 */
+.sp-axis { position: relative; height: 22px; font: 11px var(--font-ui); color: var(--faint); font-variant-numeric: tabular-nums; }
+.sp-axis span { position: absolute; top: 8px; transform: translateX(-50%); white-space: nowrap; transition: none; }
+.sp-axis span:not(.minor):not(.early):not(.now)::before { content: ""; position: absolute; left: 50%; top: -8px; width: 1px; height: 7px; background: var(--tick-base); }
+.sp-axis span.early { transform: translateX(-30%); }
+.sp-axis span.now { transform: translateX(-100%); color: var(--muted); }
+.sp-axis span.now::before { content: ""; position: absolute; right: 0; top: -8px; width: 1px; height: 7px; background: var(--tick-base); }
+.sp-axis span.minor { top: 0; height: 4px; width: 1px; background: var(--line-2); }
+/* 概览条：放大态出现，标出当前时间窗；默认视图淡出但仍占位 */
+.sp-mini { position: relative; height: 8px; margin-top: 2px; border-radius: 4px; background: var(--line); overflow: hidden; opacity: 0; transition: opacity 200ms ease; cursor: pointer; }
+.sp-mini.show { opacity: 1; }
+/* 透明时不接点击（点击处理里的 !spWin 留作兜底）；隐藏面板时 data-instant 去掉淡出 */
+.sp-mini:not(.show) { pointer-events: none; }
+.sp-mini[data-instant] { transition: none; }
+.sp-mini .band { position: absolute; inset: 0; background: var(--line-2); }
+.sp-mini .dots { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sp-mini .win {
+  position: absolute; top: 0; bottom: 0; border-radius: 4px;
+  background: color-mix(in srgb, var(--fg) 22%, transparent); border: 1px solid color-mix(in srgb, var(--fg) 55%, transparent);
+  transition: left 360ms var(--ease-move), width 360ms var(--ease-move);
+}
+/* 手势期间窗框即时跟手；.smooth 只在预设 / 复位 / 概览条点击等程序触发时短暂加上。
+   光束不看 .smooth：paintSpectrumSel 用内联时长区分（手势、键盘 0ms；鼠标选中与 .smooth 换窗 360ms） */
+#spectrum:not(.smooth) .sp-mini .win { transition-duration: 0ms; }
+.sp-tip {
+  position: absolute; z-index: 4; bottom: calc(100% + 2px); left: 0; pointer-events: none;
+  padding: 6px 10px; border-radius: 8px; font-size: 12px; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis;
+  background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop);
+  opacity: 0; transform: translateY(4px); transition: opacity 120ms ease-out, transform 120ms ease-out;
+}
+.sp-tip.show { opacity: 1; transform: none; transition-duration: 0ms; }
+.sp-tip i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; background: var(--tg); margin-right: 6px; }
+.sp-tip span { color: var(--faint); margin-left: 6px; }
+
+/* —— 筛选：clip-path 指示条，上层一份带选中底的标签，滑到哪个标签就露出哪个（M16 7.3）—— */
+.tabs-scroll { padding: 0 18px 10px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.tabs-scroll::-webkit-scrollbar { display: none; }
+.tabs { position: relative; display: grid; width: max-content; }
+.tabs-base, .tabs-over { grid-area: 1 / 1; display: flex; gap: 4px; }
+.tab {
+  height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted);
+  transition: color 160ms ease, background-color 160ms ease;
+}
+.tab .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tg); }
+.tab[data-type="all"] .dot { background: var(--muted); }
+.tab .star { width: 13px; height: 13px; color: var(--muted); }
+.tab .n { font: 11.5px var(--font-ui); font-variant-numeric: tabular-nums; color: var(--faint); }
+.tabs-sep { width: 1px; align-self: center; height: 16px; background: var(--line-2); margin: 0 4px; }
+@media (hover: hover) and (pointer: fine) { .tabs-base .tab:hover { color: var(--fg); background: var(--glass-3); } }
+.tabs-over {
+  pointer-events: none; border-radius: 7px;
+  clip-path: inset(0 100% 0 0 round 7px);
+  transition: clip-path 380ms var(--ease-enter);
+}
+/* 选中块的底与内描边画在每个标签上：画在容器上会被 clip-path 裁掉左右两侧的描边 */
+.tabs-over .tab { color: var(--fg); font-weight: 500; background: var(--seg-on); box-shadow: var(--seg-ring); }
+.tabs-over .tab .n { color: var(--muted); }
+.tabs-over .tab[data-type="all"] .dot { background: var(--fg); }
+.tabs-over .tabs-sep { background: transparent; }
+.tabs-over[data-instant] { transition: none; }
+
+/* —— 主体 —— */
+/* 列表与预览铺 --sheet，比工具区多一层，有意叠在材质上（「刻度」设计第 12 节） */
+.body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); min-height: 0; background: var(--sheet); }
+/* 左栏：“片段”吸顶栏 + 列表；吸顶栏在滚动区外，行不会滚到它下面（M25 规则 2） */
+.list-col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 8px 14px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.list-inner { position: relative; }
+.vrow { position: absolute; left: 0; right: 0; }
+.ghead { height: 34px; box-sizing: border-box; display: flex; gap: 8px; align-items: center; padding: 12px 10px 5px; font-size: 11.5px; color: var(--faint); letter-spacing: .02em; }
+.ghead > span { font: 11px var(--font-ui); font-variant-numeric: tabular-nums; }
+.ghead::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+/* “片段”分类：分组标题固定在列表上方，新建按钮在右侧，片段再多也不用滚到底找（M25 规则 2）。
+   放在滚动区外而不是 sticky 盖在行上：系统毛玻璃上任何遮挡用的底色或模糊都会和面板底色叠成一道更亮的色带（M16） */
+.snip-bar { height: auto; padding: 10px 18px 7px; }
+.snip-bar::after { order: 1; }
+/* 普通按钮的中性底，片段色只留给图标（「刻度」原则 3） */
+.new-snip { order: 2; letter-spacing: 0; }
+.new-snip .ic { color: var(--c-snip); }
+.new-snip kbd { height: 16px; font-size: 10px; }
+
+/* 选中光标：独立一层平滑滑动，列表内容本身即时切换 */
+.sel-ind {
+  position: absolute; left: 0; right: 0; top: 0; height: 56px; border-radius: 8px; pointer-events: none; opacity: 0;
+  background: var(--sel);
+}
+/* 招牌：选中行左缘一根 2 × 16 px 的刻度，与频谱指针同色、指向同一条记录 */
+.sel-ind::before { content: ""; position: absolute; left: 4px; top: 20px; width: 2px; height: 16px; border-radius: 1px; background: var(--cursor); }
+
+.item { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 300ms var(--ease-enter); }
+.row { position: relative; min-height: 0; overflow: hidden; border-radius: 8px; cursor: default; user-select: none; }
+.row-in { position: relative; height: 56px; display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 0 10px; }
+@media (hover: hover) and (pointer: fine) {
+  .row::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--glass-2); opacity: 0; transition: opacity 140ms ease-out; }
+  .row:hover::before { opacity: 1; transition-duration: 0ms; }
+}
+.thumb {
+  position: relative; width: 36px; height: 36px; border-radius: 8px; overflow: hidden;
+  display: grid; place-items: center; color: var(--tc);
+  background: var(--glass-2); border: 1px solid transparent;
+}
+.thumb:has(img) { border-color: var(--line); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .play { position: absolute; inset: 0; display: grid; place-items: center; color: #FFFFFF; background: rgb(0 0 0 / .28); }
+.thumb .play .ic { width: 12px; height: 12px; }
+.main { min-width: 0; }
+.title, .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title { font-size: 13.5px; color: var(--fg); }
+.title.mono { font: 12.5px var(--font-mono); }
+.meta { font-size: 11.5px; color: var(--faint); margin-top: 1px; }
+.meta .uses { color: var(--muted); }
+.meta .snip-of { color: color-mix(in srgb, var(--c-snip) 80%, var(--faint)); }
+/* 多选（只在“片段”分类）：行底色与描边，缩略图盖上勾；勾直接出现，不加动画（M25 规则 6） */
+.item.is-multi .row { background: color-mix(in srgb, var(--c-snip) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-snip) 40%, transparent); }
+/* 多选的行显示粘贴顺序的序号（M09 规则 8），不是勾 */
+.item.is-multi .thumb::after { content: attr(data-n); position: absolute; inset: 0; display: grid; place-items: center; font: 700 15px var(--font-ui); font-variant-numeric: tabular-nums; color: var(--on-pill); background: var(--c-snip); }
+/* 命中来自图中文字：片段放在元信息行首，同一行省略号截断，不改行高 */
+.meta .snip { color: var(--muted); }
+/* 已识别出文字：缩略图右下角 10px 角标，内缩 3px 避开圆角裁切 */
+.thumb .ocr-badge {
+  position: absolute; right: 3px; bottom: 3px; width: 10px; height: 10px; border-radius: 3px;
+  display: grid; place-items: center; font: 700 7.5px/1 var(--font-ui); color: var(--on-beam); background: var(--c-image);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / .2);
+}
+.tail { position: relative; min-width: 62px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; color: var(--tc); }
+.idx, .pin-mark, .hung { transition: opacity 120ms ease-out; display: inline-flex; }
+.idx { background: transparent; color: var(--faint); }
+.idx kbd, .tail kbd { border-color: transparent; background: none; }
+.pin-mark { color: var(--faint); }
+/* 已挂在晾衣绳上：一根类型色刻线（片段没有图形色，用片段色） */
+.hung { width: 3px; height: 12px; background: var(--tg, var(--tc)); border-radius: 1px; }
+.row[aria-selected="true"] .idx { color: var(--fg); }
+/* 选中行的副信息落在 --sel 上，--faint 不足 4.5:1，改 --muted（M21 无障碍） */
+.row[aria-selected="true"] .meta { color: var(--muted); }
+.qa {
+  position: absolute; right: 0; top: 50%; display: flex; gap: 4px;
+  transform: translate(8px, -50%); opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease-out, transform 200ms var(--ease-enter);
+}
+.qa button {
+  width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; cursor: pointer;
+  border: 1px solid var(--line-2); background: var(--pop-solid); color: var(--fg);
+  transition: transform 140ms var(--ease-enter), background-color 120ms ease, color 120ms ease;
+}
+.qa button:hover { background: var(--hover); color: var(--fg); }
+.qa button:active { transform: scale(.9); }
+/* 多选时复制、编辑不可用（M25 规则 6）：快捷按钮不出现，悬停时序号与图钉照常显示 */
+.list.multi .qa { display: none; }
+.list.multi .row:hover .idx, .list.multi .row:hover .pin-mark, .list.multi .row:hover .hung { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .row:hover .qa { opacity: 1; transform: translate(0, -50%); pointer-events: auto; }
+  .row:hover .idx, .row:hover .pin-mark, .row:hover .hung { opacity: 0; }
+}
+mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; padding: 0 1px; box-shadow: 0 0 0 1px var(--mark-ring); }
+
+/* 列表编排：筛选切换时逐行浮现 */
+.item.stg .row { animation: rowIn 420ms var(--ease-enter) both; animation-delay: calc(var(--base, 0ms) + var(--i) * 28ms); }
+/* 新条目：推开邻居 + 选中底色淡出（M16 8） */
+@starting-style {
+  .item.is-new { grid-template-rows: 0fr; }
+  .item.is-new .row { opacity: 0; transform: translateY(-12px) scale(.97); }
+}
+.item.is-new .row { transition: opacity 260ms var(--ease-enter) 60ms, transform 520ms var(--ease-spring) 60ms; animation: flash 1400ms ease-out 200ms; }
+@keyframes flash {
+  0% { background: var(--sel); }
+  100% { background: transparent; }
+}
+/* 删除：先向左滑出、模糊，再收起高度 */
+.item.is-removing { grid-template-rows: 0fr; transition: grid-template-rows 240ms var(--ease-move) 100ms; }
+.item.is-removing .row { opacity: 0; transform: translateX(-32px); filter: blur(4px); transition: opacity 180ms ease-out, transform 240ms var(--ease-move), filter 180ms ease-out; }
+/* 复制成功：一道中性色带扫过 */
+.row.beam::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(100deg, transparent 25%, var(--hover) 50%, transparent 75%);
+  transform: translateX(-100%); animation: beam 760ms var(--ease-move) var(--beam-at, 0ms) forwards; /* 整行重绘后接着扫 */
+}
+@keyframes beam { to { transform: translateX(100%); } }
+.row.lift { z-index: 2; }
+
+.trunc { margin: 12px 0 0; font-size: 12px; color: var(--faint); }
+.empty { display: grid; justify-items: center; gap: 12px; padding: 56px 16px; text-align: center; color: var(--muted); }
+.empty .ring { width: 56px; height: 56px; border-radius: 16px; display: grid; place-items: center; color: var(--faint); border: 1px dashed var(--line-2); }
+.empty p { margin: 0; max-width: 30ch; text-wrap: balance; overflow-wrap: anywhere; }
+
+/* —— “表情包”分类：列表区换成 72 × 72 的网格，透明处画棋盘格；格子只放静态缩略图，动图只在右边预览里播 —— */
+.memes { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 14px 14px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.mhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.seg.sm { padding: 2px; border-radius: 8px; }
+.seg.sm button { height: 22px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+.mgrid { display: grid; grid-template-columns: repeat(auto-fill, 72px); gap: 8px; margin-top: 10px; }
+#memeGrid { display: contents; }
+.mcell, .mbig { background: repeating-conic-gradient(var(--glass-3) 0 25%, transparent 0 50%) 0 0 / 10px 10px; }
+.mcell {
+  position: relative; width: 72px; height: 72px; padding: 0; border-radius: 8px; border: 1px solid var(--line); overflow: hidden; cursor: default; user-select: none;
+  transition: border-color 130ms ease, opacity 240ms ease;
+}
+.mcell img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+@media (hover: hover) and (pointer: fine) { .mcell:hover { border-color: var(--tick-base); } }
+.mcell[aria-selected="true"] { border-color: var(--beam); box-shadow: inset 0 0 0 1px var(--beam); }
+.mcell.is-removing { opacity: 0; }
+.mcell .no { position: absolute; left: 3px; top: 3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 3px; background: rgb(0 0 0 / .5); color: #FFFFFF; font: 500 10px/15px var(--font-ui); text-align: center; font-variant-numeric: tabular-nums; }
+.mcell .tag { position: absolute; right: 3px; top: 3px; height: 15px; padding: 0 4px; border-radius: 3px; background: rgb(0 0 0 / .55); color: #FFFFFF; font: 600 9.5px/15px var(--font-ui); }
+.mcell .cp { position: absolute; left: 0; right: 0; bottom: 4px; text-align: center; font: 800 11px/1.1 var(--font-ui); color: #FFFFFF; -webkit-text-stroke: 3px #111111; paint-order: stroke fill; white-space: nowrap; overflow: hidden; }
+.mcell.add { display: grid; place-items: center; border-style: dashed; border-color: var(--line-2); background: none; color: var(--muted); font-size: 12px; line-height: 1.3; cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .mcell.add:hover { background: var(--hover); color: var(--fg); } }
+/* 一套 16 张收成一格：叠起来的边；摊开的一套带一圈浅色边 */
+.mcell.stack { box-shadow: 3px 3px 0 -1px var(--sheet), 3px 3px 0 0 var(--line-2), 6px 6px 0 -1px var(--sheet), 6px 6px 0 0 var(--line-2); }
+.mcell.stack[aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--beam), 3px 3px 0 -1px var(--sheet), 3px 3px 0 0 var(--line-2), 6px 6px 0 -1px var(--sheet), 6px 6px 0 0 var(--line-2); }
+.mcell.inset:not([aria-selected="true"]) { border-color: color-mix(in srgb, var(--beam) 50%, transparent); }
+/* AI 任务格：在画是一把小尺子加秒数（尺子 2 秒跳一格，不过渡宽度），排队写前面几个，画好是结果缩略图加“新”，没画出来标红 */
+.mcell.gen { display: grid; place-items: center; align-content: center; gap: 4px; border: 1px dashed var(--beam); background: color-mix(in srgb, var(--beam) 8%, transparent); color: var(--muted); font: inherit; font-size: 11px; line-height: 1.3; text-align: center; font-variant-numeric: tabular-nums; cursor: pointer; }
+.mcell.gen.done { display: block; border-style: solid; background: repeating-conic-gradient(var(--glass-3) 0 25%, transparent 0 50%) 0 0 / 10px 10px; }
+.mcell.gen.fail { border-color: var(--danger); color: var(--danger); background: none; }
+.mcell.gen .ruler { position: relative; width: 48px; height: 8px; border-bottom: 1px solid var(--tick-base); background: repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 8px) left bottom / 100% 5px no-repeat; }
+.mcell.gen .ruler i { position: absolute; left: 0; bottom: -1px; height: 100%; background: repeating-linear-gradient(90deg, var(--cursor) 0 2px, transparent 2px 8px) left bottom / 100% 9px no-repeat; }
+.mcell.gen .ok { position: absolute; inset: 0; margin: auto; width: 26px; height: 26px; fill: none; stroke: var(--beam); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mcell .tag.new { background: var(--beam); }
+#memeTasks { display: contents; }
+.mempty { grid-column: 1 / -1; margin: 0; padding: 40px 16px; text-align: center; color: var(--faint); font-size: 12.5px; line-height: 1.7; text-wrap: balance; }
+/* 表情包的预览：大图、名字、元信息，按钮压在底部 */
+.pbody:has(.mpv) { display: flex; flex-direction: column; }
+.mpv { flex: 1 0 auto; display: flex; flex-direction: column; gap: 8px; }
+.mbig { flex: none; width: 160px; height: 160px; margin: 4px auto 6px; border-radius: 10px; overflow: hidden; background-size: 14px 14px; }
+.mbig img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.mnm { margin: 0; font: 600 13px var(--font-ui); color: var(--fg); overflow-wrap: anywhere; }
+.mmt { margin: 0; font-size: 11.5px; color: var(--faint); line-height: 1.6; }
+.macts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; }
+/* 状态栏：网格里换成网格的按键 */
+.statusbar:not([data-meme]) .k.mk, .statusbar[data-meme] .k.hk { display: none; }
+.statusbar[data-meme] { justify-content: flex-end; }
+
+/* —— 预览 —— */
+.preview { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; background: var(--preview-bg); }
+.phead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--line); }
+.tchip { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 6px 0 0; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.tchip .ic { width: 14px; height: 14px; color: var(--tc); } /* 类型色只给图标（M16） */
+.tchip[data-type="fav"] .ic { color: var(--muted); }
+.chip { font: 11px var(--font-ui); padding: 2px 7px; border-radius: 5px; background: var(--glass-2); color: var(--muted); white-space: nowrap; }
+.ptype { display: flex; gap: 8px; align-items: center; min-width: 0; flex-wrap: wrap; }
+.pact { display: flex; gap: 6px; }
+.pact .btn.icon { background: transparent; color: var(--muted); }
+@media (hover: hover) and (pointer: fine) { .pact .btn.icon:hover:not(:disabled) { color: var(--fg); background: var(--hover); } }
+.pbody { overflow: auto; overscroll-behavior: contain; padding: 14px 16px; min-width: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.p-empty { color: var(--faint); padding-top: 40px; text-align: center; }
+/* 片段：正文上方的名字大字；多选时的批量预览（M25 规则 4、6） */
+.p-snip-name { font: 600 18px var(--font-ui); margin: 0 0 14px; color: var(--fg); overflow-wrap: anywhere; }
+.bulk { display: grid; gap: 14px; }
+.bulk ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; counter-reset: n; }
+.bulk ol li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding: 8px 12px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.bulk ol li::before { counter-increment: n; content: counter(n); color: var(--faint); font-variant-numeric: tabular-nums; }
+.bulk ol li.no { color: var(--faint); }
+/* 精简模式多选时的底部操作栏 */
+.multi-bar { display: none; }
+:root[data-style="compact"] .multi-bar:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--glass); font-size: 12px; color: var(--muted); }
+.multi-bar span { margin-right: auto; }
+.line .btns { display: flex; gap: 6px; flex: none; }
+.bulk ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.bulk li { padding: 8px 12px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.bulk .row-act { display: flex; gap: 8px; }
+.p-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.7; }
+.p-link { display: grid; gap: 14px; }
+.lk-card { display: flex; gap: 14px; align-items: center; padding: 14px; border-radius: 10px; background: var(--glass-2); border: 1px solid var(--line-2); }
+.lk-fav { width: 44px; height: 44px; border-radius: 10px; flex: none; display: grid; place-items: center; font: 600 18px var(--font-ui); color: var(--muted); background: var(--glass-3); }
+.lk-card > div { min-width: 0; }
+.lk-title { font-size: 15px; font-weight: 500; text-wrap: balance; }
+.lk-host { font: 12px var(--font-mono); color: var(--muted); }
+.p-link a { color: var(--c-link); font: 13px/1.7 var(--font-mono); overflow-wrap: anywhere; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--c-link) 40%, transparent); }
+.p-link a .ic { display: inline; width: 13px; height: 13px; vertical-align: -2px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip.ok { color: var(--fg); }
+.p-code {
+  margin: 0; padding: 14px 0; overflow: auto; counter-reset: ln;
+  font: 13px/1.75 var(--font-mono); background: var(--well); border: 1px solid var(--line); border-radius: 8px;
+}
+.p-code .ln { display: block; white-space: pre; padding-right: 18px; }
+.p-code .ln::before { counter-increment: ln; content: counter(ln); display: inline-block; width: 3ch; margin-right: 16px; text-align: right; color: var(--faint); }
+.tk { color: var(--c-link); } .ts { color: var(--c-str); } .tn { color: var(--c-accent); } .tc { color: var(--faint); font-style: italic; } .tp { color: var(--muted); }
+.p-img { margin: 0; display: grid; place-items: center; padding: 14px; border-radius: 10px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 16px 16px; border: 1px solid var(--line-2); }
+.p-img img { height: auto; border-radius: 6px; display: block; box-shadow: 0 1px 3px rgb(0 0 0 / .2); transition: transform 500ms var(--ease-enter); }
+@media (hover: hover) and (pointer: fine) { .p-img:hover img { transform: scale(1.03); } }
+/* 图中文字：默认收起，开合不加动效；操作在展开内容的右上角 */
+.ocr-block { position: relative; margin-top: 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--glass-2); }
+.ocr-block summary { padding: 9px 14px; font-size: 13px; line-height: 26px; cursor: pointer; border-radius: 9px; }
+.ocr-block[open] summary { padding-right: 104px; }
+.ocr-block summary:focus-visible { outline-offset: -2px; }
+.ocr-block .muted { margin-left: 4px; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.ocr-actions { position: absolute; top: 9px; right: 10px; display: flex; gap: 6px; }
+.ocr-text { margin: 0; padding: 0 14px 12px; font: 12.5px/1.7 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
+/* 有文字时右上角多一个“翻译”（M26 规则 2） */
+.ocr-block[open]:has([data-ocr="translate"]) summary { padding-right: 150px; }
+/* 译文：容器与标题行同图中文字，默认展开、不可折叠；逐段追加不加动效（M26 规则 3） */
+.tr-block { margin-top: 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--glass-2); }
+/* 标题行带翻译方式、按钮多了“换用…”（M26 规则 16）：放不下时按钮整组换到下一行，靠右 */
+.tr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 9px 10px 9px 14px; font-size: 13px; line-height: 26px; }
+.tr-head > span { margin-right: auto; overflow-wrap: anywhere; }
+.tr-actions { display: flex; gap: 6px; margin-left: auto; }
+.tr-text { margin: 0; padding: 0 14px 12px; font: inherit; font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
+.tr-text.mono { font: 12.5px/1.7 var(--font-mono); }
+.tr-err { margin: 0; padding: 0 14px 12px; font-size: 12.5px; color: var(--danger); }
+.p-video { margin: 0; display: grid; gap: 10px; }
+.poster { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--line-2); box-shadow: 0 1px 3px rgb(0 0 0 / .2); }
+.poster img, .p-video video { display: block; width: 100%; height: auto; }
+button.poster { display: block; width: 100%; padding: 0; background: #000000; background-clip: padding-box; cursor: pointer; font: inherit; color: inherit; }
+/* 没有封面（mkv 等读不到元数据）时的纯色占位 */
+.poster-blank { display: block; width: 100%; background: var(--well-2); }
+.p-video video { border-radius: 10px; background: #000000; }
+/* 播放图标和时长贴在画面上，不随主题变化 */
+.poster .play { position: absolute; inset: 0; margin: auto; width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; color: #FFFFFF; background: rgb(0 0 0 / .42); border: 1px solid rgb(255 255 255 / .3); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); transition: transform 320ms var(--ease-spring); }
+.poster .play .ic { width: 22px; height: 22px; margin-left: 3px; }
+.poster .dur { position: absolute; right: 10px; bottom: 14px; font: 500 12px var(--font-mono); color: #FFFFFF; background: rgb(0 0 0 / .55); padding: 2px 7px; border-radius: 5px; }
+@media (hover: hover) and (pointer: fine) { .poster:hover .play { transform: scale(1.1); } }
+.p-video figcaption { font-size: 12px; color: var(--faint); }
+.p-file { display: flex; gap: 16px; align-items: flex-start; }
+.p-file .big { width: 60px; height: 72px; border-radius: 12px; display: grid; place-items: center; color: var(--c-file); flex: none; background: var(--glass-2); border: 1px solid var(--line-2); }
+.p-file .big .ic { width: 28px; height: 28px; }
+.p-file > div { min-width: 0; display: grid; gap: 6px; }
+.fname { font-size: 17px; font-weight: 500; overflow-wrap: anywhere; }
+.fpath { font: 12px/1.6 var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
+.pmeta { margin: 0; padding: 8px 16px; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, auto); gap: 12px; line-height: 1.35; border-top: 1px solid var(--line); }
+.pmeta dt { font-size: 11px; color: var(--faint); }
+.pmeta dd { margin: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.statusbar { display: flex; align-items: center; gap: 16px; padding: 10px 18px; border-top: 1px solid var(--line); font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.statusbar .k { display: inline-flex; align-items: center; gap: 4px; }
+.statusbar .k kbd + kbd { margin-left: -2px; }
+.statusbar .k:first-child { margin-right: auto; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; display: block; }
+
+/* —— 右键菜单：从指针处展开，菜单项依次落位 —— */
+.menu {
+  position: absolute; z-index: 6; min-width: 210px; padding: 5px;
+  background: var(--pop); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow-pop);
+  opacity: 0; transform: scale(.94); visibility: hidden;
+  transition: opacity 120ms ease-out, transform 120ms ease-out, visibility 0s 120ms;
+}
+.menu[data-open="true"] { opacity: 1; transform: none; visibility: visible; transition: opacity 180ms var(--ease-enter), transform 260ms var(--ease-spring), visibility 0s; }
+.menu button {
+  width: 100%; height: 34px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; cursor: pointer;
+  display: flex; align-items: center; gap: 9px; font-size: 13px; text-align: left;
+  opacity: 0; transform: translateY(-4px);
+  transition: opacity 140ms ease-out, transform 220ms var(--ease-enter), background-color 100ms ease;
+}
+.menu[data-open="true"] button { opacity: 1; transform: none; transition-delay: calc(var(--i) * 24ms), calc(var(--i) * 24ms), 0ms; }
+.menu button kbd { margin-left: auto; }
+.menu button:hover, .menu button:focus-visible { background: color-mix(in srgb, var(--beam) 12%, transparent); }
+/* 键盘焦点要有 3:1 的真指示，不能只靠 12% 底色（M21 无障碍） */
+.menu button:focus-visible { outline: 2px solid var(--beam); outline-offset: -2px; }
+.menu .danger { color: var(--danger); }
+.menu .danger:hover, .menu .danger:focus-visible { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.menu .sep { height: 1px; background: var(--line-2); margin: 5px 7px; }
+.menu[data-instant], .menu[data-instant] button { transition-duration: 0s; transition-delay: 0s; }
+
+/* —— 提示条：弹性进入、同方向退出，可被打断 —— */
+.toast {
+  position: absolute; left: 50%; bottom: 58px; z-index: 5;
+  display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px);
+  padding: 7px 7px 7px 12px; border-radius: 10px; font-size: 13px;
+  background: var(--pop); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  opacity: 0; transform: translate(-50%, 8px) scale(.96); visibility: hidden;
+  transition: opacity 160ms ease-out, transform 160ms ease-out, visibility 0s 160ms;
+}
+.toast[data-open="true"] { opacity: 1; transform: translate(-50%, 0); visibility: visible; transition: opacity 220ms var(--ease-enter), transform 420ms var(--ease-spring), visibility 0s; }
+.toast .t-ic { color: var(--c-code); display: grid; }
+#toastMsg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; padding-right: 5px; }
+.toast-undo { flex: none; display: inline-flex; gap: 7px; align-items: center; height: 28px; padding: 0 8px 0 10px; border: 0; border-radius: 8px; background: color-mix(in srgb, var(--beam) 12%, transparent); color: var(--cursor); font-weight: 500; cursor: pointer; }
+.toast-undo:hover { background: color-mix(in srgb, var(--beam) 20%, transparent); }
+.toast-undo svg { width: 18px; height: 18px; transform: rotate(-90deg); }
+.toast-undo circle { fill: none; stroke-width: 2; }
+.toast-undo .trk { stroke: color-mix(in srgb, var(--beam) 22%, transparent); }
+.toast-undo .prg { stroke: currentColor; stroke-dasharray: 44; stroke-linecap: round; }
+#toastAct { padding-right: 10px; }
+
+/* —— 设置对话框 —— */
+dialog {
+  width: min(500px, calc(100% - 32px)); padding: 0; border: 1px solid var(--line-2); border-radius: 10px;
+  background: var(--pop); -webkit-backdrop-filter: blur(28px) saturate(150%); backdrop-filter: blur(28px) saturate(150%);
+  color: var(--fg); box-shadow: var(--shadow-pop); overscroll-behavior: contain;
+  opacity: 0; transform: scale(.94) translateY(10px);
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+dialog.is-shown { opacity: 1; transform: none; transition: opacity 220ms var(--ease-enter), transform 420ms var(--ease-spring); }
+dialog::backdrop { background: var(--scrim); opacity: 0; transition: opacity 150ms ease-out; }
+dialog.is-shown::backdrop { opacity: 1; transition: opacity 220ms cubic-bezier(.22, 1, .36, 1); }
+dialog.is-shown .dlg-body > * { animation: rowIn 460ms var(--ease-enter) both; animation-delay: calc(60ms + var(--i) * 45ms); }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 12px 6px 22px; }
+.dlg-head h2 { margin: 0; font: 600 16px var(--font-ui); }
+/* 面板最矮 520px，放不下整张表单：头尾固定，中间滚动 */
+dialog[open] { display: flex; flex-direction: column; max-height: calc(100% - 32px); overflow: hidden; }
+dialog > form { display: contents; }
+.dlg-body { display: grid; gap: 16px; padding: 10px 22px 18px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* 设置分标签（M15 规则 5）：各面板叠在同一格里，对话框高度取最高的那个，切换时不跳动；
+   未选中的面板 inert + 隐藏，各自滚动（窗口矮时），页脚始终可见 */
+.st-tabs { position: relative; display: flex; gap: 4px; padding: 4px 12px 0; border-bottom: 1px solid var(--line); flex: none; }
+.st-tabs [role="tab"] {
+  position: relative; height: 34px; padding: 0 10px; border: 0; border-radius: 8px 8px 0 0; background: transparent; cursor: pointer;
+  font-size: 13px; color: var(--muted); transition: color 160ms ease, background-color 160ms ease;
+}
+.st-tabs [aria-selected="true"] { color: var(--fg); font-weight: 500; }
+.st-tabs [role="tab"]:focus-visible { outline-offset: -2px; }
+/* 打开设置时程序聚焦的标签不画焦点环，按键后恢复（见 main.ts openSettings） */
+.st-tabs [data-quiet-focus]:focus-visible { outline: none; }
+@media (hover: hover) and (pointer: fine) { .st-tabs [aria-selected="false"]:hover { color: var(--fg); background: var(--glass-3); } }
+/* 出错项所在标签：右上角红点，改正后消失 */
+.st-tabs [data-err]::after {
+  content: ""; position: absolute; top: 7px; right: 2px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--danger);
+}
+/* 指示条：强调色细线压在分隔线上，只改 transform（M20 原则 4）；键盘切换与打开时即时 */
+.st-ind {
+  position: absolute; left: 0; bottom: -1px; width: 0; height: 2px; border-radius: 2px; pointer-events: none;
+  background: var(--beam);
+  transition: transform 300ms var(--ease-move);
+}
+.st-ind[data-instant] { transition: none; }
+.st-panes { display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; flex: 0 1 auto; }
+.st-panes > .dlg-body { grid-area: 1 / 1; align-content: start; padding-top: 16px; }
+.st-panes > [inert] { visibility: hidden; }
+/* 面板以开关列表开头时（“搜索”）去掉顶边，免得和标签栏的分隔线叠成两道 */
+.st-panes .dlg-body > .switches:first-child, .st-panes .dlg-body > :first-child > .switches:first-child { border-top: 0; margin-top: -8px; }
+.field { display: grid; gap: 7px; min-width: 0; align-content: start; } /* 并排一栏显示错误变高时，另一栏不被拉开 */
+.field label { font-size: 13px; font-weight: 500; }
+.field input, .field select {
+  height: 38px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--line-2);
+  background: var(--well); color: var(--fg); font: inherit; min-width: 0; width: 100%;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.field select option { background: var(--pop-solid); color: var(--fg); }
+.field input:focus-visible, .field select:focus-visible { outline: none; border-color: var(--beam); box-shadow: 0 0 0 3px color-mix(in srgb, var(--beam) 18%, transparent); }
+#hotkey, #shotHotkey, #recHotkey, #trHotkey { font-variant-numeric: tabular-nums; cursor: pointer; }
+/* 不记录这些应用：芯片 + 组合框，外框代替输入框描边与焦点环；候选列表在文档流内，不会被中部滚动区裁掉 */
+.apps-box {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 38px; padding: 5px 6px 5px 8px; border-radius: 7px;
+  border: 1px solid var(--line-2); background: var(--well); cursor: text; transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.apps-box:has(input:focus-visible) { border-color: var(--beam); box-shadow: 0 0 0 3px color-mix(in srgb, var(--beam) 18%, transparent); }
+#ignoreChips { display: contents; }
+.apps-box input { flex: 1 1 140px; width: auto; height: 26px; padding: 0 4px; border: 0; border-radius: 0; background: transparent; text-overflow: ellipsis; }
+.apps-box input:focus-visible { box-shadow: none; }
+.app-chip { display: inline-flex; align-items: center; gap: 3px; padding-right: 3px; cursor: default; }
+.app-chip button { width: 14px; height: 14px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--faint); display: grid; place-items: center; cursor: pointer; transition: color 120ms ease, background-color 120ms ease; }
+.app-chip button .ic { width: 10px; height: 10px; }
+@media (hover: hover) and (pointer: fine) { .app-chip button:hover { color: var(--fg); background: var(--glass-3); } }
+.apps-list {
+  margin: 0; padding: 4px; list-style: none; max-height: calc(8 * 30px + 10px); overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--line-2); border-radius: 10px; background: var(--pop-solid); box-shadow: var(--shadow-pop);
+  transition: opacity 140ms ease-out, transform 140ms ease-out;
+}
+@starting-style { .apps-list { opacity: 0; transform: translateY(-4px); } }
+.apps-list li { height: 30px; line-height: 30px; padding: 0 9px; border-radius: 7px; font-size: 13px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.apps-list li[aria-selected="true"] { background: color-mix(in srgb, var(--beam) 12%, transparent); }
+.help { margin: 0; font-size: 12px; color: var(--faint); }
+.err { margin: 0; font-size: 12px; color: var(--danger); }
+.field input[aria-invalid="true"], .field textarea[aria-invalid="true"] { border-color: var(--danger); }
+/* 片段对话框：内容框等宽、可拉高；图片与文件只读，显示缩略图加文件名（M25 规则 5） */
+.field textarea {
+  min-height: 132px; padding: 10px 12px; border-radius: 7px; border: 1px solid var(--line-2); resize: vertical;
+  background: var(--well); color: var(--fg); font: 12.5px/1.6 var(--font-mono); width: 100%;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.field textarea:focus-visible { outline: none; border-color: var(--beam); box-shadow: 0 0 0 3px color-mix(in srgb, var(--beam) 18%, transparent); }
+.field .lbl { font-size: 13px; font-weight: 500; }
+.snip-fixed { display: flex; gap: 12px; align-items: center; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--line-2); color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.snip-fixed img { width: 56px; height: 36px; object-fit: cover; border-radius: 6px; flex: none; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
+.suffix { position: relative; }
+.suffix span { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--faint); font-size: 13px; pointer-events: none; }
+.suffix input { padding-right: 34px; font-variant-numeric: tabular-nums; }
+.line .suffix { flex: none; width: 96px; }
+.line select { flex: none; width: 112px; }
+.switches { display: grid; border-top: 1px solid var(--line); }
+.switch { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.switch b, .line b { display: block; font-weight: 500; font-size: 13px; }
+.switch small, .line small { display: block; font-size: 12px; color: var(--faint); }
+.switch input {
+  appearance: none; margin: 0; flex: none; position: relative; cursor: pointer;
+  width: 38px; height: 22px; border-radius: 999px; background: var(--track-off); border: 1px solid var(--line-2);
+  transition: background-color 200ms ease, border-color 200ms ease;
+}
+.switch input::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--knob); box-shadow: 0 1px 3px rgb(0 0 0 / .3);
+  transition: transform 360ms var(--ease-spring), background-color 200ms ease;
+}
+.switch input:checked { background: var(--beam); border-color: transparent; }
+.switch input:checked::after { transform: translateX(16px); background: var(--on-beam); }
+/* 识别设置：两个开关 + 进度 / 不支持提示；总开关关闭时子开关置灰 */
+.ocr-set { display: grid; gap: 8px; min-width: 0; }
+.switch.is-disabled { opacity: .5; cursor: not-allowed; }
+.switch input:disabled { cursor: not-allowed; }
+/* 外观：主题分段控件（原型页头的 #themeSeg 移到这里），滑块弹性跟随 */
+.seg { position: relative; display: inline-flex; padding: 3px; border-radius: 10px; background: var(--glass-3); border: 1px solid var(--line-2); }
+.seg button { position: relative; z-index: 1; width: 32px; height: 24px; border: 0; background: transparent; border-radius: 7px; display: grid; place-items: center; color: var(--muted); cursor: pointer; transition: color 160ms ease; }
+.seg button[aria-checked="true"] { color: var(--fg); }
+.seg button .ic { width: 15px; height: 15px; }
+.seg .pill { position: absolute; top: 3px; left: 3px; width: 32px; height: 24px; border-radius: 7px; background: var(--pop-solid); box-shadow: inset 0 0 0 1px var(--line-2), 0 2px 6px -2px rgb(0 0 0 / .3); transition: transform 320ms var(--ease-spring); }
+.seg .pill[data-instant] { transition: none; }
+@media (hover: hover) and (pointer: fine) { .seg button:hover { color: var(--fg); } }
+/* 外观、自动粘贴权限（仅 macOS）：说明在左、控件在右 */
+.line { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 26px; }
+/* 截图文件夹：只读路径 + 更改按钮；开关列表里的权限行 */
+/* 翻译标签（M26 规则 6）：默认翻译方式是两张单选卡片（圆点 + 名称 + 一句说明，选中的描边与圆点用品牌色），
+   不用分段控件：它像标签页，深色下选中的一块也看不出来；系统翻译、AI 翻译两组配置常驻，各带标题；测试结果行 */
+.field .lbl { font-size: 13px; font-weight: 500; }
+.tr-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tr-pick label {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 10px; cursor: pointer;
+  background: var(--glass-3); border: 1px solid var(--line-2); transition: border-color 160ms ease, background-color 160ms ease;
+}
+.tr-pick label:has(:checked) { border-color: var(--beam); background: color-mix(in srgb, var(--beam) 10%, var(--glass-3)); }
+.tr-pick label:has(:focus-visible) { outline: 2px solid var(--beam); outline-offset: 2px; }
+.field .tr-pick input {
+  appearance: none; flex: none; margin: 2px 0 0; padding: 0; width: 16px; height: 16px; border-radius: 50%;
+  border: 1.5px solid var(--line-2); background: transparent; cursor: pointer; transition: border-color 160ms ease;
+}
+.field .tr-pick input:checked { border-color: var(--beam); background: radial-gradient(circle, var(--beam) 0 3.5px, transparent 4px); }
+.field .tr-pick input:focus-visible { outline: none; box-shadow: none; }
+.tr-pick b { display: block; font-weight: 500; font-size: 13px; }
+.tr-pick small { display: block; font-size: 12px; color: var(--faint); }
+@media (hover: hover) and (pointer: fine) { .tr-pick label:not(:has(:checked)):hover { border-color: var(--muted); } }
+/* Pro 标签的晾衣绳位置：三个带小示意图的单选格子（原生单选框藏起来，方向键照常切换）；总开关关着时这一项和样式选择器变淡，仍可改 */
+.side-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.side-pick label {
+  position: relative; display: grid; justify-items: center; gap: 5px; padding: 8px 4px 6px; border-radius: 8px; cursor: pointer;
+  background: var(--glass-2); color: var(--muted); font-size: 11.5px; box-shadow: inset 0 0 0 1px var(--line); transition: background-color .13s, color .13s, box-shadow .13s;
+}
+.side-pick label:has(:checked) { background: var(--sel); color: var(--fg); box-shadow: inset 0 0 0 1.5px var(--beam); }
+.side-pick label:has(:focus-visible) { outline: 2px solid var(--beam); outline-offset: 1px; }
+@media (hover: hover) and (pointer: fine) { .side-pick label:not(:has(:checked)):hover { background: var(--hover); color: var(--fg); } }
+.field .side-pick input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.side-pick svg { width: 64px; height: 40px; fill: none; stroke: currentColor; stroke-width: 2; }
+.side-pick svg .scr { stroke: var(--line-2); stroke-width: 1.5; }
+.side-pick svg rect:not(.scr) { fill: currentColor; stroke: none; opacity: .55; }
+.side-pick label:has(:checked) svg path { stroke: var(--beam); }
+.line-off { opacity: .4; }
+/* 关着时快捷键冲突也写在这一项下面：要看得清 */
+.line-off:has([aria-invalid="true"]) { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .side-pick label { transition: none; } }
+/* 设置里带小标题的一组（“截图”标签的截图 / 长截图，“翻译”标签的两种方式）：上面一道分隔线；标签内第一组不画，免得和标签栏的分隔线叠成两道 */
+.st-group { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+.st-panes .dlg-body > .st-group:first-child { padding-top: 0; border-top: 0; }
+/* 设置“Pro”：概览（授权卡片 + 功能清单）和各功能的子页；进子页从右边滑进，返回从左边滑进，减少动态效果时只淡入 */
+.pro-page { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.pro-page[hidden] { display: none; }
+/* 从“改字”跳来看生图接口时，服务商上面留一点：标题不贴着标签栏 */
+.pro-page > [data-iface] { scroll-margin-top: 24px; }
+.pro-page.in-r { animation: proInR 260ms var(--ease-enter) both; }
+.pro-page.in-l { animation: proInL 260ms var(--ease-enter) both; }
+@keyframes proInR { from { opacity: 0; transform: translateX(16px); } }
+@keyframes proInL { from { opacity: 0; transform: translateX(-16px); } }
+@media (prefers-reduced-motion: reduce) { .pro-page.in-r, .pro-page.in-l { animation: proFade 160ms ease-out both; } }
+@keyframes proFade { from { opacity: 0; } }
+.pro-lic { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--glass-2); border: 1px solid var(--line); }
+.pro-lic .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--c-code); }
+.pro-lic[data-tone="trial"] .dot { background: var(--c-image); }
+.pro-lic[data-tone="off"] .dot { background: var(--c-video); }
+.pro-lic .txt { flex: 1; min-width: 0; }
+.pro-lic b { display: block; font-weight: 500; font-size: 13px; }
+.pro-lic small { display: block; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
+.pro-lic .btns { display: flex; gap: 6px; flex: none; }
+.pro-h { margin: 4px 0 -8px; font-size: 12px; color: var(--faint); }
+/* 授权卡片下面的“去官网了解 Pro”：一行小字链接，贴着卡片 */
+.pro-more { justify-self: start; display: inline-flex; align-items: center; gap: 4px; margin: -8px 0 0 2px; padding: 2px 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; }
+.pro-more[hidden] { display: none; }
+.pro-more svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) and (pointer: fine) { .pro-more:hover { color: var(--cursor); text-decoration: underline; } }
+.pro-more:focus-visible { outline: 2px solid var(--cursor); outline-offset: 2px; border-radius: 4px; }
+.pro-feats { display: grid; border-top: 1px solid var(--line); }
+.pro-feat { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+.pro-feat > button { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 11px 4px 11px 0; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pro-feat > button:focus-visible { outline: 2px solid var(--beam); outline-offset: -2px; }
+.pro-feat .ic2 { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--glass-3); color: var(--muted); }
+.pro-feat svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.pro-feat .ic2 svg { width: 18px; height: 18px; }
+.pro-feat .t { flex: 1; min-width: 0; }
+.pro-feat .t b { display: block; font-weight: 500; font-size: 13px; }
+.pro-feat .t small { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.pro-feat.off .t small { opacity: .7; }
+.pro-feat .chev { width: 14px; height: 14px; flex: none; color: var(--faint); stroke-width: 1.6; transition: transform 140ms var(--ease-enter), color 140ms; }
+@media (hover: hover) and (pointer: fine) { .pro-feat > button:hover .chev { color: var(--fg); transform: translateX(2px); } }
+.pro-feat .switch { padding: 0; border: 0; flex: none; }
+.pro-back { display: inline-flex; align-items: center; gap: 2px; justify-self: start; height: 26px; margin: -6px 0 -4px -6px; padding: 0 8px 0 4px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: 12.5px var(--font-ui); cursor: pointer; }
+.pro-back svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pro-back:focus-visible { outline: 2px solid var(--beam); }
+@media (hover: hover) and (pointer: fine) { .pro-back:hover { background: var(--glass-3); color: var(--fg); } }
+/* 搅拌机的配方列表：把手、名字与提示词、显示开关、编辑、恢复默认或删除；拖动时别的行用 transform 让位 */
+.recipes { display: grid; gap: 7px; min-width: 0; }
+.recipes > .lbl { font-size: 13px; font-weight: 500; }
+.rl { margin-top: 3px; border-top: 1px solid var(--line); }
+.rr { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center; padding: 8px 4px 8px 0; border-bottom: 1px solid var(--line); position: relative; transition: transform 160ms var(--ease-enter); }
+.rr.lift { z-index: 2; transition: none; background: var(--pop-solid); border-radius: 8px; box-shadow: var(--shadow-pop); }
+.rr .grip { width: 22px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--faint); display: grid; place-items: center; cursor: grab; touch-action: none; }
+.rr .grip:disabled { visibility: hidden; }
+.rr.lift .grip { cursor: grabbing; }
+.rr .nm { min-width: 0; }
+.rr .nm b { font-weight: 500; font-size: 13px; }
+.rr .nm small { display: block; font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rr.off .nm { opacity: .5; }
+.rr .tag { font-size: 11px; color: var(--faint); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; margin-left: 6px; }
+.rr .tag.key { color: var(--cursor); border-color: currentColor; }
+.rr .switch { padding: 0; border: 0; }
+.rr .ib { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+.rr .ib.ph { visibility: hidden; }
+.rr .ic { width: 16px; height: 16px; }
+@media (hover: hover) and (pointer: fine) { .rr .grip:hover, .rr .ib:hover { background: var(--hover); color: var(--fg); } }
+.ed { grid-column: 2 / -1; display: grid; gap: 8px; padding: 4px 0; }
+.ed input, .ed textarea { font: 12.5px var(--font-ui); color: var(--fg); background: var(--well); border: 1px solid var(--line-2); border-radius: 7px; padding: 6px 8px; resize: none; min-width: 0; transition: border-color 160ms ease, box-shadow 160ms ease; }
+.ed textarea { min-height: 72px; line-height: 1.55; }
+.ed input:focus-visible, .ed textarea:focus-visible { outline: none; border-color: var(--beam); box-shadow: 0 0 0 3px color-mix(in srgb, var(--beam) 18%, transparent); }
+.ed .acts { display: flex; gap: 8px; align-items: center; }
+.ed .sp { flex: 1; }
+.ed .err { font-size: 12px; color: var(--danger); }
+.rl-foot { display: flex; align-items: center; gap: 12px; margin-top: 3px; }
+.rl-log { min-height: 18px; display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--faint); }
+.rl-log button { font: inherit; color: var(--cursor); background: none; border: 0; padding: 0; cursor: pointer; }
+.st-group h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.st-group > .help { margin: -6px 0 0; }
+/* 组里的开关列表：紧跟小标题时不画顶线；在组末尾时去掉最后一个显示着的行的底线（Windows 上权限行隐藏），由下一组的分隔线隔开，不叠成两道 */
+.st-group > h3 + .switches { border-top: 0; margin-top: -6px; }
+.st-group > .switches:last-child > :nth-last-child(1 of :not([hidden])) { border-bottom: 0; }
+.tr-result { min-width: 0; overflow-wrap: anywhere; }
+.tr-result.is-ok { color: var(--c-code); }
+.tr-result.is-err { color: var(--danger); }
+.pick { display: flex; gap: 8px; }
+.pick input { flex: 1; min-width: 0; }
+.pick .btn { height: 38px; }
+.switches .line { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.line .ok { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--c-code); white-space: nowrap; }
+.line .ok .ic { width: 14px; height: 14px; }
+/* 确认框：比设置窄，只有一段说明 */
+#confirm { width: min(380px, calc(100% - 32px)); }
+#cfBody { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px 18px; border-top: 1px solid var(--line); }
+/* 首次启动引导：每步一个 .dlg-body，切步时显示的那个重放 rowIn；步骤点在页脚左侧 */
+#onboard { width: min(420px, calc(100% - 32px)); }
+#onboard:focus { outline: none; }
+.ob-lead { margin: 0; font-size: 14px; line-height: 1.6; }
+.ob-lead kbd { font-size: 12px; height: 22px; padding: 0 7px; color: var(--fg); }
+.ob-ok { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--c-code); }
+.ob-ok .ic { width: 16px; height: 16px; }
+.steps { display: flex; gap: 6px; align-items: center; margin-right: auto; }
+.steps i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); opacity: .45; transition: background-color 200ms ease, opacity 200ms ease; }
+.steps i.on { background: var(--beam); opacity: 1; }
+
+/* 761–800px：Windows 上 Ctrl 较宽，撤销提示与“清空搜索”同时出现时收紧间距，最后一项不被裁掉 */
+@media (max-width: 800px) { .statusbar { gap: 12px; } }
+/* 翻译提示让位给选中项说明（M19 规则 1）：900px 以下、或撤销提示出现时不显示 */
+@media (max-width: 900px) { #trHint { display: none; } }
+.statusbar:has(#undoHint:not([hidden])) #trHint { display: none; }
+/* 钉在屏幕上的提示（M23 规则 9）约 144px，最先让位：1120px 以下（含默认 960px 面板）、或撤销提示出现时不显示，
+   选中项说明至少保持加这条提示之前的宽度；快捷键在预览头部按钮的悬停提示和右键菜单里仍看得到 */
+@media (max-width: 1120px) { #pinScreenHint { display: none; } }
+.statusbar:has(#undoHint:not([hidden])) #pinScreenHint { display: none; }
+
+/* —— 窄窗口（720–760px）：列表与预览上下叠放 —— */
+@media (max-width: 760px) {
+  .body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .list-col { border-right: 0; border-bottom: 1px solid var(--line); }
+  .statusbar .k:not(:first-child) { display: none; }
+}
+
+/* —— 精简模式（M27）：只有搜索栏和单行列表；取值照原型 docs/specs/2026-11-09-精简模式-原型.html。
+   写在窄窗口规则之后：精简窗口不到 760 宽，要盖过上面的上下叠放 —— */
+#moreBtn, .peek-hint, .q-chip, .paused-pill { display: none; }
+:root[data-style="compact"] .window { grid-template-rows: auto minmax(0, 1fr); }
+:root[data-style="compact"] .titlebar, :root[data-style="compact"] .spectrum, :root[data-style="compact"] .tabs-scroll,
+:root[data-style="compact"] .statusbar, :root[data-style="compact"] #settingsBtn { display: none; }
+:root[data-style="compact"] .searchbar { gap: 4px; padding: 8px; }
+:root[data-style="compact"] .search { height: 36px; gap: 8px; padding: 0 10px 0 11px; }
+:root[data-style="compact"] .search input { font-size: 14px; }
+:root[data-style="compact"] .count { font: 12px var(--font-ui); color: var(--faint); }
+:root[data-style="compact"] .q-app:not([hidden]), :root[data-style="compact"] .q-sug:not([hidden]) { height: 22px; font-size: 12px; border-radius: 6px; }
+:root[data-style="compact"] .item.is-multi .thumb::after { font-size: 11px; border-radius: 5px; }
+:root[data-style="compact"] #moreBtn { display: inline-flex; flex: none; width: 28px; height: 28px; }
+:root[data-style="compact"] #moreBtn[aria-expanded="true"] { color: var(--fg); background: var(--glass-3); }
+:root[data-style="compact"] .q-chip:not([hidden]) {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 6px;
+  font-size: 12px; color: var(--fg); background: var(--seg-on); box-shadow: var(--seg-ring);
+}
+/* 有分类标签时不再显示占位“搜索” */
+:root[data-style="compact"] .q-chip:not([hidden]) ~ input::placeholder { color: transparent; }
+.q-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--tg, var(--muted)); }
+.q-chip[data-type="all"] i, .q-chip[data-type="fav"] i { background: var(--c-fav); }
+.q-chip[data-type="snip"] i { background: var(--c-snip); }
+/* 片段模式（新）：在“片段”分类时，搜索框换成片段色——放大镜换书签、描边与聚焦色换片段色；
+   精简模式的分类标签换成片段色底与片段色字，占位文字照常显示“名字或关键词” */
+.window[data-mode="snip"] .search { border-color: color-mix(in srgb, var(--c-snip) 35%, var(--line-2)); }
+.window[data-mode="snip"] .search:focus-within { border-color: var(--c-snip); }
+.window[data-mode="snip"] .search > .lead { color: var(--c-snip); }
+:root[data-style="compact"] .q-chip[data-type="snip"]:not([hidden]) {
+  color: var(--c-snip); font-weight: 600;
+  background: color-mix(in srgb, var(--c-snip) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-snip) 38%, transparent);
+}
+.q-chip[data-type="snip"] i { display: none; }
+:root[data-style="compact"] .q-chip[data-type="snip"]:not([hidden]) ~ input::placeholder { color: var(--faint); }
+/* 暂停记录：搜索框右侧一个可点的标记（M27 规则 10），状态点同标题栏 */
+:root[data-style="compact"] .paused-pill:not([hidden]) {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border: 0; border-radius: 5px;
+  background: none; color: var(--muted); font-size: 11.5px; cursor: pointer;
+}
+.paused-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+@media (hover: hover) and (pointer: fine) { .paused-pill:hover { background: var(--hover); } }
+#moreMenu { left: auto; right: 8px; top: 46px; transform-origin: right top; }
+
+:root[data-style="compact"] .body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); position: relative; border-radius: 0 0 13px 13px; }
+:root[data-style="compact"] .list-col { border: 0; }
+:root[data-style="compact"] .list { padding: 4px 6px 8px; }
+:root[data-style="compact"] .snip-bar { padding: 8px 12px 4px; }
+:root[data-style="compact"] .empty { padding: 48px 16px; }
+/* 选中光标：36 高，左缘 2 × 14 的刻度 */
+:root[data-style="compact"] .sel-ind { height: 36px; border-radius: 7px; }
+:root[data-style="compact"] .sel-ind::before { left: 3px; top: 11px; height: 14px; }
+:root[data-style="compact"] .row { border-radius: 7px; }
+:root[data-style="compact"] .row-in { height: 36px; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; padding: 0 8px 0 12px; }
+:root[data-style="compact"] .thumb { width: 20px; height: 20px; border-radius: 4px; background: none; }
+:root[data-style="compact"] .thumb:has(img) { border: 0; box-shadow: 0 0 0 1px var(--line-2); }
+:root[data-style="compact"] .thumb .play { background: rgb(0 0 0 / .2); }
+:root[data-style="compact"] .thumb .play .ic { width: 9px; height: 9px; }
+:root[data-style="compact"] .thumb .ocr-badge, :root[data-style="compact"] .meta, :root[data-style="compact"] .qa { display: none; }
+:root[data-style="compact"] .title { display: flex; align-items: baseline; gap: 8px; }
+:root[data-style="compact"] .title .t { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-style="compact"] .title .t.mono { font: 12.5px var(--font-mono); }
+:root[data-style="compact"] .title .cx { flex: 0 1000 auto; min-width: 24px; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--faint); }
+/* 没有页面标题的链接：域名完整，路径截断 */
+:root[data-style="compact"] .title.rev .t { flex: none; max-width: 70%; }
+:root[data-style="compact"] .title.rev .cx { flex: 1 1 auto; max-width: none; }
+:root[data-style="compact"] .ocr-tag { flex: none; font-size: 11.5px; color: var(--c-image); }
+:root[data-style="compact"] .row[data-type="snip"] .title .t { color: var(--c-snip); }
+:root[data-style="compact"] .row[aria-selected="true"] .cx { color: var(--muted); }
+:root[data-style="compact"] .tail { min-width: 0; gap: 4px; color: var(--faint); }
+:root[data-style="compact"] .tail .ic { width: 13px; height: 13px; }
+:root[data-style="compact"] .idx { padding: 0 2px; font-variant-numeric: tabular-nums; }
+/* 没有悬停按钮，序号与图钉悬停时也留着 */
+:root[data-style="compact"] .row:hover .idx, :root[data-style="compact"] .row:hover .pin-mark, :root[data-style="compact"] .row:hover .hung { opacity: 1; }
+/* 分组：片段组时的小标题，置顶之后的细线（M27 规则 6） */
+:root[data-style="compact"] .glabel { height: 24px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 4px 12px 0; font-size: 11px; color: var(--faint); }
+:root[data-style="compact"] .glabel::after, :root[data-style="compact"] .rule::before { content: ""; flex: 1; height: 1px; background: var(--line); }
+:root[data-style="compact"] .rule { height: 9px; display: flex; align-items: center; padding: 0 12px; }
+
+/* 预览：盖在列表上，只有类型标签与按键提示（M27 规则 8） */
+:root[data-style="compact"] .preview { display: none; }
+:root[data-style="compact"] #win[data-peek="true"] .preview {
+  display: grid; position: absolute; inset: 6px; z-index: 3;
+  background: var(--pop-solid); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow-pop);
+  animation: peekIn 180ms var(--ease-enter);
+}
+@keyframes peekIn { from { opacity: 0; transform: scale(.98); } }
+:root[data-style="compact"] .pact { display: none; }
+:root[data-style="compact"] .phead { min-height: 38px; padding: 4px 10px 4px 12px; }
+:root[data-style="compact"] .peek-hint { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11.5px; color: var(--faint); }
+:root[data-style="compact"] .peek-hint kbd { margin-left: 6px; }
+:root[data-style="compact"] .pbody { padding: 12px 14px; --pbx: 14px; --pby: 12px; }
+:root[data-style="compact"] .pmeta { padding: 8px 12px; }
+
+/* 设置铺满精简窗口，不留遮罩边（M27 规则 12） */
+:root[data-style="compact"] #settings[open] { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 14px; background: var(--pop-solid); }
+:root[data-style="compact"] #settings::backdrop { background: transparent; }
+/* 面板样式：两段文字，选中块不滑动 */
+.seg.text button { width: auto; padding: 0 12px; font-size: 12.5px; }
+.seg.text button[aria-checked="true"] { background: var(--pop-solid); box-shadow: inset 0 0 0 1px var(--line-2), 0 2px 6px -2px rgb(0 0 0 / .3); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, ::backdrop { transition-duration: 0s !important; transition-delay: 0s !important; animation: none !important; }
+  /* 过渡归零后悬停仍会瞬间放大，减少动态效果时干脆不缩放 */
+  .poster:hover .play { transform: none; }
+  .sp-beam, .sp-mini .win { transition-property: opacity; }
+}
+
+/* 图片里的二维码（M22）：图上的框、预览区块、列表标记 */
+.qr-wrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; overflow: hidden; border-radius: 6px; }
+.qr-wrap > img { max-width: 100%; }
+.qr-box { position: absolute; border: 1.5px solid var(--c-image); border-radius: 3px; box-shadow: 0 0 0 9999px rgb(0 0 0 / 0); transition: box-shadow 160ms ease; pointer-events: none; }
+.qr-box b { position: absolute; left: -1.5px; top: -18px; font: 600 10.5px/16px var(--font-ui); padding: 0 5px; border-radius: 4px 4px 4px 0; background: var(--c-image); color: var(--on-pill); }
+.qr-wrap.focus .qr-box { box-shadow: 0 0 0 9999px rgb(0 0 0 / .38); }
+.qr-block { margin-bottom: 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--glass-2); min-width: 0; }
+.qr-block summary { padding: 9px 14px; font-size: 13px; line-height: 26px; cursor: pointer; border-radius: 9px; }
+.qr-block summary:focus-visible { outline-offset: -2px; }
+.qr-block .muted { margin-left: 4px; font-size: 12px; color: var(--faint); }
+.qr-item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 10px 9px 12px; border-top: 1px solid var(--line); }
+.qr-item .no { font: 600 11px/18px var(--font-ui); color: var(--c-image); text-align: center; }
+.qr-item .no .ic { width: 14px; height: 14px; margin-top: 2px; }
+.qr-item .val { font: 12.5px/18px var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; min-width: 0; }
+.qr-item .val small { display: block; font: 11.5px var(--font-ui); color: var(--faint); margin-top: 2px; }
+.qr-item .acts { display: flex; gap: 6px; }
+.meta .qrtag { display: inline-flex; align-items: center; gap: 3px; color: var(--c-image); vertical-align: bottom; }
+.meta .qrtag .ic { width: 11px; height: 11px; }
+.qr-boxes { display: contents; }
+.qr-item .btn .ic { width: 14px; height: 14px; }
+
+/* 多选图片拼接（M09 规则 8）：选项条、棋盘格预览、固定在底部的结果行 */
+.co-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 选项按钮沿用 .btn.sm：按钮不描边（M16），展开时底色同悬停 */
+.co-chip { gap: 5px; padding-right: 6px; }
+.co-chip span { color: var(--faint); }
+.co-chip .ic { width: 12px; height: 12px; color: var(--faint); transform: rotate(180deg); transition: transform 200ms var(--ease-enter); }
+.co-chip[aria-expanded="true"] { background: var(--hover); }
+.co-chip[aria-expanded="true"] .ic { transform: none; }
+.co-menu { min-width: 112px; }
+.co-menu button { height: 30px; font-size: 12.5px; gap: 7px; }
+.co-menu .ic { width: 14px; height: 14px; color: var(--beam); visibility: hidden; }
+.co-menu [aria-checked="true"] .ic { visibility: visible; }
+.co-stage { display: grid; justify-items: center; min-height: 40px; }
+.co-wrap { position: relative; max-width: 100%; border-radius: 6px; overflow: hidden; background: repeating-conic-gradient(var(--img-check) 0 25%, transparent 0 50%) 0 0 / 14px 14px; box-shadow: 0 0 0 1px var(--line-2); }
+.co-miss { box-sizing: border-box; background: var(--kbd-bg); box-shadow: inset 0 0 0 1px var(--line-2); }
+.co-foot { position: sticky; bottom: calc(-1 * var(--pby, 14px)); margin: 0 calc(-1 * var(--pbx, 16px)) calc(-1 * var(--pby, 14px)); padding: 10px var(--pbx, 16px); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); background: var(--pop-solid); z-index: 1; }
+.co-size { margin-right: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+/* 长图分割（M08 分割）：左边缩略图带切口，右边张数、重叠与每张的清单，底部固定一行操作 */
+.preview[data-split] .pact > :not(#splitBack) { display: none; }
+.split { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.longimg { position: relative; width: 110px; border-radius: 6px; box-shadow: 0 0 0 1px var(--line-2); user-select: none; touch-action: none; }
+.longimg img { display: block; width: 100%; border-radius: 6px; }
+.cut { position: absolute; left: -2px; right: -2px; height: 0; border-top: 1.5px solid var(--c-image); cursor: ns-resize; }
+.cut::before { content: ""; position: absolute; left: 0; right: 0; top: -7px; height: 14px; }
+.cut::after { content: ""; position: absolute; right: 4px; top: -6px; width: 18px; height: 10px; border-radius: 5px; background: var(--c-image); box-shadow: 0 0 0 2px var(--sheet); }
+.cut.bad { border-top-style: dashed; border-color: var(--danger); }
+.cut.bad::after { background: var(--danger); }
+.cut.drag { border-top-width: 2px; }
+.ov { position: absolute; left: 0; right: 0; background: color-mix(in srgb, var(--c-image) 22%, transparent); pointer-events: none; }
+.sp-side { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.sp-tools { display: grid; grid-template-columns: auto auto; gap: 8px 12px; align-items: center; justify-content: start; font-size: 12.5px; color: var(--muted); }
+.sp-tools .chk { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.pieces { display: grid; gap: 6px; }
+.piece { display: grid; grid-template-columns: 22px 40px minmax(0, 1fr); gap: 10px; align-items: center; padding: 6px 10px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.piece b { color: var(--fg); font-weight: 600; text-align: center; }
+.piece .pv { width: 40px; height: 40px; border-radius: 5px; overflow: hidden; background: var(--well); position: relative; }
+.piece .pv img { position: absolute; left: 0; width: 100%; }
+.piece.bad { border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+.warn { color: var(--danger); }
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: 7px; background: var(--glass-2); }
+.stepper button { width: 26px; height: 24px; border: 0; background: none; color: var(--fg); font: 15px/1 var(--font-ui); cursor: pointer; }
+.stepper button:disabled { color: var(--faint); opacity: .5; cursor: default; }
+.stepper > span { min-width: 22px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sw { position: relative; width: 30px; height: 18px; border-radius: 9px; background: var(--track-off); border: 0; padding: 0; cursor: pointer; flex: none; transition: background-color 160ms ease; }
+.sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 2px rgb(0 0 0 / .3); transition: transform 200ms var(--ease-enter); }
+.sw[aria-checked="true"] { background: var(--beam); }
+.sw[aria-checked="true"]::after { transform: translateX(12px); }
+.sp-foot { position: sticky; bottom: -14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px -16px -14px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--sheet); backdrop-filter: blur(8px); }
+.sp-state { margin-right: auto; font-size: 12px; color: var(--faint); }
+.sp-state.warn { color: var(--danger); }
+
+
+/* ===== 原型页面自己的样式 ===== */
+html, body { height: auto; overflow: auto; }
+:root { --page-bg: #111113; }
+:root[data-theme="light"] { --page-bg: #E6E6EB; }
+body { background: var(--page-bg); }
+/* 真实面板是系统毛玻璃；原型里没有系统材质，垫一层不透明底 */
+.window { background: linear-gradient(var(--glass), var(--glass)), #46464A; }
+:root[data-theme="light"] .window { background: linear-gradient(var(--glass), var(--glass)), #F2F2F5; }
+/* index.html 里靠 id 的几条：原型里一页有两个面板，换成类 */
+.moreBtn { display: none; }
+:root[data-style="compact"] .moreBtn { display: inline-flex; flex: none; width: 28px; height: 28px; }
+:root[data-style="compact"] .settingsBtn { display: none; }
+.sp-tog { flex: none; margin: -6px -4px; }
+.sp-tog .ic { transform: rotate(180deg); }
+
+.pg { max-width: 1120px; margin: 0 auto; padding: 0 16px 96px; }
+.pg-top { padding: 28px 0 0; }
+.pg h1 { font: 600 20px var(--font-ui); margin: 0 0 6px; }
+.pg > section > h2 { font: 600 16px var(--font-ui); margin: 0 0 6px; }
+.pg > section { margin-top: 44px; padding-top: 22px; border-top: 1px solid var(--line-2); }
+.pg-bar + section { margin-top: 26px; padding-top: 0; border-top: 0; }
+.pg h3.pg-h { font: 600 13px var(--font-ui); margin: 0 0 6px; }
+.pg-intro { margin: 0; max-width: 84ch; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.pg-bar { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; padding: 10px 0; margin-top: 14px; background: var(--page-bg); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.pg-bar > span { display: inline-flex; align-items: center; gap: 8px; }
+.pg-ctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 10px; font-size: 12px; color: var(--faint); }
+.pg-ctl .lead { margin-right: 4px; }
+.pg-log { min-height: 20px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); white-space: pre-wrap; }
+.pg-log b { color: var(--fg); font-weight: 500; }
+.pg-notes { margin: 12px 0 0; padding-left: 18px; max-width: 88ch; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+.pg-notes li { margin: 3px 0; }
+.pg-notes code, .pg-intro code, .pg-log code { font: 12px var(--font-mono); padding: 0 4px; border-radius: 4px; background: var(--kbd-bg); color: var(--fg); }
+.pg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 24px; align-items: start; margin-top: 14px; }
+.pg-host { position: relative; width: 100%; max-width: 940px; height: 600px; }
+:root[data-style="compact"] .pg-host { max-width: 400px; height: 430px; }
+.pg-host .gone { position: absolute; inset: 0; display: grid; place-items: center; border: 1px dashed var(--line-2); border-radius: 14px; color: var(--faint); font-size: 12.5px; pointer-events: none; }
+.pg-host .window[data-shown="false"] { pointer-events: none; }
+.pg-try { font: 12px var(--font-mono); }
+/* 对话框在原型里内嵌显示，方便并排看 */
+.pg dialog.pg-dlg { position: relative; inset: auto; margin: 0; z-index: auto; width: 100%; max-width: 500px; max-height: none; opacity: 1; transform: none; }
+.pg dialog.pg-dlg .dlg-body > * { animation: none; }
+
+/* ===== 新增元素（实现时并入 styles.css） ===== */
+/* 关键词小标签：等宽、片段色；允许自动展开的在标签里多一个闪电 */
+.kw {
+  flex: none; align-self: center; display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 5px; border-radius: 4px;
+  font: 500 11px/1 var(--font-mono); color: var(--c-snip); white-space: nowrap;
+  background: color-mix(in srgb, var(--c-snip) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-snip) 24%, transparent);
+}
+.kw .ic { width: 10px; height: 10px; stroke-width: 1.8; }
+.kw mark { padding: 0; border-radius: 2px; }
+/* 搜索词完全等于关键词：整枚标签换成高亮底 */
+.kw.hit { background: var(--mark-bg); color: var(--mark-fg); box-shadow: none; }
+.title.kwt { display: flex; align-items: center; gap: 7px; }
+.title.kwt .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-style="compact"] .title .kw { height: 16px; font-size: 10.5px; padding: 0 4px; }
+/* 精简行：名字不参与收缩（按比例分摊时会被削掉零点几像素而出省略号），最多占一半，先收内容摘要 */
+:root[data-style="compact"] .title:has(.kw) .t { flex-shrink: 0; max-width: 50%; }
+.p-snip-name:has(+ .p-snip-kw) { margin-bottom: 6px; }
+.p-snip-kw { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px; font-size: 12px; color: var(--faint); }
+.p-snip-kw .on { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.p-snip-kw .on .ic { width: 12px; height: 12px; color: var(--c-snip); }
+/* 内容里的占位符：预览里标出来 */
+.ph { color: var(--cursor); background: color-mix(in srgb, var(--beam) 14%, transparent); border-radius: 4px; padding: 0 2px; }
+.pmeta dd.mono { font: 12px var(--font-mono); color: var(--c-snip); }
+
+/* 勾选框：应用里原来只有开关；样子照“翻译”标签的单选圆点，换成圆角方框加勾 */
+.ck { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.ck input, .field .ck input {
+  appearance: none; flex: none; position: relative; margin: 0; padding: 0; width: 16px; height: 16px; border-radius: 4px;
+  border: 1.5px solid var(--tick-base); background: transparent; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease;
+}
+.ck input::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px; border: solid var(--on-beam); border-width: 0 1.8px 1.8px 0; transform: rotate(45deg) scale(.4); opacity: 0; transition: transform 220ms var(--ease-spring), opacity 120ms ease; }
+.ck input:checked { background: var(--beam); border-color: var(--beam); }
+.ck input:checked::after { opacity: 1; transform: rotate(45deg); }
+.ck input:focus-visible { outline: 2px solid var(--beam); outline-offset: 2px; box-shadow: none; }
+.ck input:disabled, .ck input:disabled + span { opacity: .45; cursor: not-allowed; }
+.field .ck { font-weight: 400; }
+
+/* 片段对话框：名字宽、关键词窄，同一行 */
+.nk { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 10px; }
+.nk .field input.mono { font: 13px var(--font-mono); }
+.field label .opt { margin-left: 4px; font-weight: 400; font-size: 12px; color: var(--faint); }
+.auto-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 2px; }
+.auto-row small { font-size: 12px; color: var(--faint); }
+.auto-row small code { font: 11.5px var(--font-mono); color: var(--c-snip); }
+.auto-row small.warn2 { color: var(--c-str); }
+.lnk { padding: 0; border: 0; background: none; font: inherit; color: var(--cursor); cursor: pointer; text-underline-offset: 3px; }
+@media (hover: hover) and (pointer: fine) { .lnk:hover { text-decoration: underline; } }
+.ph-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ph-bar .btn { font: 11.5px var(--font-mono); height: 24px; padding: 0 8px; }
+.ph-bar > span { font-size: 12px; color: var(--faint); margin-right: 2px; }
+
+/* 从 Alfred 导入：分组清单 */
+.al-groups { border: 1px solid var(--line-2); border-radius: 10px; background: var(--well); }
+.al-g { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 14px; cursor: pointer; }
+.al-g + .al-g { border-top: 1px solid var(--line); }
+.al-g b { display: block; font-weight: 500; font-size: 13px; }
+.al-g small { display: block; font-size: 12px; color: var(--faint); }
+.al-fix { display: flex; gap: 4px; align-items: center; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.al-fix code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); color: var(--fg); }
+.al-path { font: 11.5px var(--font-mono); color: var(--faint); overflow-wrap: anywhere; }
+.al-sum { margin-right: auto; align-self: center; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.al-done { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: start; }
+.al-done .okc { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--c-code); background: color-mix(in srgb, var(--c-code) 14%, transparent); }
+.al-done b { display: block; font-weight: 600; font-size: 14px; }
+.al-done small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.al-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.al-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 8px 12px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 13px; }
+.al-list li small { grid-column: 1 / -1; font-size: 12px; color: var(--faint); }
+.al-none { display: grid; justify-items: center; gap: 10px; padding: 10px 0 4px; text-align: center; color: var(--muted); }
+.al-none .ring { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; color: var(--faint); border: 1px dashed var(--line-2); }
+.al-none p { margin: 0; }
+
+/* 自动展开演示：一个“别的应用”，故意不用 xPaste 的样子 */
+.fa { border-radius: 10px; overflow: hidden; border: 1px solid #2A2D31; background: #0E1012; box-shadow: var(--shadow-win); color: #D5DADD; }
+.fa-bar { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; background: #1B1E21; font: 12px var(--font-ui); color: #8D9499; }
+.fa-bar i { width: 11px; height: 11px; border-radius: 50%; background: #3A3F44; }
+.fa-bar span { margin: 0 auto; padding-right: 40px; }
+.fa textarea { display: block; width: 100%; height: 210px; padding: 12px 14px; border: 0; outline: none; resize: none; background: transparent; color: #D5DADD; caret-color: #7FD0B0; font: 13px/1.65 var(--font-mono); }
+.fa-pw { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid #23272B; font: 12px var(--font-ui); color: #8D9499; }
+.fa-pw input { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #2F3438; background: #15181A; color: #D5DADD; font: 13px var(--font-mono); outline: none; }
+.fa-pw input:focus { border-color: #4B5257; }
+.fa-pw input::placeholder { color: #5D6469; font-family: var(--font-ui); }
+.pg-field { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--faint); }
+.pg-field input { width: 120px; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--well); color: var(--fg); font: 12px var(--font-mono); outline: none; }
+.pg-field input:focus-visible { border-color: var(--beam); }
+.no-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.no-list li { padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.no-list li b { display: block; font-weight: 500; color: var(--fg); font-size: 13px; }
+.dec { margin: 12px 0 0; padding-left: 20px; max-width: 92ch; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.dec li { margin: 4px 0; }
+.dec b { color: var(--fg); font-weight: 500; }
+</style>
+</head>
+<body>
+<main class="pg">
+  <div class="pg-top">
+    <h1>片段关键词与自动展开原型</h1>
+    <p class="pg-intro">参照 Alfred 5 的 Snippets，给片段加上关键词、片段快捷键、自动展开、占位符和从 Alfred 导入，整个功能免费。样式直接内联了 <code>src/tokens.css</code>、<code>ui.css</code>、<code>styles.css</code>，面板骨架照 <code>index.html</code>。页面上的各块共用一份演示数据：在对话框里改了片段、在设置里开了自动展开，面板和打字演示都会跟着变。</p>
+  </div>
+  <div class="pg-bar">
+    <span>主题 <span class="seg text sm" id="themeSeg" role="radiogroup"><button type="button" role="radio" data-v="dark" aria-checked="true">暗</button><button type="button" role="radio" data-v="light" aria-checked="false">亮</button></span></span>
+    <span>面板 <span class="seg text sm" id="styleSeg" role="radiogroup"><button type="button" role="radio" data-v="full" aria-checked="true">完整</button><button type="button" role="radio" data-v="compact" aria-checked="false">精简</button></span></span>
+    <span>设置里的自动展开 <button type="button" class="sw" role="switch" id="barAuto" aria-checked="false" aria-label="自动展开总开关"></button></span>
+    <span>辅助功能权限 <button type="button" class="sw" role="switch" id="barPerm" aria-checked="true" aria-label="模拟辅助功能权限"></button></span>
+  </div>
+
+  <section id="secA">
+    <h2>一、面板 · “片段”分类</h2>
+    <p class="pg-intro">列表行在名字后面放关键词标签；允许自动展开的，标签里多一个闪电。搜索时关键词完全对上的排第一（整枚标签高亮），关键词以搜索词开头的其次，再往后才是名字、内容命中的。在搜索框里打字，或点下面的词试试。</p>
+    <div class="pg-ctl"><span class="lead">试搜</span><button class="btn sm pg-try" data-try="hsn">hsn</button><button class="btn sm pg-try" data-try="hs">hs</button><button class="btn sm pg-try" data-try="ps">ps</button><button class="btn sm pg-try" data-try="host">host</button><button class="btn sm pg-try" data-try="docker">docker</button><button class="btn sm pg-try" data-try="">清空</button></div>
+    <div class="pg-host" id="hostA"></div>
+    <p class="pg-log" id="logA" aria-live="polite"></p>
+    <ul class="pg-notes">
+      <li>搜关键词不分大小写（搜 <code>HSN</code> 也能把 <code>hsn</code> 排第一）；自动展开才区分大小写。拼音、首字母照旧只对名字生效。</li>
+      <li>“全部”下搜索时规则相同：命中的片段照旧自成“片段”一组排在最前，组内按上面的三档排。</li>
+      <li>Enter 粘贴出去的内容里，占位符换成实际的值；<code>{cursor}</code> 处放光标（粘贴后按左方向键移回去）。</li>
+      <li>右上角“面板”切到精简，看一行里放关键词的样子：名字、关键词、内容摘要。</li>
+    </ul>
+  </section>
+
+  <section id="secB">
+    <h2>二、片段快捷键</h2>
+    <p class="pg-intro">新的全局快捷键，默认不启用，在设置“片段”标签里录。按下直接打开面板并停在“片段”分类，搜索框聚焦；完整和精简模式都能用。在“片段”分类里搜索框换成片段色（书签图标、片段色描边），一眼能看出现在搜的是片段；精简模式下搜索框里还有片段色的“片段”标签，按 ⌫ 去掉标签回到“全部”。用上面的开关切换完整 / 精简对比。</p>
+    <div class="pg-ctl"><button class="btn sm primary" type="button" id="bKey">模拟按下片段快捷键</button><button class="btn sm" type="button" id="bHide">隐藏面板</button><button class="btn sm" type="button" id="bAll">面板开着，停在“全部”</button></div>
+    <div class="pg-host" id="hostB"></div>
+    <p class="pg-log" id="logB" aria-live="polite"></p>
+    <ul class="pg-notes">
+      <li>面板隐藏时按：打开面板，直接在“片段”分类，搜索框是空的。</li>
+      <li>面板开着、在别的分类时按：切到“片段”，搜索框里已经打的字留着，聚焦搜索框。</li>
+      <li>面板开着、已经在“片段”时按：隐藏面板（和唤起快捷键一样是开关）。</li>
+    </ul>
+  </section>
+
+  <section id="secC">
+    <h2>三、片段对话框（新建 / 编辑）</h2>
+    <p class="pg-intro">名字和关键词同一行；关键词边打边校验。下面是“允许自动展开”，新建时默认不勾，没填关键词时勾不了。内容框下面一排占位符，点一下插到光标处。</p>
+    <div class="pg-ctl"><span class="lead">打开为</span><button class="btn sm" type="button" data-c="new">新建片段</button><button class="btn sm" type="button" data-c="edit">编辑“查找进程启动时间”</button><button class="btn sm" type="button" data-c="dup">关键词重名</button><button class="btn sm" type="button" data-c="space">关键词有空格</button><button class="btn sm" type="button" data-c="prefix">关键词是别人的开头</button></div>
+    <div class="pg-grid">
+      <div id="hostC"></div>
+      <div>
+        <h3 class="pg-h">要点</h3>
+        <ul class="pg-notes" style="margin-top:0">
+          <li>关键词可不填；填了就不能和别的片段重名（区分大小写：<code>hsn</code> 和 <code>HSN</code> 算两个），不能有空格，最长 32 个字符。</li>
+          <li>重名或有空格时提示在关键词下面，红框；改对了立即消失。按“保存片段”时名字为空照旧提示“请填写名字”。</li>
+          <li>“允许自动展开”旁边的说明随状态变：设置里总开关没开时写“设置里的自动展开还没打开”加“去打开”（打开设置的“片段”标签）。</li>
+          <li>两个允许自动展开的关键词一个是另一个的开头（<code>hsn</code> 和 <code>hsnf</code>）时，提醒“打 hsnf 时会先展开成 hsn”，不拦着保存。</li>
+          <li>占位符：<code>{cursor}</code> 展开后光标停在这里；<code>{clipboard}</code> 换成当时剪切板里的文字；<code>{date}</code> <code>{time}</code> 换成当天日期、当时时间。别的花括号（如 <code>awk '{print $1}'</code>）原样保留。</li>
+        </ul>
+        <p class="pg-log" id="logC" aria-live="polite"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="secD">
+    <h2>四、设置 · “片段”标签</h2>
+    <p class="pg-intro">片段相关的设置从“记录”挪到新的“片段”标签（放在“记录”后面）。“记录”里只剩历史本身的几项，“历史记录”一行保留。点标签切换。</p>
+    <div class="pg-grid">
+      <div id="hostD"></div>
+      <div>
+        <h3 class="pg-h">要点</h3>
+        <ul class="pg-notes" style="margin-top:0">
+          <li>片段快捷键：点输入框后按组合键，<kbd>⌫</kbd> 清空即不启用，规则同截图快捷键。</li>
+          <li>“自动展开”默认关。开着但没有辅助功能权限时，开关下面多一行“辅助功能权限”和“前往授权”（页面顶上可以模拟没有权限）。</li>
+          <li>“片段备份”多一个“从 Alfred 导入…”，结果和导入、导出一样写在这一行的说明里。导出的 JSON 带上关键词和是否自动展开（<code>version</code> 升到 2，旧版本文件照常能导入）。</li>
+        </ul>
+        <p class="pg-log" id="logD" aria-live="polite"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="secE">
+    <h2>五、从 Alfred 导入</h2>
+    <p class="pg-intro">macOS 上先找本机 Alfred 的设置（<code>prefs.json</code> 的 <code>current</code> 指向的 <code>Alfred.alfredpreferences</code>，同步到网盘的也认得），找到就列出分组让用户勾；找不到时让用户选 Alfred 导出的 <code>.alfredsnippets</code> 文件。Windows 上没有 Alfred，直接选文件。</p>
+    <div class="pg-ctl"><span class="lead">状态</span><span class="seg text sm" id="eSeg" role="radiogroup"><button type="button" role="radio" data-v="found" aria-checked="true">找到本机 Alfred</button><button type="button" role="radio" data-v="none" aria-checked="false">没找到</button><button type="button" role="radio" data-v="bad" aria-checked="false">选错文件</button></span></div>
+    <div class="pg-grid">
+      <div id="hostE"></div>
+      <div>
+        <h3 class="pg-h">导入规则</h3>
+        <ul class="pg-notes" style="margin-top:0">
+          <li>xPaste 没有分组：分组的前缀、后缀和关键词拼成一个关键词（前缀 <code>//</code> 的 <code>addr</code> → <code>//addr</code>），分组名不保留。</li>
+          <li>“允许自动展开”照 Alfred 原样：片段标了 <code>dontautoexpand</code> 的不勾，其余勾上。设置里的总开关不替用户打开。</li>
+          <li>名字和内容都和已有片段一样的跳过；关键词重名的（和已有的，或这次导入的之间），先来的保留关键词，后面的清空关键词照常导入，结果里列出来。</li>
+          <li>Alfred 内容里的 <code>{cursor}</code> <code>{clipboard}</code> <code>{date}</code> <code>{time}</code> 直接能用；xPaste 不认识的（如 <code>{date:short}</code>、<code>{random:…}</code>）原样保留。</li>
+        </ul>
+        <p class="pg-log" id="logE" aria-live="polite"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="secF">
+    <h2>六、自动展开</h2>
+    <p class="pg-intro">下面是一个假的“别的应用”。在里面真的打字：打出关键词、而且关键词前一个字符是开头、空白或标点时，立刻展开——先退格删掉关键词，内容走剪切板粘贴，之后把原来的剪切板放回去。</p>
+    <div class="pg-ctl"><span class="lead">设置里的自动展开</span><button type="button" class="sw" role="switch" id="fAuto" aria-checked="false" aria-label="自动展开总开关"></button><span class="pg-field" style="margin-left:12px">剪切板里现在是 <input id="fClip" value="nginx" spellcheck="false" aria-label="模拟剪切板内容"></span><button class="btn sm" type="button" id="fClear" style="margin-left:auto">清空终端</button></div>
+    <div class="pg-grid">
+      <div>
+        <div class="fa">
+          <div class="fa-bar"><i></i><i></i><i></i><span>终端 — ops@web-01</span></div>
+          <textarea id="fTerm" spellcheck="false" autocomplete="off" aria-label="模拟终端输入">$ </textarea>
+          <div class="fa-pw"><span>sudo 密码</span><input type="password" id="fPw" autocomplete="off" placeholder="密码框：在这里打 hsn 不会展开"></div>
+        </div>
+        <p class="pg-log" id="logF" aria-live="polite"></p>
+        <ul class="pg-notes">
+          <li>打 <code>hsn</code>：展开成 <code>cat /etc/hostname</code>。</li>
+          <li>打 <code>psef</code>：展开后光标停在 <code>grep</code> 后面（<code>{cursor}</code>）；打 <code>jlog</code>：<code>{clipboard}</code> 换成上面“剪切板里现在是”的内容。</li>
+          <li>打 <code>cat /etc</code>：末尾的 <code>tc</code> 也是关键词，但前一个字符是字母 e，不展开。</li>
+          <li>打 <code>port</code>：这个片段没勾“允许自动展开”，不展开。总开关关着时都不展开。</li>
+        </ul>
+      </div>
+      <div>
+        <h3 class="pg-h">不会展开的情况</h3>
+        <ul class="no-list">
+          <li><b>密码框</b>系统标成安全输入的地方（密码框、终端里的 sudo 密码）不读打出的字，也就不展开。</li>
+          <li><b>xPaste 自己的窗口</b>面板搜索框、片段对话框、设置里打关键词都不展开。</li>
+          <li><b>中文输入法组字时</b>拼音还没上屏时不算打出的字；上屏的是汉字，也不会凑出英文关键词。</li>
+          <li><b>关键词前面紧挨着字母或数字</b>如 <code>/etc</code> 里的 <code>tc</code>、<code>ahsn</code> 里的 <code>hsn</code>。</li>
+          <li><b>中途点了鼠标、按了方向键或换了应用</b>记着的字清空，从头比对。</li>
+          <li><b>总开关关着、没有辅助功能权限、片段没勾“允许自动展开”</b>不展开。</li>
+        </ul>
+        <ul class="pg-notes">
+          <li>打的字只在内存里留最近 64 个字符用来比对，不写盘，不进日志。</li>
+          <li>展开不算“复制”：粘贴用的临时剪切板内容不进历史；片段的“用过 N 次”加 1。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="secG">
+    <h2>七、替你拿的主意（请确认）</h2>
+    <ol class="dec" id="decList"></ol>
+  </section>
+</main>
+
+<script>
+/* ---------- 图标：照 src/main.ts 的 I 与 svg()；bolt 是新加的“自动展开” ---------- */
+const I = {
+  text: '<path d="M4 5.5h12M4 10h12M4 14.5h7"/>',
+  link: '<path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-.9.9"/><path d="M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l.9-.9"/>',
+  code: '<path d="M7 6 3 10l4 4M13 6l4 4-4 4"/>',
+  image: '<rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.5"/><path d="m4 15 4.5-4.5L12 14l2-2 3 3"/>',
+  star: '<path d="m10 3 2.1 4.4 4.8.6-3.5 3.3.9 4.7L10 13.8 5.7 16l.9-4.7L3.1 8l4.8-.6z"/>',
+  search: '<circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.3 3.3"/>',
+  sliders: '<path d="M4 6h8M15.5 6h.5M4 14h.5M8 14h8"/><circle cx="13.5" cy="6" r="1.8"/><circle cx="6.5" cy="14" r="1.8"/>',
+  pin: '<path d="M7.5 3h5l-.8 5 2.8 3H5.5l2.8-3z"/><path d="M10 11v6"/>',
+  copy: '<rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M13 7V5a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 4 5v6.5A1.5 1.5 0 0 0 5.5 13H7"/>',
+  check: '<path d="m4.5 10.5 3.5 3.5 7.5-8"/>',
+  trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6"/>',
+  x: '<path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/>',
+  plus: '<path d="M10 4v12M4 10h12"/>',
+  inbox: '<path d="M3 11h4l1 2h4l1-2h4"/><path d="M5 5h10l2 6v4H3v-4z"/>',
+  chevron: '<path d="m6 12 4-4 4 4"/>',
+  more: '<circle cx="5" cy="10" r=".9" fill="currentColor"/><circle cx="10" cy="10" r=".9" fill="currentColor"/><circle cx="15" cy="10" r=".9" fill="currentColor"/>',
+  snip: '<path d="M6 3.5h8v13l-4-3-4 3z"/>',
+  pencil: '<path d="M4 16l1-4 8-8 3 3-8 8z"/><path d="M11.5 5.5l3 3"/>',
+  file: '<path d="M5 3h6.5L15 6.5V17H5z"/><path d="M11 3v4h4"/>',
+  bolt: '<path d="M11.2 2.5 4.8 11h4.6l-.6 6.5 6.4-8.5h-4.6z"/>',
+};
+const svg = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n]}</svg>`;
+const CHEV = '<svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>';
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// 同 src/format.ts 的 hl
+const hl = (str, q) => { q = q.trim(); if (!q) return esc(str); const re = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'); return str.split(re).map((p, i) => (i % 2 ? `<mark>${esc(p)}</mark>` : esc(p))).join(''); };
+const $ = (s, el = document) => el.querySelector(s);
+const LABEL = { text: '文本', link: '链接', code: '代码', image: '图片', video: '视频', file: '文件' };
+const FILTERS = [['all', '全部'], ['fav', '常用'], ['snip', '片段'], ['text', '文本'], ['link', '链接'], ['code', '代码'], ['image', '图片'], ['video', '视频'], ['file', '文件']];
+const pad = (n) => String(n).padStart(2, '0');
+const now = new Date();
+const DATE = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, TIME = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+/* ---------- 共用演示数据 ---------- */
+const G = {
+  auto: false, perm: true, hotkey: '', clip: 'nginx',
+  snips: [
+    { id: 1, name: '查看 hostname', kw: 'hsn', auto: true, kind: 'code', text: 'cat /etc/hostname', uses: 42, last: '今天 09:12' },
+    { id: 2, name: '查找进程启动时间', kw: 'psef', auto: true, kind: 'code', text: 'ps -eo pid,lstart,etime,cmd | grep {cursor} | grep -v grep', uses: 17, last: '今天 08:40' },
+    { id: 3, name: '查看完整主机名', kw: 'hsnf', auto: false, kind: 'code', text: 'hostname -f', uses: 6, last: '昨天 18:03' },
+    { id: 4, name: '看服务最近日志', kw: 'jlog', auto: true, kind: 'code', text: 'journalctl -u {clipboard} -n 200 --no-pager', uses: 23, last: '昨天 16:55' },
+    { id: 5, name: '打包当前目录', kw: 'tarc', auto: true, kind: 'code', text: 'tar -czf backup-{date}.tar.gz ./', uses: 9, last: '12月5日 11:20' },
+    { id: 6, name: '查看端口占用', kw: 'port', auto: false, kind: 'code', text: 'lsof -nP -iTCP:{cursor} -sTCP:LISTEN', uses: 12, last: '12月4日 15:02' },
+    { id: 7, name: '查看网卡队列', kw: 'tc', auto: true, kind: 'code', text: 'tc qdisc show dev eth0', uses: 3, last: '12月3日 10:41' },
+    { id: 8, name: '取第一列', kw: 'awk1', auto: true, kind: 'code', text: "awk '{print $1}' {cursor}", uses: 8, last: '12月2日 17:30' },
+    { id: 9, name: '清理 Docker 空间', kw: '', auto: false, kind: 'code', text: 'docker system prune -af --volumes', uses: 2, last: '11月28日 09:05' },
+    { id: 10, name: '跳板机登录说明', kw: '', auto: false, kind: 'text', text: '先登录跳板机：ssh ops@jump.example.com\n再按编号选目标主机，输入一次性验证码。\n连不上时在值班群里说一声。', uses: 5, last: '11月20日 14:12' },
+  ],
+  hist: [
+    { id: 101, kind: 'code', title: 'kubectl get pods -n prod -o wide', app: 'iTerm2', ago: '2分钟前', size: '33 B', uses: 4 },
+    { id: 102, kind: 'link', title: 'https://docs.example.com/runbook/deploy', app: 'Chrome', ago: '9分钟前', size: '39 B', uses: 1 },
+    { id: 103, kind: 'text', title: '周四 15:00 发布复盘，带上监控截图', app: '飞书', ago: '18分钟前', size: '46 B', uses: 1 },
+    { id: 104, kind: 'text', title: 'web-01 web-02 web-03', app: '备忘录', ago: '35分钟前', size: '20 B', uses: 3 },
+    { id: 105, kind: 'code', title: 'systemctl restart nginx && systemctl status nginx', app: 'iTerm2', ago: '1小时前', size: '50 B', uses: 2 },
+    { id: 106, kind: 'text', title: '值班表已更新，下周轮到第三组', app: '微信', ago: '2小时前', size: '42 B', uses: 1 },
+  ],
+};
+const byKw = (kw, skip) => G.snips.find((s) => s.kw && s.kw === kw && s.id !== skip);
+// 占位符：自动展开与面板粘贴都换；不认识的原样保留。返回内容和 {cursor} 的位置
+function fill(text) {
+  let cursor = -1, out = '';
+  const re = /\{(cursor|clipboard|date|time)\}/g; let last = 0, m;
+  while ((m = re.exec(text))) {
+    out += text.slice(last, m.index); last = re.lastIndex;
+    if (m[1] === 'cursor') { if (cursor < 0) cursor = out.length; }
+    else out += m[1] === 'clipboard' ? G.clip : m[1] === 'date' ? DATE : TIME;
+  }
+  out += text.slice(last);
+  return { out, cursor };
+}
+const phHTML = (t) => esc(t).replace(/\{(cursor|clipboard|date|time)\}/g, '<span class="ph">{$1}</span>');
+const bytes = (t) => { const n = new TextEncoder().encode(t).length; return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`; };
+// 搜索里的三档：关键词完全对上 0，关键词以搜索词开头 1，名字或内容命中 2；不命中 -1（关键词比较不分大小写）
+function rank(s, q) {
+  const ql = q.toLowerCase(), k = s.kw.toLowerCase();
+  if (k && k === ql) return 0;
+  if (k && k.startsWith(ql)) return 1;
+  return (s.name + '\n' + s.text).toLowerCase().includes(ql) ? 2 : -1;
+}
+const kwTag = (s, q = '', r = -1) => {
+  if (!s.kw) return '';
+  const inner = r === 1 ? `<mark>${esc(s.kw.slice(0, q.length))}</mark>${esc(s.kw.slice(q.length))}` : esc(s.kw);
+  return `<span class="kw${r === 0 ? ' hit' : ''}" title="关键词${s.auto ? '，允许自动展开' : ''}">${inner}${s.auto ? svg('bolt') : ''}</span>`;
+};
+const firstLine = (t) => t.split('\n')[0];
+
+const panels = [];
+function renderAll() { panels.forEach((p) => p.render()); dlg.sync(); setUI.sync(); syncSwitches(); }
+
+/* ---------- 面板 ---------- */
+class Panel {
+  constructor(host, log, st) {
+    this.host = host; this.log = log; this.s = { filter: 'snip', q: '', sel: null, shown: true, ...st };
+    host.innerHTML = `<div class="gone">面板已隐藏</div>
+    <section class="window" data-shown="${this.s.shown}" aria-label="xPaste 剪切板历史">
+      <div class="titlebar"><b translate="no">xPaste</b><span class="sub">剪切板历史</span><button class="live" type="button" aria-pressed="false"><i></i><span>正在记录</span></button></div>
+      <div class="searchbar">
+        <label class="search">
+          <span class="lead" style="display:inline-grid">${svg('search')}</span>
+          <span class="q-chip" hidden><i></i><span></span></span>
+          <input type="search" placeholder="" autocomplete="off" spellcheck="false" aria-label="搜索剪切板历史">
+          <button class="btn icon ghost sm clr" type="button" aria-label="清除搜索" hidden>${svg('x')}</button>
+          <span class="count" aria-live="polite"></span>
+        </label>
+        <button class="btn icon settingsBtn" type="button" aria-label="设置">${svg('sliders')}</button>
+        <button class="btn icon ghost moreBtn" type="button" aria-label="更多">${svg('more')}</button>
+      </div>
+      <div class="spectrum" data-collapsed="true"><div class="sp-head"><span class="sp-title"><b>复制频谱</b> · 过去 24 小时</span><span class="stat">今天复制 38 次</span><button class="btn icon ghost sp-tog" type="button" aria-label="展开复制频谱">${svg('chevron')}</button></div></div>
+      <div class="tabs-scroll"><div class="tabs"><div class="tabs-base" role="group" aria-label="按类型筛选"></div><div class="tabs-over" aria-hidden="true"></div></div></div>
+      <div class="body">
+        <div class="list-col">
+          <div class="ghead snip-bar" hidden>片段<span class="sn"></span><button class="btn sm new-snip" type="button" data-act="new">${svg('plus')}新建片段<kbd>⌘ N</kbd></button></div>
+          <div class="list" role="listbox"><div class="list-inner"><div class="sel-ind" aria-hidden="true"></div><div class="rows"></div></div></div>
+        </div>
+        <section class="preview" aria-label="预览">
+          <header class="phead"><div class="ptype"></div><span class="peek-hint" aria-hidden="true"><kbd>Enter</kbd>粘贴<kbd>空格</kbd>关闭</span>
+            <div class="pact">
+              <button class="btn icon" type="button" data-act="edit" aria-label="编辑片段" title="编辑片段">${svg('pencil')}</button>
+              <button class="btn icon" type="button" data-act="pin" aria-label="置顶">${svg('pin')}</button>
+              <button class="btn icon" type="button" data-act="del" aria-label="删除">${svg('trash')}</button>
+              <button class="btn primary" type="button" data-act="paste"><span style="display:inline-grid">${svg('copy')}</span>粘贴<kbd>Enter</kbd></button>
+            </div>
+          </header>
+          <div class="pbody"></div>
+          <dl class="pmeta"></dl>
+        </section>
+      </div>
+      <footer class="statusbar">
+        <span class="k hk selHint"></span>
+        <span class="k hk"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span class="k hk"><kbd>⌘</kbd><kbd>1–9</kbd> 快速粘贴</span>
+        <span class="k hk"><kbd>⌘</kbd><kbd>E</kbd> 编辑</span>
+        <span class="k hk"><kbd>⌘</kbd><kbd>←→</kbd> 切换分类</span>
+        <span class="k"><kbd>Esc</kbd> <span class="escHint">隐藏</span></span>
+      </footer>
+    </section>`;
+    this.win = $('.window', host); this.q = $('input', this.win);
+    this.bind(); panels.push(this);
+  }
+  items() {
+    const { filter, q } = this.s, qt = q.trim();
+    const snips = qt ? G.snips.map((s) => ({ s, r: rank(s, qt) })).filter((x) => x.r >= 0).sort((a, b) => a.r - b.r) : G.snips.map((s) => ({ s, r: -1 }));
+    const hist = G.hist.filter((h) => (filter === 'all' || filter === h.kind || (filter === 'fav' && h.uses >= 3)) && (!qt || (h.title + h.app).toLowerCase().includes(qt.toLowerCase())));
+    if (filter === 'snip') return { groups: [[null, snips]] };
+    const gs = [];
+    if (filter === 'all' && qt && snips.length) gs.push(['片段', snips]);
+    if (hist.length) gs.push(['今天', hist.map((h) => ({ h }))]);
+    return { groups: gs };
+  }
+  flat() { return this.items().groups.flatMap((g) => g[1]); }
+  cur() { const id = this.s.sel; return this.flat().find((x) => (x.s || x.h).id === id); }
+  render() {
+    const { filter, q } = this.s, w = this.win, qt = q.trim(), compact = document.documentElement.dataset.style === 'compact';
+    w.dataset.shown = String(this.s.shown);
+    const flat = this.flat();
+    if (!flat.some((x) => (x.s || x.h).id === this.s.sel)) this.s.sel = flat[0] ? (flat[0].s || flat[0].h).id : null;
+    // 分类栏（同 main.ts renderTabs）
+    const c = { all: G.hist.length, fav: G.hist.filter((h) => h.uses >= 3).length, snip: G.snips.length };
+    Object.keys(LABEL).forEach((k) => (c[k] = G.hist.filter((h) => h.kind === k).length));
+    const tabs = (real) => FILTERS.map(([k, l]) => {
+      const mark = k === 'fav' ? svg('star', 'star') : k === 'snip' ? svg('snip', 'star') : '<i class="dot"></i>';
+      const tag = real ? `button type="button" class="tab" data-f="${k}" aria-pressed="${filter === k}"` : 'span class="tab"';
+      return `<${tag} data-type="${k === 'fav' ? 'fav' : k}">${mark}${l}<span class="n">${c[k]}</span></${real ? 'button' : 'span'}>${k === 'snip' ? '<span class="tabs-sep"></span>' : ''}`;
+    }).join('');
+    const base = $('.tabs-base', w), over = $('.tabs-over', w);
+    base.innerHTML = tabs(true); over.innerHTML = tabs(false);
+    requestAnimationFrame(() => { const b = $(`[data-f="${filter}"]`, base); if (!b) return; const l = b.offsetLeft, r = $('.tabs', w).offsetWidth - l - b.offsetWidth; over.style.clipPath = `inset(0 ${r}px 0 ${l}px round 7px)`; });
+    // 搜索框：片段分类有自己的占位文字；精简模式显示分类标签
+    w.dataset.mode = filter === 'snip' ? 'snip' : '';
+    const lead = $('.lead', w), want = filter === 'snip' ? 'snip' : 'search';
+    if (lead.dataset.ic !== want) { lead.innerHTML = svg(want); lead.dataset.ic = want; }
+    this.q.setAttribute('aria-label', filter === 'snip' ? '搜索片段' : '搜索剪切板历史');
+    this.q.placeholder = filter === 'snip' ? (compact ? '名字或关键词' : '搜索片段名字或关键词…') : compact ? '搜索' : '搜索内容或来源应用，例如“会议”或 Figma…';
+    if (this.q.value !== q) this.q.value = q;
+    const chip = $('.q-chip', w); chip.hidden = filter === 'all'; chip.dataset.type = filter; chip.lastElementChild.textContent = FILTERS.find((f) => f[0] === filter)[1];
+    $('.clr', w).hidden = !q;
+    const total = filter === 'snip' ? G.snips.length : filter === 'all' && qt ? G.hist.length + G.snips.length : G.hist.length;
+    $('.count', w).innerHTML = !compact ? `${flat.length}<small>/ ${total}</small>` : qt || filter !== 'all' ? `${flat.length} 条` : '';
+    $('.escHint', w).textContent = qt ? '清空搜索' : '隐藏';
+    // 片段吸顶栏
+    $('.snip-bar', w).hidden = filter !== 'snip';
+    $('.sn', w).textContent = String(flat.length);
+    // 列表
+    let i = 0;
+    const rows = this.items().groups.map(([g, xs]) => (g ? `<div class="ghead">${g}<span>${xs.length}</span></div>` : '') + xs.map((x) => this.rowHTML(x, i++, qt, compact)).join('')).join('');
+    $('.rows', w).innerHTML = rows || `<div class="empty"><div class="ring">${svg(filter === 'snip' ? 'snip' : 'inbox')}</div><p>${qt ? `没有找到“${esc(qt)}”` : '还没有片段'}</p></div>`;
+    this.place();
+    this.preview(qt);
+  }
+  rowHTML(x, i, qt, compact) {
+    const sel = (x.s || x.h).id === this.s.sel;
+    if (x.h) {
+      const h = x.h;
+      const title = compact ? `<div class="title"><span class="t${h.kind === 'code' ? ' mono' : ''}">${hl(h.title, qt)}</span><span class="cx">${h.app}</span></div>` : `<div class="title${h.kind === 'code' ? ' mono' : ''}">${hl(h.title, qt)}</div>`;
+      return `<div class="item" data-id="${h.id}"><div class="row" role="option" aria-selected="${sel}" data-type="${h.kind}"><div class="row-in">
+        <span class="thumb">${svg(h.kind)}</span><div class="main">${title}<div class="meta">${h.app} · ${h.ago} · ${h.size}${h.uses >= 3 ? ` · <span class="uses">用过 ${h.uses} 次</span>` : ''}</div></div>
+        <div class="tail">${i < 9 ? `<kbd class="idx">${compact ? '⌘' + (i + 1) : i + 1}</kbd>` : ''}<span class="qa" aria-hidden="true"><button type="button" tabindex="-1" title="置顶">${svg('pin')}</button><button type="button" tabindex="-1" data-qa="copy" title="粘贴">${svg('copy')}</button></span></div>
+      </div></div></div>`;
+    }
+    const s = x.s, r = x.r;
+    // 完整：名字后面跟关键词标签；精简：名字、关键词、内容摘要一行
+    const title = compact
+      ? `<div class="title"><span class="t">${hl(s.name, r === 2 ? qt : '')}</span>${kwTag(s, qt, r)}<span class="cx">${hl(firstLine(s.text), r === 2 ? qt : '')}</span></div>`
+      : `<div class="title kwt"><span class="t">${hl(s.name, r === 2 ? qt : '')}</span>${kwTag(s, qt, r)}</div>`;
+    return `<div class="item" data-id="${s.id}"><div class="row" role="option" aria-selected="${sel}" aria-label="${esc(s.name)}，片段${s.kw ? '，关键词 ' + esc(s.kw) : ''}" data-type="snip"><div class="row-in">
+      <span class="thumb">${svg(s.kind)}</span>
+      <div class="main">${title}<div class="meta"><span class="snip-of">${hl(firstLine(s.text), r === 2 ? qt : '')}</span> · 用过 ${s.uses} 次</div></div>
+      <div class="tail">${i < 9 ? `<kbd class="idx">${compact ? '⌘' + (i + 1) : i + 1}</kbd>` : ''}<span class="qa" aria-hidden="true"><button type="button" tabindex="-1" data-qa="edit" title="编辑片段">${svg('pencil')}</button><button type="button" tabindex="-1" data-qa="copy" title="粘贴">${svg('copy')}</button></span></div>
+    </div></div></div>`;
+  }
+  place() {
+    const ind = $('.sel-ind', this.win), row = $(`.item[data-id="${this.s.sel}"]`, this.win);
+    if (!row) { ind.style.opacity = '0'; return; }
+    ind.style.transition = 'transform 220ms cubic-bezier(.25,1,.5,1), opacity 160ms ease';
+    ind.style.transform = `translateY(${row.offsetTop}px)`; ind.style.opacity = '1';
+    const list = $('.list', this.win);
+    if (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop - 40;
+  }
+  preview(qt) {
+    const w = this.win, x = this.cur(), ptype = $('.ptype', w), pbody = $('.pbody', w), pmeta = $('.pmeta', w);
+    $('[data-act="edit"]', w).hidden = !(x && x.s); $('[data-act="pin"]', w).hidden = !(x && x.h);
+    if (!x) { ptype.innerHTML = ''; pbody.innerHTML = '<p class="p-empty">没有选中的记录</p>'; pmeta.innerHTML = ''; $('.selHint', w).textContent = '没有选中的记录'; return; }
+    if (x.h) {
+      const h = x.h;
+      ptype.innerHTML = `<span class="tchip" data-type="${h.kind}">${svg(h.kind)}${LABEL[h.kind]}</span>`;
+      pbody.innerHTML = h.kind === 'code' ? `<pre class="p-code"><span class="ln">${hl(h.title, qt)}</span></pre>` : `<div class="p-text">${hl(h.title, qt)}</div>`;
+      pmeta.innerHTML = [['来源', h.app], ['复制于', '今天 ' + TIME], ['大小', h.size], ['使用', h.uses + ' 次']].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('');
+      $('.selHint', w).textContent = `已选中：${h.title.slice(0, 18)}`;
+      return;
+    }
+    const s = x.s;
+    ptype.innerHTML = `<span class="tchip" data-type="snip">${svg('snip')}片段</span><span class="tchip" data-type="${s.kind}">${svg(s.kind)}${LABEL[s.kind]}</span>`;
+    const kwLine = s.kw ? `<p class="p-snip-kw">关键词 ${kwTag({ ...s, auto: false }, qt, x.r)}${s.auto ? ` · <span class="on">${svg('bolt')}自动展开${G.auto ? '' : '（设置里没打开）'}</span>` : ''}</p>` : '';
+    const body = s.kind === 'code' ? `<pre class="p-code">${s.text.split('\n').map((l) => `<span class="ln">${phHTML(l)}</span>`).join('')}</pre>` : `<div class="p-text">${phHTML(s.text)}</div>`;
+    pbody.innerHTML = `<h3 class="p-snip-name">${hl(s.name, x.r === 2 ? qt : '')}</h3>${kwLine}${body}`;
+    const meta = [];
+    if (s.kw) meta.push(['关键词', s.kw, 'mono']);
+    meta.push(['上次使用', s.last], ['大小', bytes(s.text)], ['使用', s.uses + ' 次'], s.kind === 'code' ? ['行数', String(s.text.split('\n').length)] : ['字符', String([...s.text].length)]);
+    pmeta.innerHTML = meta.map(([k, v, c]) => `<div><dt>${k}</dt><dd class="${c || ''}" title="${esc(v)}">${esc(v)}</dd></div>`).join('');
+    $('.selHint', w).textContent = `已选中：${s.name.slice(0, 18)}`;
+  }
+  paste() {
+    const x = this.cur(); if (!x) return;
+    if (x.h) return this.log(`粘贴：<b>${esc(x.h.title)}</b>`);
+    const { out, cursor } = fill(x.s.text); x.s.uses++;
+    this.log(`面板隐藏，粘贴到上一个应用：<code>${esc(cursor < 0 ? out : out.slice(0, cursor) + '▍' + out.slice(cursor))}</code>${cursor >= 0 ? '\n▍ 是 {cursor}：粘贴后光标移到这里' : ''}`);
+    this.render();
+  }
+  move(d) { const f = this.flat(), i = f.findIndex((x) => (x.s || x.h).id === this.s.sel); const n = f[Math.max(0, Math.min(f.length - 1, i + d))]; if (n) { this.s.sel = (n.s || n.h).id; this.render(); } }
+  bind() {
+    const w = this.win;
+    this.q.addEventListener('input', () => { this.s.q = this.q.value; this.s.sel = null; this.render(); });
+    this.q.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); this.move(e.key === 'ArrowDown' ? 1 : -1); }
+      else if (e.key === 'Enter') { e.preventDefault(); this.paste(); }
+      else if (e.key === 'Escape') { e.preventDefault(); if (this.s.q) { this.s.q = ''; this.render(); } else this.hide(); }
+      else if (e.key === 'Backspace' && !this.q.value && document.documentElement.dataset.style === 'compact' && this.s.filter !== 'all') { e.preventDefault(); this.s.filter = 'all'; this.s.sel = null; this.render(); }
+    });
+    w.addEventListener('click', (e) => {
+      const t = e.target, f = t.closest('[data-f]'), act = t.closest('[data-act]')?.dataset.act, qa = t.closest('[data-qa]')?.dataset.qa, item = t.closest('.item');
+      if (f) { this.s.filter = f.dataset.f; this.s.sel = null; this.render(); this.q.focus(); return; }
+      if (t.closest('.clr')) { this.s.q = ''; this.render(); this.q.focus(); return; }
+      if (item) { this.s.sel = Number(item.dataset.id); this.render(); }
+      const x = this.cur();
+      if (qa === 'edit' || act === 'edit') { if (x?.s) dlg.open('edit', x.s.id, true); return; }
+      if (qa === 'copy' || act === 'paste') return this.paste();
+      if (act === 'new') return dlg.open('new', null, true);
+      if (act === 'del') return this.log('删除：5 秒内可以撤销（原型里不删）');
+    });
+    w.addEventListener('dblclick', (e) => { if (e.target.closest('.item')) this.paste(); });
+  }
+  hide() { this.s.shown = false; this.render(); this.log('面板隐藏'); }
+}
+
+/* ---------- 片段对话框 ---------- */
+const dlg = {
+  mode: 'new', id: null,
+  mount(host) {
+    host.innerHTML = `<dialog class="pg-dlg is-shown" open aria-labelledby="cTitle"><form novalidate>
+      <header class="dlg-head"><h2 id="cTitle">新建片段</h2><button class="btn icon ghost" type="button" data-close aria-label="关闭">${svg('x')}</button></header>
+      <div class="dlg-body">
+        <div class="field">
+          <div class="nk">
+            <div class="field"><label for="cName">名字</label><input id="cName" maxlength="100" autocomplete="off" spellcheck="false" placeholder="例如：查看 hostname" aria-describedby="cNameErr"><p class="err" id="cNameErr" hidden>请填写名字</p></div>
+            <div class="field"><label for="cKw">关键词<span class="opt">可不填</span></label><input id="cKw" class="mono" maxlength="32" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="例如 hsn" aria-describedby="cKwHelp cKwErr"></div>
+          </div>
+          <p class="err" id="cKwErr" hidden></p>
+          <p class="help" id="cKwHelp">搜名字或关键词都能找到它；关键词完全对上时排第一</p>
+          <div class="auto-row"><label class="ck"><input type="checkbox" id="cAuto"><span>允许自动展开</span></label><small id="cAutoNote"></small></div>
+        </div>
+        <div class="field">
+          <label for="cText">内容</label>
+          <textarea id="cText" rows="6" spellcheck="false" aria-describedby="cPhHelp cTextErr"></textarea>
+          <div class="ph-bar" role="group" aria-label="插入占位符"><span>插入</span><button class="btn sm" type="button" data-ph="{cursor}">{cursor}</button><button class="btn sm" type="button" data-ph="{clipboard}">{clipboard}</button><button class="btn sm" type="button" data-ph="{date}">{date}</button><button class="btn sm" type="button" data-ph="{time}">{time}</button></div>
+          <p class="help" id="cPhHelp">{cursor} 粘贴后光标停在这里，{clipboard} 换成当时剪切板里的文字，{date}、{time} 换成当天日期（${DATE}）和当时时间（${TIME}）；别的花括号原样保留</p>
+          <p class="err" id="cTextErr" hidden>请填写内容</p>
+        </div>
+      </div>
+      <footer class="dlg-foot"><button class="btn" type="button" data-close>取消</button><button class="btn primary" type="submit" id="cSubmit">保存片段</button></footer>
+    </form></dialog>`;
+    this.el = $('dialog', host);
+    const kw = $('#cKw'), ta = $('#cText');
+    kw.addEventListener('input', () => this.sync());
+    $('#cAuto').addEventListener('change', () => this.sync());
+    $('#cName').addEventListener('input', () => { $('#cNameErr').hidden = true; $('#cName').removeAttribute('aria-invalid'); });
+    ta.addEventListener('input', () => { $('#cTextErr').hidden = true; ta.removeAttribute('aria-invalid'); });
+    this.el.addEventListener('mousedown', (e) => { if (e.target.closest('[data-ph]')) e.preventDefault(); });
+    this.el.addEventListener('click', (e) => {
+      const ph = e.target.closest('[data-ph]')?.dataset.ph;
+      if (ph) { ta.focus(); ta.setRangeText(ph, ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); return; }
+      if (e.target.closest('[data-close]')) { logC('取消：对话框关闭，不保存'); return; }
+      if (e.target.closest('[data-go]')) { setUI.tab('snip'); document.getElementById('secD').scrollIntoView({ behavior: 'smooth' }); logD('从片段对话框“去打开”过来：打开设置的“片段”标签'); }
+    });
+    $('form', this.el).addEventListener('submit', (e) => { e.preventDefault(); this.save(); });
+  },
+  open(mode, id, scroll) {
+    this.mode = mode === 'edit' ? 'edit' : 'new'; this.id = id;
+    const s = id ? G.snips.find((x) => x.id === id) : null;
+    $('#cTitle').textContent = this.mode === 'edit' ? '编辑片段' : '新建片段';
+    $('#cSubmit').textContent = this.mode === 'edit' ? '保存修改' : '保存片段';
+    $('#cName').value = s ? s.name : mode === 'dup' ? '查看主机名' : mode === 'space' ? '查看 hostname（短）' : mode === 'prefix' ? '查看主机名（短）' : '';
+    $('#cKw').value = s ? s.kw : mode === 'dup' ? 'hsn' : mode === 'space' ? 'hs n' : mode === 'prefix' ? 'hs' : '';
+    $('#cText').value = s ? s.text : mode === 'dup' || mode === 'space' || mode === 'prefix' ? 'hostname' : '';
+    $('#cAuto').checked = s ? s.auto : mode === 'prefix';
+    ['#cNameErr', '#cTextErr'].forEach((k) => ($(k).hidden = true));
+    this.sync();
+    if (scroll) document.getElementById('secC').scrollIntoView({ behavior: 'smooth' });
+    $(mode === 'edit' ? '#cText' : mode === 'new' ? '#cName' : '#cKw').focus({ preventScroll: !!scroll });
+    if (mode === 'new' || mode === 'edit') $('#cName').select();
+  },
+  kwErr() {
+    const v = $('#cKw').value;
+    if (/\s/.test(v)) return '关键词不能有空格';
+    const o = v && byKw(v, this.mode === 'edit' ? this.id : null);
+    return o ? `关键词“${v}”已被片段“${o.name}”使用` : '';
+  },
+  sync() {
+    if (!this.el) return;
+    const kw = $('#cKw'), v = kw.value, err = this.kwErr(), box = $('#cAuto');
+    $('#cKwErr').hidden = !err; $('#cKwErr').textContent = err; $('#cKwHelp').hidden = !!err;
+    if (err) kw.setAttribute('aria-invalid', 'true'); else kw.removeAttribute('aria-invalid');
+    box.disabled = !v || !!err;
+    const me = this.mode === 'edit' ? this.id : null;
+    const clash = box.checked && v && !err && G.snips.find((s) => s.id !== me && s.auto && s.kw && s.kw !== v && (s.kw.startsWith(v) || v.startsWith(s.kw)));
+    const short = clash && (clash.kw.length < v.length ? clash.kw : v), long = clash && (clash.kw.length < v.length ? v : clash.kw);
+    $('#cAutoNote').className = clash ? 'warn2' : '';
+    $('#cAutoNote').innerHTML = !v ? '先填关键词才能自动展开'
+      : err ? ''
+      : clash ? `打 <code>${esc(long)}</code> 时会先展开成 <code>${esc(short)}</code> 的内容`
+      : !G.auto ? '设置里的自动展开还没打开 · <button class="lnk" type="button" data-go>去打开</button>'
+      : `在任何应用里打出 <code>${esc(v)}</code> 就换成内容`;
+  },
+  save() {
+    const name = $('#cName').value.trim(), text = $('#cText').value, kw = $('#cKw').value;
+    let bad = null;
+    if (!text.trim()) { $('#cTextErr').hidden = false; $('#cText').setAttribute('aria-invalid', 'true'); bad = '#cText'; }
+    if (this.kwErr()) bad = '#cKw';
+    if (!name) { $('#cNameErr').hidden = false; $('#cName').setAttribute('aria-invalid', 'true'); bad = '#cName'; }
+    if (bad) return $(bad).focus();
+    const auto = $('#cAuto').checked && !!kw;
+    if (this.mode === 'edit') { Object.assign(G.snips.find((s) => s.id === this.id), { name, kw, text, auto }); logC('提示条：片段已更新'); }
+    else { const id = Math.max(...G.snips.map((s) => s.id)) + 1; G.snips.unshift({ id, name, kw, text, auto, kind: /[|$\/]|^\w+ -/.test(text) ? 'code' : 'text', uses: 0, last: '没用过' }); this.mode = 'edit'; this.id = id; logC(`提示条：已新建片段“${name}”，搜索名字${kw ? `或关键词 ${kw}` : ''}就能找到`); }
+    renderAll();
+  },
+};
+const mkLog = (id) => (m) => ($('#' + id).innerHTML = m);
+const logC = mkLog('logC'), logD = mkLog('logD'), logE = mkLog('logE'), logF = mkLog('logF');
+
+/* ---------- 设置 ---------- */
+const setUI = {
+  cur: 'snip', note: '导出成一个文件，换电脑或重装后导入；也能导入 Alfred 的片段',
+  mount(host) {
+    const tabs = [['general', '通用'], ['records', '记录'], ['snip', '片段'], ['search', '搜索'], ['shot', '截图'], ['rec', '录屏'], ['translate', '翻译']];
+    host.innerHTML = `<dialog class="pg-dlg is-shown" open aria-labelledby="sTitle"><form novalidate>
+      <header class="dlg-head"><h2 id="sTitle">设置</h2><button class="btn icon ghost" type="button" aria-label="关闭设置">${svg('x')}</button></header>
+      <div class="st-tabs" role="tablist" aria-label="设置分类">${tabs.map(([k, l]) => `<button type="button" role="tab" data-t="${k}" aria-selected="${k === this.cur}">${l}</button>`).join('')}<span class="st-ind" aria-hidden="true"></span></div>
+      <div class="st-panes">
+        <section class="dlg-body" role="tabpanel" data-p="records">
+          <div class="cols">
+            <div class="field"><label>历史保留</label><button class="sel-btn" type="button" aria-haspopup="listbox" aria-expanded="false"><span>30 天</span>${CHEV}</button></div>
+            <div class="field"><label for="sLimit">最多保存</label><div class="suffix"><input id="sLimit" type="number" value="500" autocomplete="off"><span>条</span></div></div>
+          </div>
+          <div class="field"><label>不记录这些应用</label><div class="apps-box"><span class="chip app-chip">1Password<button type="button" aria-label="移除">${svg('x')}</button></span><input placeholder="搜索已安装或正在运行的应用，回车添加" aria-label="添加应用"></div></div>
+          <div class="switches"><label class="switch"><span><b>跳过密码管理器与敏感内容</b><small>来自密码管理器或被标记为敏感的内容不会被记录</small></span><input type="checkbox" checked></label></div>
+          <div class="line"><span><b>历史记录</b><small>置顶记录与片段会保留</small></span><button class="btn sm" type="button">清空历史…</button></div>
+        </section>
+        <section class="dlg-body" role="tabpanel" data-p="snip">
+          <div class="field">
+            <label for="sHot">片段快捷键</label>
+            <input id="sHot" readonly autocomplete="off" spellcheck="false" placeholder="未启用" style="cursor:pointer;font-variant-numeric:tabular-nums" aria-describedby="sHotHelp sHotErr">
+            <p class="help" id="sHotHelp">按下直接打开面板的“片段”分类。点击输入框后按下新的组合键；按 ⌫ 清空表示不启用</p>
+            <p class="err" id="sHotErr" hidden></p>
+          </div>
+          <div class="switches">
+            <label class="switch"><span><b>自动展开</b><small id="sAutoHelp"></small></span><input type="checkbox" id="sAuto"></label>
+            <div class="line perm" id="sPerm" hidden><span><b>辅助功能权限</b><small>自动展开要靠它删掉打出的关键词、再粘贴内容；没授权时不会展开</small></span><button class="btn sm" type="button" id="sPermBtn">前往授权</button></div>
+          </div>
+          <div class="line"><span><b>片段</b><small id="sNewNote">搜索名字或关键词就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里</small></span><button class="btn sm" type="button" id="sNew">${svg('plus')}新建片段…</button></div>
+          <div class="line"><span><b>片段备份</b><small id="sIoNote" aria-live="polite"></small></span><span class="btns"><button class="btn sm" type="button" id="sImp">导入…</button><button class="btn sm" type="button" id="sExp">导出…</button><button class="btn sm" type="button" id="sAlf">从 Alfred 导入…</button></span></div>
+        </section>
+        ${['general', 'search', 'shot', 'rec', 'translate'].map((k) => `<section class="dlg-body" role="tabpanel" data-p="${k}"><p class="help" style="padding:24px 0;text-align:center">原型里只做了“记录”和“片段”两个标签</p></section>`).join('')}
+      </div>
+      <footer class="dlg-foot"><button class="btn" type="button">取消</button><button class="btn primary" type="submit">保存设置</button></footer>
+    </form></dialog>`;
+    this.el = $('dialog', host);
+    this.el.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-t]'); if (t) return this.tab(t.dataset.t);
+      const id = e.target.closest('button')?.id;
+      if (id === 'sPermBtn') { G.perm = true; renderAll(); logD('前往授权：打开系统设置的“辅助功能”；授权后这一行消失'); }
+      if (id === 'sNew') { dlg.open('new', null, true); }
+      if (id === 'sImp') { this.note = '已导入 12 个片段，跳过 2 个已有的；1 个关键词重名，已清空关键词'; this.sync(); }
+      if (id === 'sExp') { this.note = `已导出 ${G.snips.length} 个片段到 xPaste-片段-${DATE}.json`; this.sync(); }
+      if (id === 'sAlf') { document.getElementById('secE').scrollIntoView({ behavior: 'smooth' }); logE('从设置“从 Alfred 导入…”打开：叠在设置上方'); }
+    });
+    $('form', this.el).addEventListener('submit', (e) => { e.preventDefault(); logD('保存设置'); });
+    $('#sAuto').addEventListener('change', (e) => { G.auto = e.target.checked; renderAll(); });
+    const hot = $('#sHot');
+    hot.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') return;
+      e.preventDefault();
+      if (e.key === 'Backspace' || e.key === 'Delete') { G.hotkey = ''; $('#sHotErr').hidden = true; renderAll(); return; }
+      if (e.key === 'Escape') return hot.blur();
+      if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;
+      if (!(e.metaKey || e.ctrlKey || e.altKey)) { $('#sHotErr').hidden = false; $('#sHotErr').textContent = '要带 ⌘、⌥ 或 ⌃ 中的至少一个'; return; }
+      const k = e.code.startsWith('Key') ? e.code.slice(3) : e.code.startsWith('Digit') ? e.code.slice(5) : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      const combo = (e.ctrlKey ? '⌃' : '') + (e.altKey ? '⌥' : '') + (e.shiftKey ? '⇧' : '') + (e.metaKey ? '⌘' : '') + k;
+      if (combo === '⇧⌘V') { $('#sHotErr').hidden = false; $('#sHotErr').textContent = '和唤起快捷键冲突，换一个'; return; }
+      $('#sHotErr').hidden = true; G.hotkey = combo; renderAll();
+    });
+  },
+  tab(k) { this.cur = k; this.sync(); },
+  sync() {
+    if (!this.el) return;
+    this.el.querySelectorAll('[data-t]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.t === this.cur)));
+    this.el.querySelectorAll('[data-p]').forEach((p) => (p.inert = p.dataset.p !== this.cur));
+    requestAnimationFrame(() => { const b = $(`[data-t="${this.cur}"]`, this.el), ind = $('.st-ind', this.el); ind.style.width = b.offsetWidth - 12 + 'px'; ind.style.transform = `translateX(${b.offsetLeft + 6}px)`; });
+    $('#sHot').value = G.hotkey;
+    $('#sAuto').checked = G.auto;
+    const n = G.snips.filter((s) => s.auto && s.kw).length;
+    $('#sAutoHelp').textContent = `在任何应用里打出片段的关键词，立即换成片段内容；只对勾了“允许自动展开”的片段生效（现在 ${n} 个）。打的字只在内存里比对，不保存`;
+    $('#sPerm').hidden = !(G.auto && !G.perm);
+    $('#sIoNote').textContent = this.note;
+  },
+};
+
+/* ---------- 从 Alfred 导入 ---------- */
+const GROUPS = [
+  { name: '运维命令', n: 86, auto: 51, pre: '', suf: '', on: true },
+  { name: '常用回复', n: 41, auto: 41, pre: ';', suf: '', on: true },
+  { name: '地址与抬头', n: 12, auto: 12, pre: '//', suf: '', on: true },
+  { name: '表情符号', n: 109, auto: 0, pre: ':', suf: ':', on: true },
+];
+const alf = {
+  st: 'found', done: false,
+  mount(host) { this.host = host; this.render(); host.addEventListener('click', (e) => this.click(e)); host.addEventListener('change', (e) => { const i = e.target.dataset.g; if (i !== undefined) { GROUPS[i].on = e.target.checked; this.render(); } }); },
+  sel() { return GROUPS.filter((g) => g.on).reduce((a, g) => a + g.n, 0); },
+  render() {
+    const n = this.sel(), fix = (g) => (g.pre || g.suf ? `${g.pre ? `前缀 <code>${esc(g.pre)}</code>` : ''}${g.suf ? ` 后缀 <code>${esc(g.suf)}</code>` : ''}` : '关键词原样');
+    let body, foot;
+    if (this.done) {
+      const file = this.st !== 'found';
+      body = `<div class="al-done"><span class="okc">${svg('check')}</span><div><b>${file ? '已从 常用回复.alfredsnippets 导入 41 个片段' : `已从 Alfred 导入 ${n - 2} 个片段`}</b><small>${file ? '1 个关键词重名，已清空关键词' : '跳过 2 个已有的；3 个关键词重名，已清空关键词'}</small></div></div>
+        <div class="field"><span class="lbl">清空了关键词的片段</span><ul class="al-list">
+          ${file ? '<li><span>常用回复：收到</span><span class="kw">;ok</span><small>和片段“常用回复：好的”重名</small></li>'
+          : `<li><span>查看主机名</span><span class="kw">hsn</span><small>和已有的片段“查看 hostname”重名</small></li>
+          <li><span>收货地址（家）</span><span class="kw">//addr</span><small>和这次导入的“收货地址（公司）”重名</small></li>
+          <li><span>感谢回复（英文）</span><span class="kw">;ty</span><small>和这次导入的“感谢回复”重名</small></li>`}
+        </ul><p class="help">在面板的“片段”分类里编辑它们，换个关键词</p></div>`;
+      foot = `<button class="btn primary" type="button" data-a="close">完成</button>`;
+    } else if (this.st === 'found') {
+      body = `<div class="field"><p class="help" style="color:var(--muted)">在这台电脑上找到了 Alfred 的片段，勾选要导入的分组：</p><p class="al-path">~/Library/Application Support/Alfred/Alfred.alfredpreferences</p></div>
+        <div class="al-groups" role="group" aria-label="Alfred 片段分组">${GROUPS.map((g, i) => `<label class="al-g"><span class="ck"><input type="checkbox" data-g="${i}" ${g.on ? 'checked' : ''}></span><span><b>${esc(g.name)}</b><small>${g.n} 个片段 · ${g.auto ? `${g.auto === g.n ? '都' : g.auto + ' 个'}允许自动展开` : '都不自动展开'}</small></span><span class="al-fix">${fix(g)}</span></label>`).join('')}</div>
+        <p class="help">关键词按“前缀 + 关键词 + 后缀”拼起来：“地址与抬头”里的 addr 导入后是 //addr；分组名不保留。是否允许自动展开照 Alfred 里的设置。名字和内容都和已有片段一样的跳过；关键词重名的，先来的保留，后面的清空关键词照常导入。</p>`;
+      foot = `<span class="al-sum">已选 ${GROUPS.filter((g) => g.on).length} 个分组</span><button class="btn" type="button" data-a="close">取消</button><button class="btn primary" type="button" data-a="go" ${n ? '' : 'disabled'}>导入 ${n} 个片段</button>`;
+    } else {
+      body = `<div class="al-none"><div class="ring">${svg('file')}</div><p>没有在这台电脑上找到 Alfred 的片段</p></div>
+        <p class="help">可以在装了 Alfred 的电脑上导出：Alfred 设置 → Features → Snippets，右键一个分组导出成 .alfredsnippets 文件，再在这里选它。</p>
+        ${this.st === 'bad' ? '<p class="err">导入失败：这不是 Alfred 导出的片段文件</p>' : ''}`;
+      foot = `<button class="btn" type="button" data-a="close">取消</button><button class="btn primary" type="button" data-a="file">选择 .alfredsnippets 文件…</button>`;
+    }
+    this.host.innerHTML = `<dialog class="pg-dlg is-shown" open aria-labelledby="aTitle"><header class="dlg-head"><h2 id="aTitle">从 Alfred 导入片段</h2><button class="btn icon ghost" type="button" data-a="close" aria-label="关闭">${svg('x')}</button></header><div class="dlg-body">${body}</div><footer class="dlg-foot">${foot}</footer></dialog>`;
+  },
+  click(e) {
+    const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+    if (a === 'go' || a === 'file') {
+      if (a === 'file' && this.st === 'none') logE('弹出系统的打开窗口，只能选 .alfredsnippets；选好后直接导入');
+      if (a === 'file' && this.st === 'bad') { logE('选的文件解析不了：不导入任何东西，写明原因（同上面“选错文件”）'); return; }
+      this.done = true; this.render();
+      setUI.note = this.st === 'found' ? `已从 Alfred 导入 ${this.sel() - 2} 个片段，跳过 2 个已有的；3 个关键词重名，已清空关键词` : '已从 常用回复.alfredsnippets 导入 41 个片段；1 个关键词重名，已清空关键词';
+      setUI.sync();
+    } else if (a === 'close') { if (this.done) { this.done = false; this.render(); logE('关闭；结果同时写在设置“片段备份”一行的说明里'); } else logE('取消：不导入'); }
+  },
+  set(st) { this.st = st; this.done = false; this.render(); logE(''); },
+};
+
+/* ---------- 自动展开 ---------- */
+const term = $('#fTerm');
+term.addEventListener('input', (e) => {
+  if (e.isComposing || e.inputType !== 'insertText') return;
+  const c = term.selectionStart, before = term.value.slice(0, c);
+  const hit = G.snips.filter((s) => s.kw && before.endsWith(s.kw)).sort((a, b) => b.kw.length - a.kw.length)[0];
+  if (!hit) return;
+  const prev = before[before.length - hit.kw.length - 1];
+  if (prev !== undefined && !/[\s\p{P}\p{S}]/u.test(prev)) return logF(`<code>${esc(hit.kw)}</code> 前面紧挨着“${esc(prev)}”，不是开头、空白或标点：不展开`);
+  if (!G.auto) return logF(`打出了 <code>${esc(hit.kw)}</code>，但设置里的自动展开关着：不展开`);
+  if (!G.perm) return logF('没有辅助功能权限：不展开');
+  if (!hit.auto) return logF(`<code>${esc(hit.kw)}</code>（${esc(hit.name)}）没勾“允许自动展开”：不展开`);
+  const { out, cursor } = fill(hit.text), start = c - hit.kw.length;
+  term.setRangeText(out, start, c, 'end');
+  if (cursor >= 0) term.setSelectionRange(start + cursor, start + cursor);
+  hit.uses++;
+  logF(`展开 <code>${esc(hit.kw)}</code> → ${esc(hit.name)}：退格 ${hit.kw.length} 次，粘贴 ${[...out].length} 个字符，随后放回原来的剪切板${cursor >= 0 ? '；光标停在 {cursor} 处' : ''}`);
+  panels.forEach((p) => p.render());
+});
+$('#fPw').addEventListener('input', (e) => { if (G.snips.some((s) => s.kw && e.target.value.endsWith(s.kw))) logF('密码框：系统的安全输入不让读打出的字，不展开'); });
+$('#fClip').addEventListener('input', (e) => { G.clip = e.target.value; panels.forEach((p) => p.render()); });
+$('#fClear').addEventListener('click', () => { term.value = '$ '; term.focus(); term.setSelectionRange(2, 2); logF(''); });
+
+/* ---------- 页面开关 ---------- */
+function syncSwitches() {
+  ['#barAuto', '#fAuto'].forEach((k) => $(k).setAttribute('aria-checked', String(G.auto)));
+  $('#barPerm').setAttribute('aria-checked', String(G.perm));
+  $('#bKey').textContent = `模拟按下片段快捷键（${G.hotkey || '设置里还没录，演示用 ⌥⌘S'}）`;
+}
+['#barAuto', '#fAuto'].forEach((k) => $(k).addEventListener('click', () => { G.auto = !G.auto; renderAll(); }));
+$('#barPerm').addEventListener('click', () => { G.perm = !G.perm; renderAll(); });
+function bindSeg(id, f) { const seg = $('#' + id); seg.addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String(x === b))); f(b.dataset.v); }); }
+bindSeg('themeSeg', (v) => { document.documentElement.dataset.theme = v; renderAll(); });
+bindSeg('styleSeg', (v) => { document.documentElement.dataset.style = v; renderAll(); });
+bindSeg('eSeg', (v) => alf.set(v));
+
+const pA = new Panel($('#hostA'), mkLog('logA'), { filter: 'snip' });
+const pB = new Panel($('#hostB'), mkLog('logB'), { filter: 'all', shown: false });
+document.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => { pA.s.q = b.dataset.try; pA.s.sel = null; pA.render(); pA.q.focus(); }));
+$('#bKey').addEventListener('click', () => {
+  const s = pB.s;
+  if (!s.shown) { Object.assign(s, { shown: true, filter: 'snip', q: '', sel: null }); pB.render(); pB.q.focus(); pB.log('打开面板，停在“片段”分类，搜索框聚焦'); }
+  else if (s.filter !== 'snip') { s.filter = 'snip'; s.sel = null; pB.render(); pB.q.focus(); pB.log(`切到“片段”分类${s.q ? '，搜索框里的字留着' : ''}，搜索框聚焦`); }
+  else pB.hide();
+});
+$('#bHide').addEventListener('click', () => pB.hide());
+$('#bAll').addEventListener('click', () => { Object.assign(pB.s, { shown: true, filter: 'all', sel: null }); pB.render(); pB.log('面板开着，在“全部”'); });
+document.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', () => dlg.open(b.dataset.c, b.dataset.c === 'edit' ? 2 : null)));
+
+dlg.mount($('#hostC')); setUI.mount($('#hostD')); alf.mount($('#hostE'));
+dlg.open('new');
+document.activeElement.blur();
+window.scrollTo(0, 0);
+renderAll();
+
+$('#decList').innerHTML = [
+  ['设置里新开“片段”标签', '放在“记录”后面；片段快捷键、自动展开、新建片段、片段备份都在这里，“记录”只留历史本身的几项。'],
+  ['关键词标签的样子', '等宽小字、片段色的浅底细边，跟在名字后面；允许自动展开的在标签里加一个闪电图标（不单独占位）。搜索词和关键词完全一样时整枚标签换成搜索高亮的底色，前缀命中只高亮前面几个字。'],
+  ['搜索关键词不分大小写', '面板搜索时 HSN 也算和 hsn 完全对上；只有自动展开（以及“不能重名”）区分大小写。'],
+  ['预览与信息栏', '名字大字下面一行“关键词 hsn · 自动展开”；总开关没开时写“自动展开（设置里没打开）”。底部信息栏“关键词”放第一个。内容里的占位符在预览里用品牌色浅底标出来。'],
+  ['片段快捷键的三种情况', '面板隐藏 → 打开并停在“片段”、搜索框清空；开着在别的分类 → 切到“片段”，已打的字留着；已经在“片段” → 隐藏面板（和唤起快捷键一样是开关）。'],
+  ['“片段”分类的样子', '只要在“片段”分类（不只是按片段快捷键打开时），搜索框就换成片段色：放大镜换成书签，描边和聚焦色换成片段色，占位文字“搜索片段名字或关键词…”。精简模式下搜索框里的“片段”标签换成片段色底与片段色字，占位文字照常显示“名字或关键词”；搜索框为空时按 ⌫ 去掉标签回到“全部”（同 M27 规则 7）。'],
+  ['关键词的限制', '最长 32 个字符；没填关键词时“允许自动展开”勾不了，旁边写“先填关键词才能自动展开”。'],
+  ['勾选框是新控件', '应用里原来只有开关（.switch / .sw）。“允许自动展开”和 Alfred 分组用新的 .ck 勾选框，样子照“翻译”标签的单选圆点（细描边，选中品牌色底加白勾）。如果你更想用小开关 .sw，换起来很简单。'],
+  ['关键词互为开头时只提醒', '两个允许自动展开的关键词一个是另一个的开头（hsn / hsnf）时，长的那个永远打不出来；对话框里用琥珀色提醒，不拦着保存。'],
+  ['自动展开的边界', '关键词前一个字符是开头、空白或标点（含符号）才展开；多个关键词同时对上时取最长的。点鼠标、按方向键、换应用时清空记着的字。内存里留最近 64 个字符。'],
+  ['展开后的计数', '自动展开算“用过一次”（使用次数 +1、更新上次使用）；粘贴用的临时剪切板内容不进历史。'],
+  ['辅助功能权限行', '只在“自动展开”开着而且没有权限时出现在开关下面，按钮沿用“前往授权”的写法；有权限时不显示“已授权”。'],
+  ['从 Alfred 导入', '找到本机 Alfred 时默认勾上全部分组；底部按钮写“导入 N 个片段”，左边写已选几个分组。导入完成后对话框里列出被清空关键词的片段，同一句结果也写进设置“片段备份”的说明。Alfred 里的 {cursor} 等直接用，不认识的（{date:short}、{random} 等）原样保留。'],
+  ['导出格式', '导出的 JSON 加上 keyword 与 autoExpand 两个字段，version 升到 2；导入时 version 1 的文件照旧能读。'],
+].map(([t, d]) => `<li><b>${t}</b>：${d}</li>`).join('');
+</script>
+</body>
+</html>

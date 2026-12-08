@@ -64,11 +64,13 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Variant::VT_EMPTY;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::Ime::{IME_CMODE_NATIVE, ImmGetDefaultIMEWnd};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LBUTTON, VK_LWIN, VK_MENU,
-    VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
+    VK_CAPITAL, VK_CONTROL, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{
     GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName,
@@ -85,11 +87,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, HC_ACTION, HICON, HOOKPROC, HWND_MESSAGE, ICONINFO,
     InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
     LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetForegroundWindow,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWS_HOOK_ID, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_CLIPBOARDUPDATE, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    PostThreadMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOWNOACTIVATE,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWS_HOOK_ID,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLIPBOARDUPDATE, WM_IME_CONTROL, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_USER, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, PWSTR, w};
 use xpaste_core::capture::MAX_FLAVOR_BYTES;
@@ -971,9 +974,13 @@ pub fn paste(target: Option<isize>) -> Result<(), PlatformError> {
 
 /// 发 Ctrl 按下、`down`、`up`、Ctrl 松开。
 fn send_ctrl(down: INPUT, up: INPUT) -> Result<(), PlatformError> {
-    let inputs = [key(VK_CONTROL, false), down, up, key(VK_CONTROL, true)];
-    // SAFETY: inputs 是本地数组，cbsize 为单个 INPUT 大小
-    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    send_inputs(&[key(VK_CONTROL, false), down, up, key(VK_CONTROL, true)])
+}
+
+/// 一次 `SendInput` 发出全部按键，没全发出去时报错。
+fn send_inputs(inputs: &[INPUT]) -> Result<(), PlatformError> {
+    // SAFETY: inputs 在调用期间有效，cbsize 为单个 INPUT 大小
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         return Err(PlatformError::Clipboard(format!(
             "模拟按键只发出 {sent}/{} 个：{}",
@@ -986,14 +993,19 @@ fn send_ctrl(down: INPUT, up: INPUT) -> Result<(), PlatformError> {
 
 /// 向前台窗口发 Ctrl+Insert（M26 规则 18）。不用 Ctrl+C：终端里没有选区时 Ctrl+C 是中断。
 pub(crate) fn send_copy() -> Result<(), PlatformError> {
-    // 导航区的 Insert：扫描码与扩展键标志一起带。只带扫描码会被当成小键盘 0（Ctrl+小键盘 0 在浏览器里是重置缩放）
+    send_ctrl(ext_key(VK_INSERT, false), ext_key(VK_INSERT, true))
+}
+
+/// 导航区的键（Insert、方向键等）：扫描码与扩展键标志一起带。只带扫描码会被当成小键盘上的键
+///（Ctrl+小键盘 0 在浏览器里是重置缩放）。
+fn ext_key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     // SAFETY: 纯查询
-    let scan = unsafe { MapVirtualKeyW(u32::from(VK_INSERT.0), MAPVK_VK_TO_VSC) } as u16;
-    let ins = |up: bool| INPUT {
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC) } as u16;
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VK_INSERT,
+                wVk: vk,
                 wScan: scan,
                 dwFlags: if up {
                     KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
@@ -1003,12 +1015,120 @@ pub(crate) fn send_copy() -> Result<(), PlatformError> {
                 ..Default::default()
             },
         },
-    };
-    send_ctrl(ins(false), ins(true))
+    }
 }
 
-/// Alt、Shift、Ctrl、Win 中有没有按着的（M26 规则 18）。
-pub(crate) fn modifiers_down() -> bool {
+/// 发 `n` 次退格，删掉用户打的关键词（M25 规则 14）。注入的按键打字监听不算。
+pub fn send_backspaces(n: usize) -> Result<(), PlatformError> {
+    let inputs: Vec<_> = (0..n)
+        .flat_map(|_| [key(VK_BACK, false), key(VK_BACK, true)])
+        .collect();
+    send_inputs(&inputs)
+}
+
+/// 发 `n` 次左方向键，把光标挪到 `{cursor}` 处（M25 规则 15）。
+pub fn send_left(n: usize) -> Result<(), PlatformError> {
+    let inputs: Vec<_> = (0..n)
+        .flat_map(|_| [ext_key(VK_LEFT, false), ext_key(VK_LEFT, true)])
+        .collect();
+    send_inputs(&inputs)
+}
+
+/// 当前键盘焦点是不是密码框（M25 规则 14，对应 macOS 的安全输入）。前台是本进程时返回 false（调用方另按“self”跳过）。
+/// 先看前台线程的焦点窗口：样式带 `ES_PASSWORD` 的编辑框（`is_password_edit`，不向窗口发消息）；
+/// 再问 UI Automation 焦点元素的 `IsPassword`（浏览器、WPF 等自绘控件靠这个）。任何一步失败都算 false，不挡展开。
+/// 在展开线程上调（不在钩子回调里，也不在界面线程上）；UIA 对象在本次调用里建、用完即放，不缓存、不跨线程；
+/// 超时压到 200 ms，目标应用挂起也不会久等。个别不报告密码属性的应用认不出（待真机验证）。
+pub fn secure_input_on() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GWL_STYLE, GetGUIThreadInfo};
+    // SAFETY: 纯查询；pid、info、类名缓冲区都是本地变量，cbSize 已填。GetClassNameW 只读窗口类，不向窗口发消息
+    let edit = unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        let tid = GetWindowThreadProcessId(fg, Some(&mut pid as *mut u32));
+        if pid == GetCurrentProcessId() {
+            return false;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let mut class = [0u16; 256];
+        GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.is_invalid() && {
+            let len = GetClassNameW(info.hwndFocus, &mut class).max(0) as usize;
+            let style = GetWindowLongW(info.hwndFocus, GWL_STYLE) as u32;
+            crate::is_password_edit(style, &String::from_utf16_lossy(&class[..len]))
+        }
+    };
+    edit || uia_focus_is_password()
+}
+
+/// UI Automation 焦点元素是不是密码框；失败算 false。COM 对象先于 `ComGuard` 释放。
+fn uia_focus_is_password() -> bool {
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomation2};
+    let Some(_com) = ComGuard::init() else {
+        return false;
+    };
+    // SAFETY: 标准 COM 调用；对象都在本线程创建，离开作用域时先于 _com 释放
+    unsafe {
+        let Ok(uia) =
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        else {
+            return false;
+        };
+        // 默认连接超时 2 s、事务超时 20 s，太长；IUIAutomation2 从 Windows 8 起有
+        if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+            let _ = u2.SetConnectionTimeout(200);
+            let _ = u2.SetTransactionTimeout(200);
+        }
+        uia.GetFocusedElement()
+            .and_then(|e| e.CurrentIsPassword())
+            .is_ok_and(|b| b.as_bool())
+    }
+}
+
+/// 前台窗口的输入法是不是开着、处在中文等本地语言模式（M25 规则 14）：组字时打的字母不是最终的字，不展开。
+/// 问前台窗口的默认输入法窗口，每次最多等 50 ms，超时或问不到算 false。
+/// 会跨进程发消息，不要在低层钩子的回调里调。
+pub fn ime_composing_likely() -> bool {
+    /// `IMC_GETCONVERSIONMODE`、`IMC_GETOPENSTATUS`（imm.h，windows crate 没导出）
+    const IMC_GETCONVERSIONMODE: usize = 1;
+    const IMC_GETOPENSTATUS: usize = 5;
+    // SAFETY: 纯查询；前台窗口为空时 ImmGetDefaultIMEWnd 返回空
+    let ime = unsafe { ImmGetDefaultIMEWnd(GetForegroundWindow()) };
+    if ime.is_invalid() {
+        return false;
+    }
+    let ask = |cmd: usize| {
+        let mut out = 0usize;
+        // SAFETY: out 是本地变量；SMTO_ABORTIFHUNG + 50 ms 超时，目标挂起也不会卡住
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                ime,
+                WM_IME_CONTROL,
+                WPARAM(cmd),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                50,
+                Some(&mut out),
+            )
+        };
+        (ok.0 != 0).then_some(out)
+    };
+    ask(IMC_GETOPENSTATUS).is_some_and(|open| open != 0)
+        && ask(IMC_GETCONVERSIONMODE).is_some_and(|m| m as u32 & IME_CMODE_NATIVE.0 != 0)
+}
+
+/// Windows 不给模式 ID。
+pub fn input_mode_id() -> Option<String> {
+    None
+}
+
+/// Alt、Shift、Ctrl、Win 中有没有按着的（M26 规则 18、M25 规则 14）。
+pub fn modifiers_down() -> bool {
     // SAFETY: 纯查询；最高位为 1 表示按着
     [VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN]
         .iter()
@@ -2017,20 +2137,34 @@ pub struct PasteKeyWatch {
 /// 目标应用按下时就读剪切板，贴出去的是那时的内容。回调在钩子线程上来，要很快返回。钩子装不上时返回 None。
 /// 只判断是不是 Ctrl+V，不记录任何按键。
 pub fn watch_paste_key(on_paste: impl Fn(u64) + Send + Sync + 'static) -> Option<PasteKeyWatch> {
-    let (ready_tx, ready) = mpsc::channel();
-    let thread = thread::Builder::new()
-        .name("xpaste-paste-key".into())
-        .spawn(move || {
+    hook_watch(
+        "xpaste-paste-key",
+        "粘贴键",
+        vec![(WH_KEYBOARD_LL, Some(paste_key_hook as HookFn))],
+        move || {
             PASTE_CB.with(|c| {
                 let _ = c.set(Box::new(on_paste));
-            });
-            run_hooks(
-                &[(WH_KEYBOARD_LL, Some(paste_key_hook as HookFn))],
-                ready_tx,
-                "粘贴键",
-            );
+            })
+        },
+    )
+}
+
+/// 起专用线程：先跑 `init`（在线程上放好回调），再 `run_hooks` 装钩子跑消息循环。等就绪最多 500 ms，
+/// 装不上或超时返回 None（丢弃句柄时让线程退出）。
+fn hook_watch(
+    name: &str,
+    label: &'static str,
+    hooks: Vec<(WINDOWS_HOOK_ID, HOOKPROC)>,
+    init: impl FnOnce() + Send + 'static,
+) -> Option<PasteKeyWatch> {
+    let (ready_tx, ready) = mpsc::channel();
+    let thread = thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            init();
+            run_hooks(&hooks, ready_tx, label);
         })
-        .inspect_err(|e| log::warn!("粘贴键监听线程启动失败：{e}"))
+        .inspect_err(|e| log::warn!("{label}监听线程启动失败：{e}"))
         .ok()?;
     let watch = PasteKeyWatch {
         thread: Some(thread),
@@ -2046,7 +2180,7 @@ impl Drop for PasteKeyWatch {
             && !quit_hook_thread(handle)
         {
             // 钩子只做判断、原样放行，留到进程结束也不影响输入
-            log::warn!("粘贴键监听线程没有按时退出，不再等待");
+            log::warn!("键盘监听线程没有按时退出，不再等待");
         }
     }
 }
@@ -2092,6 +2226,202 @@ extern "system" fn paste_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
     }
     // SAFETY: 参数原样交给下一个钩子
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+thread_local! {
+    /// `watch_double_tap` 钩子线程上的回调（只在钩子线程里设置、读）。
+    static TAP_CB: OnceCell<Box<dyn Fn()>> = const { OnceCell::new() };
+    /// 判定状态，和左右 Alt、Ctrl、Shift 六个键是否按着（只在钩子线程里读写）
+    static TAP: std::cell::RefCell<Option<(crate::DoubleTap, [bool; 6])>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 连按两下修饰键的监听句柄（M25 规则 13），丢弃时卸钩；和粘贴键监听是同一种钩子线程。
+pub type DoubleTapWatch = PasteKeyWatch;
+
+/// 连按两下 `key`（Alt、Ctrl 或 Shift，左右算同一个；不支持 Win 键）时调 `on_tap`（第二次按下时）。
+/// 专用线程装低层键盘钩子；注入的按键不算，按住时的自动重复不算新按下，按下别的键作废。
+/// 回调在钩子线程上来，要很快返回。钩子装不上时返回 None。只判断修饰键，不记录任何按键。
+pub fn watch_double_tap(
+    key: xpaste_core::TapMod,
+    on_tap: impl Fn() + Send + Sync + 'static,
+) -> Option<DoubleTapWatch> {
+    hook_watch(
+        "xpaste-double-tap",
+        "连按修饰键",
+        vec![(WH_KEYBOARD_LL, Some(double_tap_hook as HookFn))],
+        move || {
+            TAP_CB.with(|c| {
+                let _ = c.set(Box::new(on_tap));
+            });
+            TAP.with(|t| *t.borrow_mut() = Some((crate::DoubleTap::new(key), [false; 6])));
+        },
+    )
+}
+
+/// 低层键盘钩子：只喂连按判定，事件一律放行。不做耗时的事。
+extern "system" fn double_tap_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    const VKS: [VIRTUAL_KEY; 6] = [
+        VK_LMENU,
+        VK_RMENU,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LSHIFT,
+        VK_RSHIFT,
+    ];
+    if code == HC_ACTION as i32 {
+        // SAFETY: code 为 HC_ACTION 时 lparam 指向系统提供的 KBDLLHOOKSTRUCT，回调期间有效
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let msg = wparam.0 as u32;
+        let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let up = matches!(msg, WM_KEYUP | WM_SYSKEYUP);
+        let fired = (down || up)
+            && !info.flags.contains(LLKHF_INJECTED)
+            && TAP.with(|t| {
+                let mut t = t.borrow_mut();
+                let Some((tap, held)) = t.as_mut() else {
+                    return false;
+                };
+                match VKS.iter().position(|v| u32::from(v.0) == info.vkCode) {
+                    Some(i) => {
+                        held[i] = down;
+                        let m = crate::Mods {
+                            cmd: false,
+                            alt: held[0] || held[1],
+                            ctrl: held[2] || held[3],
+                            shift: held[4] || held[5],
+                        };
+                        tap.mods(m, u64::from(info.time))
+                    }
+                    None => {
+                        if down {
+                            tap.other();
+                        }
+                        false
+                    }
+                }
+            });
+        if fired {
+            TAP_CB.with(|c| {
+                if let Some(f) = c.get() {
+                    f();
+                }
+            });
+        }
+    }
+    // SAFETY: 参数原样交给下一个钩子
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+thread_local! {
+    /// `watch_typing` 钩子线程上的回调（只在钩子线程里设置、读）。
+    static TYPING_CB: OnceCell<Box<dyn Fn(crate::KeyInput)>> = const { OnceCell::new() };
+}
+
+/// 自动展开的打字监听句柄，丢弃时卸钩；和粘贴键监听是同一种钩子线程（M25 规则 14）。
+pub type TypingWatch = PasteKeyWatch;
+
+/// 监听打字（M25 规则 14）：专用线程装低层键盘、鼠标钩子，按键映射成 `KeyInput` 交给 `on_key`，
+/// 鼠标按下、前台是 xPaste 自己的窗口时给 `Reset`。回调在钩子线程上来，要很快返回（超过
+/// LowLevelHooksTimeout 系统会摘掉钩子）。钩子装不上时返回 None。不记录任何按键。
+pub fn watch_typing(
+    on_key: impl Fn(crate::KeyInput) + Send + Sync + 'static,
+) -> Option<TypingWatch> {
+    hook_watch(
+        "xpaste-typing",
+        "打字",
+        vec![
+            (WH_KEYBOARD_LL, Some(typing_key_hook as HookFn)),
+            (WH_MOUSE_LL, Some(typing_mouse_hook as HookFn)),
+        ],
+        move || {
+            TYPING_CB.with(|c| {
+                let _ = c.set(Box::new(on_key));
+            })
+        },
+    )
+}
+
+fn emit_typing(input: crate::KeyInput) {
+    TYPING_CB.with(|c| {
+        if let Some(f) = c.get() {
+            f(input);
+        }
+    });
+}
+
+/// 低层键盘钩子：按下的键映射成 `KeyInput`，事件一律放行。只做映射和回调，不做耗时的事。
+extern "system" fn typing_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        // SAFETY: code 为 HC_ACTION 时 lparam 指向系统提供的 KBDLLHOOKSTRUCT，回调期间有效
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let injected = info.flags.contains(LLKHF_INJECTED);
+        let input = if !injected && foreground_is_own() {
+            crate::KeyInput::Reset
+        } else {
+            // SAFETY: 纯查询；最高位为 1 表示按着
+            let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0;
+            // AltGr 在系统里是 Ctrl+Alt，用它打的字（如德语键盘的 @）不能当成快捷键
+            let alt = down(VK_MENU);
+            let ctrl_or_win = (down(VK_CONTROL) && !alt) || down(VK_LWIN) || down(VK_RWIN);
+            let ch = if injected {
+                None
+            } else {
+                typed_char(info.vkCode, info.scanCode, &down)
+            };
+            crate::windows_key_input(info.vkCode as u16, injected, ctrl_or_win, alt, ch)
+        };
+        emit_typing(input);
+    }
+    // SAFETY: 参数原样交给下一个钩子
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// 这个键在前台窗口的键盘布局下打出的字。低层钩子线程自己的键盘状态不跟着用户输入走，
+/// 按 `GetAsyncKeyState` 拼出 Shift / Ctrl / Alt，Caps Lock 用 `GetKeyState` 的开关位。
+/// `ToUnicodeEx` 带 0x4（不改变键盘状态），死键不会被吞掉；死键、组合出多个字时返回 None。
+fn typed_char(vk: u32, scan: u32, down: &dyn Fn(VIRTUAL_KEY) -> bool) -> Option<char> {
+    let mut state = [0u8; 256];
+    for vk in [VK_SHIFT, VK_CONTROL, VK_MENU] {
+        if down(vk) {
+            state[usize::from(vk.0)] = 0x80;
+        }
+    }
+    // SAFETY: 纯查询
+    if unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0 {
+        state[usize::from(VK_CAPITAL.0)] = 0x01;
+    }
+    let mut buf = [0u16; 4];
+    // SAFETY: 纯查询；GetWindowThreadProcessId 对空窗口返回 0，GetKeyboardLayout(0) 取本线程的布局
+    let n = unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        ToUnicodeEx(vk, scan, &state, &mut buf, 0x4, Some(layout))
+    };
+    let n = usize::try_from(n).ok().filter(|&n| n > 0)?;
+    let mut chars = char::decode_utf16(buf[..n.min(buf.len())].iter().copied());
+    match (chars.next(), chars.next()) {
+        (Some(Ok(c)), None) => Some(c),
+        _ => None,
+    }
+}
+
+/// 低层鼠标钩子：任一键按下给 `Reset`（光标可能挪了），移动、滚动不管，事件一律放行。
+extern "system" fn typing_mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32
+        && matches!(
+            wparam.0 as u32,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        )
+    {
+        emit_typing(crate::KeyInput::Reset);
+    }
+    // SAFETY: 参数原样交给下一个钩子
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// 前台窗口是不是 xPaste 自己的（M25 规则 14）。
+pub fn frontmost_is_self() -> bool {
+    foreground_is_own()
 }
 
 /// 前台窗口属于本进程。

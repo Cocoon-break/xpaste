@@ -225,6 +225,10 @@ pub struct Settings {
     pub pins_hotkey: String,
     /// 退出时保存屏幕上的贴图、下次启动恢复，默认开（M23 规则 9、M15）
     pub restore_pins: bool,
+    /// 打开面板并切到“片段”的全局快捷键；空字符串表示不启用，默认不设（M25 规则 13）。免费功能，不受 Pro 影响
+    pub snippet_hotkey: String,
+    /// 允许自动展开片段关键词的总开关，默认关（M25 规则 14）
+    pub auto_expand: bool,
 }
 
 /// 搅拌机的配方：名字、提示词、是否在杯口显示；`builtin` 是自带配方的键名，自定义的为空
@@ -460,6 +464,8 @@ impl Default for Settings {
             meme_more_open: false,
             pins_hotkey: String::new(),
             restore_pins: true,
+            snippet_hotkey: String::new(),
+            auto_expand: false,
         }
     }
 }
@@ -478,6 +484,31 @@ const MODIFIERS: [&str; 12] = [
     "super",
     "meta",
 ];
+
+/// 片段快捷键可以设成连按两下的修饰键（M25 规则 13）。macOS 的 Option 记作 Alt；Windows 没有 Command。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapMod {
+    Alt,
+    Command,
+    Control,
+    Shift,
+}
+
+/// `Double+Alt` / `Double+Command` / `Double+Control` / `Double+Shift`（不分大小写）是连按两下哪个修饰键；
+/// 别的形式返回 None。这种形式不交给全局快捷键插件，也不和任何组合键冲突（M25 规则 13）。
+pub fn double_tap(s: &str) -> Option<TapMod> {
+    let (d, m) = s.split_once('+')?;
+    if !d.trim().eq_ignore_ascii_case("double") {
+        return None;
+    }
+    match m.trim().to_ascii_lowercase().as_str() {
+        "alt" => Some(TapMod::Alt),
+        "command" => Some(TapMod::Command),
+        "control" => Some(TapMod::Control),
+        "shift" => Some(TapMod::Shift),
+        _ => None,
+    }
+}
 
 fn has_modifier(s: &str) -> bool {
     s.split('+')
@@ -575,6 +606,7 @@ impl Settings {
         self.yield_mixer_hotkey();
         self.yield_meme_hotkey();
         self.yield_edit_hotkey();
+        self.yield_snippet_hotkey();
     }
 
     /// 便签快捷键与别的快捷键冲突时停用它（读出设置时用；不含晾衣绳的版本保存设置时也用，用户看不到这一项）。
@@ -618,7 +650,45 @@ impl Settings {
         }
     }
 
-    /// 改字快捷键与哪个快捷键是同一组合（含表情包）；录屏只在 macOS 上比。
+    /// 片段快捷键与别的快捷键冲突时停用它（读出设置时用）。
+    pub fn yield_snippet_hotkey(&mut self) {
+        if self.snippet_hotkey_clash().is_some() {
+            self.snippet_hotkey.clear();
+        }
+    }
+
+    /// 片段快捷键与哪个快捷键是同一组合（链尾，比前面全部）；Pro 的几个也反过来比片段，Pro 不可用时它们先让位（`commit_settings`）。录屏只在 macOS 上比。
+    fn snippet_hotkey_clash(&self) -> Option<&'static str> {
+        if self.snippet_hotkey.is_empty() {
+            return None;
+        }
+        let key = hotkey_key(&self.snippet_hotkey);
+        [
+            ("唤起", self.hotkey.as_str()),
+            ("截图", self.shot_hotkey.as_str()),
+            (
+                "录屏",
+                if cfg!(target_os = "macos") {
+                    self.rec_hotkey.as_str()
+                } else {
+                    ""
+                },
+            ),
+            ("翻译", self.translate_hotkey.as_str()),
+            ("贴图", self.pins_hotkey.as_str()),
+            ("便签", self.line_hotkey.as_str()),
+            ("传送带", self.belt_hotkey.as_str()),
+            ("退回", self.belt_back_hotkey.as_str()),
+            ("搅拌机", self.mixer_hotkey.as_str()),
+            ("表情包", self.meme_hotkey.as_str()),
+            ("改字", self.edit_hotkey.as_str()),
+        ]
+        .into_iter()
+        .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
+        .map(|(name, _)| name)
+    }
+
+    /// 改字快捷键与哪个快捷键是同一组合（含表情包、片段）；录屏只在 macOS 上比。
     fn edit_hotkey_clash(&self) -> Option<&'static str> {
         if self.edit_hotkey.is_empty() {
             return None;
@@ -642,13 +712,14 @@ impl Settings {
             ("退回", self.belt_back_hotkey.as_str()),
             ("搅拌机", self.mixer_hotkey.as_str()),
             ("表情包", self.meme_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
         .map(|(name, _)| name)
     }
 
-    /// 表情包快捷键与哪个快捷键是同一组合（含搅拌机）；录屏只在 macOS 上比。
+    /// 表情包快捷键与哪个快捷键是同一组合（含搅拌机、片段）；录屏只在 macOS 上比。
     fn meme_hotkey_clash(&self) -> Option<&'static str> {
         if self.meme_hotkey.is_empty() {
             return None;
@@ -671,13 +742,14 @@ impl Settings {
             ("传送带", self.belt_hotkey.as_str()),
             ("退回", self.belt_back_hotkey.as_str()),
             ("搅拌机", self.mixer_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
         .map(|(name, _)| name)
     }
 
-    /// 搅拌机快捷键与哪个快捷键是同一组合（含传送带的两个）；录屏只在 macOS 上比。
+    /// 搅拌机快捷键与哪个快捷键是同一组合（含传送带的两个、片段）；录屏只在 macOS 上比。
     fn mixer_hotkey_clash(&self) -> Option<&'static str> {
         if self.mixer_hotkey.is_empty() {
             return None;
@@ -699,13 +771,14 @@ impl Settings {
             ("便签", self.line_hotkey.as_str()),
             ("传送带", self.belt_hotkey.as_str()),
             ("退回", self.belt_back_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
         .map(|(name, _)| name)
     }
 
-    /// 传送带的某个快捷键与哪个快捷键是同一组合；`back` 为退回键时还要比放上键，放上键不比退回键（让退回键先让出）。
+    /// 传送带的某个快捷键与哪个快捷键是同一组合（含片段）；`back` 为退回键时还要比放上键，放上键不比退回键（让退回键先让出）。
     fn belt_hotkey_clash(&self, k: &str, back: bool) -> Option<&'static str> {
         if k.is_empty() {
             return None;
@@ -726,6 +799,7 @@ impl Settings {
             ("贴图", self.pins_hotkey.as_str()),
             ("便签", self.line_hotkey.as_str()),
             ("传送带", if back { self.belt_hotkey.as_str() } else { "" }),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, c)| !c.is_empty() && hotkey_key(c) == key)
@@ -756,7 +830,7 @@ impl Settings {
         .map(|(name, _)| name)
     }
 
-    /// 便签快捷键与哪个快捷键是同一组合（按唤起、截图、录屏、翻译、贴图的顺序）；录屏只在 macOS 上比。
+    /// 便签快捷键与哪个快捷键是同一组合（按唤起、截图、录屏、翻译、贴图、片段的顺序）；录屏只在 macOS 上比。
     fn line_hotkey_clash(&self) -> Option<&'static str> {
         if self.line_hotkey.is_empty() {
             return None;
@@ -775,6 +849,7 @@ impl Settings {
             ),
             ("翻译", self.translate_hotkey.as_str()),
             ("贴图", self.pins_hotkey.as_str()),
+            ("片段", self.snippet_hotkey.as_str()),
         ]
         .into_iter()
         .find(|(_, k)| !k.is_empty() && hotkey_key(k) == key)
@@ -898,6 +973,15 @@ impl Settings {
         }
         if let Some(name) = self.edit_hotkey_clash() {
             return fail(&format!("改字快捷键不能与{name}快捷键相同"));
+        }
+        if !self.snippet_hotkey.is_empty()
+            && double_tap(&self.snippet_hotkey).is_none()
+            && !has_modifier(&self.snippet_hotkey)
+        {
+            return fail("片段快捷键至少需要包含 Mod 或 Alt");
+        }
+        if let Some(name) = self.snippet_hotkey_clash() {
+            return fail(&format!("片段快捷键不能与{name}快捷键相同"));
         }
         if !matches!(self.edit_mode.as_str(), "local" | "ai") {
             return fail("改字方式只能是先在本机改或直接用 AI");
@@ -1112,6 +1196,10 @@ pub struct RecordSummary {
     pub ocr_state: u8,
     /// 不为 None 即片段，值是列表第二行的摘要（M25 规则 10）；前端按它判断，不看 pinned
     pub snippet_body: Option<String>,
+    /// 片段的关键词（M25 规则 12）；非片段恒为 None
+    pub snippet_keyword: Option<String>,
+    /// 片段是否允许自动展开（M25 规则 14）；非片段恒为 false
+    pub snippet_auto: bool,
     /// 文本、代码的行数（末尾空行不算），精简模式的单行补充用（M27 规则 4）
     pub lines: Option<u32>,
     /// 链接的地址（前 2048 字符）
@@ -1291,9 +1379,57 @@ pub fn snippet_name(raw: &str) -> Result<String, CoreError> {
     Ok(name.into())
 }
 
+/// 片段关键词：去首尾空白，空串 = 没有；不能含空白，最多 32 个字符（M25 规则 12）。
+pub fn snippet_keyword(raw: &str) -> Result<Option<String>, CoreError> {
+    let kw = raw.trim();
+    if kw.is_empty() {
+        return Ok(None);
+    }
+    if kw.chars().any(char::is_whitespace) {
+        return Err(CoreError::InvalidSettings("关键词不能有空格".into()));
+    }
+    if kw.chars().count() > 32 {
+        return Err(CoreError::InvalidSettings(
+            "关键词不能超过 32 个字符".into(),
+        ));
+    }
+    Ok(Some(kw.into()))
+}
+
+/// 导出用的文字片段（M25 规则 11、12）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportedSnippet {
+    pub name: String,
+    pub text: String,
+    pub keyword: Option<String>,
+    pub auto_expand: bool,
+}
+
+/// 片段的关键词与“允许自动展开”（M25 规则 12、14）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SnippetMeta {
+    pub keyword: Option<String>,
+    pub auto_expand: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippet_keyword_rules() {
+        assert_eq!(snippet_keyword("  ").unwrap(), None);
+        assert_eq!(snippet_keyword(" hsn ").unwrap(), Some("hsn".into()));
+        assert_eq!(
+            snippet_keyword("hs n").unwrap_err().to_string(),
+            "关键词不能有空格"
+        );
+        assert_eq!(
+            snippet_keyword(&"a".repeat(33)).unwrap_err().to_string(),
+            "关键词不能超过 32 个字符"
+        );
+        assert!(snippet_keyword(&"字".repeat(32)).is_ok());
+    }
 
     #[test]
     fn line_switch_and_side_defaults_and_tolerance() {
@@ -1932,6 +2068,91 @@ mod tests {
     }
 
     #[test]
+    fn snippet_hotkey_defaults_and_clash() {
+        let s = Settings::default();
+        assert_eq!((s.snippet_hotkey.as_str(), s.auto_expand), ("", false));
+        let mut s = Settings::default();
+        s.snippet_hotkey = s.hotkey.clone();
+        assert_eq!(
+            s.validate().unwrap_err().to_string(),
+            "片段快捷键不能与唤起快捷键相同"
+        );
+        let s = Settings {
+            snippet_hotkey: "S".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.validate().unwrap_err().to_string(),
+            "片段快捷键至少需要包含 Mod 或 Alt"
+        );
+        let mut s = Settings::default();
+        s.snippet_hotkey = s.shot_hotkey.clone();
+        s.disable_clashing_hotkeys();
+        assert_eq!(s.snippet_hotkey, ""); // 升级前已被占用的组合：读出时让位
+        // 与 Pro 快捷键相同：由先校验的 Pro 快捷键报；Pro 不可用时它先让位（commit_settings）
+        for (label, set) in [
+            (
+                "便签",
+                (|s: &mut Settings| s.line_hotkey = "Alt+Shift+K".into()) as fn(&mut Settings),
+            ),
+            ("传送带", |s| s.belt_hotkey = "Alt+Shift+K".into()),
+            ("退回", |s| s.belt_back_hotkey = "Alt+Shift+K".into()),
+            ("搅拌机", |s| s.mixer_hotkey = "Alt+Shift+K".into()),
+            ("表情包", |s| s.meme_hotkey = "Alt+Shift+K".into()),
+            ("改字", |s| s.edit_hotkey = "Alt+Shift+K".into()),
+        ] {
+            let mut s = Settings {
+                snippet_hotkey: "Alt+Shift+K".into(),
+                ..Default::default()
+            };
+            set(&mut s);
+            assert_eq!(
+                s.validate().unwrap_err().to_string(),
+                format!("{label}快捷键不能与片段快捷键相同")
+            );
+        }
+    }
+
+    // 片段快捷键可以是连按两下修饰键（M25 规则 13）：通过校验、不和组合键冲突、读写往返不变
+    #[test]
+    fn snippet_hotkey_double_tap() {
+        assert_eq!(double_tap("Double+Alt"), Some(TapMod::Alt));
+        assert_eq!(double_tap("double + command"), Some(TapMod::Command));
+        assert_eq!(double_tap("Double+Control"), Some(TapMod::Control));
+        assert_eq!(double_tap("Double+Shift"), Some(TapMod::Shift));
+        for s in ["Double+K", "Alt+Shift+V", "Double", "Alt+Alt", ""] {
+            assert_eq!(double_tap(s), None, "{s}");
+        }
+        for k in [
+            "Double+Alt",
+            "Double+Command",
+            "Double+Control",
+            "Double+Shift",
+        ] {
+            let mut s = Settings {
+                snippet_hotkey: k.into(),
+                pins_hotkey: "Alt+Shift+H".into(),
+                line_hotkey: "Alt+Shift+N".into(),
+                ..Default::default()
+            };
+            assert!(s.validate().is_ok(), "{k}");
+            s.disable_clashing_hotkeys();
+            assert_eq!(s.snippet_hotkey, k);
+            let json = serde_json::to_string(&s).unwrap();
+            let (back, _) = Settings::from_json_lenient(&json).unwrap();
+            assert_eq!(back.snippet_hotkey, k);
+        }
+        let s = Settings {
+            snippet_hotkey: "Double+K".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.validate().unwrap_err().to_string(),
+            "片段快捷键至少需要包含 Mod 或 Alt"
+        );
+    }
+
+    #[test]
     fn edit_defaults() {
         let s = Settings::default();
         assert!(s.edit_enabled);
@@ -2347,6 +2568,8 @@ mod tests {
             duration_sec: None,
             ocr_state: ocr_state::TEXT,
             snippet_body: None,
+            snippet_keyword: None,
+            snippet_auto: false,
             lines: None,
             url: None,
             file_count: None,

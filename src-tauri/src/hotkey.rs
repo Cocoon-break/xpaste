@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
@@ -9,7 +10,7 @@ use crate::state::AppState;
 /// 录屏只在 macOS 上做（M24）：Windows 上从不注册录屏快捷键。
 const REC_SUPPORTED: bool = cfg!(target_os = "macos");
 
-/// 十个全局快捷键，空串表示不启用。
+/// 十一个全局快捷键，空串表示不启用。
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
     pub panel: &'a str,
@@ -22,6 +23,7 @@ pub struct Keys<'a> {
     pub mixer: &'a str,
     pub meme: &'a str,
     pub edit: &'a str,
+    pub snippets: &'a str,
 }
 
 impl<'a> Keys<'a> {
@@ -38,6 +40,8 @@ impl<'a> Keys<'a> {
             mixer: s.effective_mixer_hotkey(),
             meme: s.effective_meme_hotkey(),
             edit: s.effective_edit_hotkey(),
+            // 片段快捷键是免费功能，没有总开关（M25 规则 13）
+            snippets: &s.snippet_hotkey,
         }
     }
 }
@@ -87,14 +91,29 @@ pub fn register(app: &AppHandle, k: &Keys) -> Result<(), AppError> {
         !crate::meme::enabled() || k.meme.is_empty() || gs.register(k.meme).map_err(taken).is_ok();
     let edit_ok =
         !edit_enabled() || k.edit.is_empty() || gs.register(k.edit).map_err(taken).is_ok();
+    // 连按两下修饰键不交给全局快捷键插件，另装监听；装不上（没有辅助功能权限）由 `double_tap_needs_perm` 报，不算被占用
+    let snippets_ok = k.snippets.is_empty()
+        || xpaste_core::double_tap(k.snippets).is_some()
+        || gs.register(k.snippets).map_err(taken).is_ok();
+    sync_double_tap(app, k.snippets);
     first_failure([
-        panel_ok, shot_ok, rec_ok, tr_ok, pins_ok, line_ok, belt_ok, mixer_ok, meme_ok, edit_ok,
+        panel_ok,
+        shot_ok,
+        rec_ok,
+        tr_ok,
+        pins_ok,
+        line_ok,
+        belt_ok,
+        mixer_ok,
+        meme_ok,
+        edit_ok,
+        snippets_ok,
     ])
 }
 
-/// 按唤起、截图、录屏、翻译、贴图、便签、传送带、搅拌机、表情包、改字的顺序取第一个没注册上的。
-fn first_failure(ok: [bool; 10]) -> Result<(), AppError> {
-    const ERRS: [fn() -> AppError; 10] = [
+/// 按唤起、截图、录屏、翻译、贴图、便签、传送带、搅拌机、表情包、改字、片段的顺序取第一个没注册上的。
+fn first_failure(ok: [bool; 11]) -> Result<(), AppError> {
+    const ERRS: [fn() -> AppError; 11] = [
         || AppError::HotkeyTaken,
         || AppError::ShotHotkeyTaken,
         || AppError::RecHotkeyTaken,
@@ -105,6 +124,7 @@ fn first_failure(ok: [bool; 10]) -> Result<(), AppError> {
         || AppError::MixerHotkeyTaken,
         || AppError::MemeHotkeyTaken,
         || AppError::EditHotkeyTaken,
+        || AppError::SnippetHotkeyTaken,
     ];
     match ok.iter().position(|&ok| !ok) {
         Some(i) => Err(ERRS[i]()),
@@ -112,7 +132,7 @@ fn first_failure(ok: [bool; 10]) -> Result<(), AppError> {
     }
 }
 
-/// 截图、录屏、翻译、贴图、便签、传送带、搅拌机、表情包、改字快捷键各自是否该注册却没注册上（空串不启用；Windows 上录屏从不注册，
+/// 截图、录屏、翻译、贴图、便签、传送带、搅拌机、表情包、改字、片段快捷键各自是否该注册却没注册上（空串不启用；Windows 上录屏从不注册，
 /// 不含晾衣绳的版本不注册便签、传送带、搅拌机、表情包和改字，不算）。
 #[allow(clippy::too_many_arguments)]
 pub fn unregistered(
@@ -126,7 +146,8 @@ pub fn unregistered(
     mixer: &str,
     meme: &str,
     edit: &str,
-) -> (bool, bool, bool, bool, bool, bool, bool, bool, bool) {
+    snippets: &str,
+) -> (bool, bool, bool, bool, bool, bool, bool, bool, bool, bool) {
     let gs = app.global_shortcut();
     let missing = |s: &str| !s.is_empty() && !gs.is_registered(s);
     (
@@ -139,7 +160,116 @@ pub fn unregistered(
         crate::mixer::enabled() && missing(mixer),
         crate::meme::enabled() && missing(meme),
         edit_enabled() && missing(edit),
+        xpaste_core::double_tap(snippets).is_none() && missing(snippets),
     )
+}
+
+/// 连按两下修饰键的监听（M25 规则 13）
+struct Tap {
+    /// 片段快捷键是连按两下哪个修饰键
+    want: Option<xpaste_core::TapMod>,
+    watch: Option<(xpaste_core::TapMod, xpaste_platform::DoubleTapWatch)>,
+    /// 有线程正在装监听（装的时候不持锁），别的不再重复装
+    installing: bool,
+}
+
+static TAP: Mutex<Tap> = Mutex::new(Tap {
+    want: None,
+    watch: None,
+    installing: false,
+});
+
+fn tap() -> MutexGuard<'static, Tap> {
+    TAP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 片段快捷键是连按两下修饰键时装上监听，换了键就换，不是这种形式时卸掉（M25 规则 13）。
+/// 注册快捷键、拿到辅助功能权限时调；没有权限时装不上，拿到权限后再调就补装上。
+pub fn sync_double_tap(app: &AppHandle, snippets: &str) {
+    let want = xpaste_core::double_tap(snippets);
+    let old = {
+        let mut t = tap();
+        t.want = want;
+        if t.watch.as_ref().map(|w| w.0) == want {
+            return;
+        }
+        t.watch.take()
+    };
+    if let Some((_, old)) = old {
+        // 放锁后在别的线程丢：Windows 上要等钩子线程退出（最多 500 ms），调用方可能是主线程
+        spawn(app, "double-tap-unwatch", move |_| drop(old));
+        log::info!("片段快捷键 停止监听连按修饰键");
+    }
+    if want.is_some() {
+        // macOS 必须在主线程装；Windows 装的时候要等钩子线程就绪，在别的线程装
+        #[cfg(target_os = "macos")]
+        crate::panel::on_main(app, install_double_tap);
+        #[cfg(not(target_os = "macos"))]
+        spawn(app, "double-tap-watch", install_double_tap);
+    }
+}
+
+fn install_double_tap(app: &AppHandle) {
+    let key = {
+        let mut t = tap();
+        let Some(key) = t.want else { return };
+        if t.watch.is_some() || t.installing {
+            return;
+        }
+        t.installing = true;
+        key
+    };
+    let a = app.clone();
+    // 回调在主线程（macOS）或钩子线程（Windows）上来：只投到主线程，不在这里做事、不拿锁
+    let watch =
+        xpaste_platform::watch_double_tap(key, move || crate::panel::on_main(&a, snippets_pressed));
+    let (unwanted, retry) = {
+        let mut t = tap();
+        t.installing = false;
+        match watch {
+            Some(w) if t.want == Some(key) => {
+                t.watch = Some((key, w));
+                log::info!("片段快捷键 开始监听连按修饰键");
+                (None, false)
+            }
+            None => {
+                if xpaste_platform::accessibility_trusted() {
+                    log::warn!("片段快捷键 连按修饰键监听装不上");
+                } else {
+                    log::info!("片段快捷键 连按修饰键跳过 reason=perm");
+                }
+                (None, false)
+            }
+            // 装的这会儿又换了键或不要了：放锁后丢，换了键就再装
+            other => (other, t.want.is_some()),
+        }
+    };
+    drop(unwanted);
+    if retry {
+        install_double_tap(app);
+    }
+}
+
+/// 片段快捷键是连按两下修饰键、却没有辅助功能权限（装不上监听）：设置里提示授权后生效（M25 规则 13）。
+pub fn double_tap_needs_perm(snippets: &str) -> bool {
+    xpaste_core::double_tap(snippets).is_some() && !xpaste_platform::accessibility_trusted()
+}
+
+/// 退出时卸掉连按两下修饰键的监听。
+pub fn unwatch_double_tap() {
+    let old = tap().watch.take();
+    drop(old);
+}
+
+/// 起一个具名线程；起不来时记警告。
+fn spawn(app: &AppHandle, name: &str, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let app = app.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || f(&app))
+    {
+        log::warn!("片段快捷键线程 {name} 启动失败：{e}");
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,6 +284,7 @@ pub enum Role {
     Mixer,
     Meme,
     Edit,
+    Snippets,
 }
 
 /// 触发的快捷键是哪一个（M23 规则 1、M24、M26 规则 18）：按解析后的组合比较；截图、录屏、翻译、贴图为空串时不认。
@@ -171,6 +302,7 @@ pub fn role_of(
     mixer: &str,
     meme: &str,
     edit: &str,
+    snippets: &str,
 ) -> Option<Role> {
     let is = |s: &str| !s.is_empty() && s.parse::<Shortcut>().is_ok_and(|k| k == *pressed);
     if is(panel) {
@@ -193,6 +325,8 @@ pub fn role_of(
         Some(Role::Meme)
     } else if edit_enabled() && is(edit) {
         Some(Role::Edit)
+    } else if is(snippets) {
+        Some(Role::Snippets)
     } else {
         None
     }
@@ -254,6 +388,22 @@ pub fn pins_pressed(app: &AppHandle) {
     }
 }
 
+/// 片段快捷键按下（M25 规则 13）：面板可见且没在隐藏时一律通知面板（录制框聚焦就写入，对话框开着就不动，
+/// 否则切到“片段”或隐藏，由前端按当前分类决定）；淡出途中重新显示、不可见时直接显示，都切到“片段”。主线程调用。
+pub fn snippets_pressed(app: &AppHandle) {
+    use crate::panel::{ToggleAction, Trigger};
+    let action = crate::panel::snippets_action(crate::panel::visible(app), crate::panel::hiding());
+    log::info!("snippets 快捷键按下 {action:?}");
+    match action {
+        ToggleAction::HotkeyPressed => {
+            crate::events::emit_to(app, "panel", crate::events::HOTKEY_PRESSED, "snippets")
+        }
+        ToggleAction::Reshow => crate::panel::show_panel(app, None, Trigger::Snippets),
+        ToggleAction::Show { .. } => crate::panel::show(app, None, Trigger::Snippets),
+        ToggleAction::RequestHide | ToggleAction::Back | ToggleAction::Ignore => {}
+    }
+}
+
 /// 按面板此刻的状态取 `shot_route`。
 fn route_now(app: &AppHandle) -> ShotRoute {
     let (visible, focused) = app.get_webview_window("panel").map_or((false, false), |w| {
@@ -302,6 +452,7 @@ pub fn failure_notice(
     mixer_failed: bool,
     meme_failed: bool,
     edit_failed: bool,
+    snippets_failed: bool,
 ) -> Option<String> {
     let names: Vec<_> = [
         (panel_failed, "唤起"),
@@ -314,6 +465,7 @@ pub fn failure_notice(
         (mixer_failed, "搅拌机"),
         (meme_failed, "表情包"),
         (edit_failed, "改字"),
+        (snippets_failed, "片段"),
     ]
     .into_iter()
     .filter_map(|(failed, name)| failed.then_some(name))
@@ -399,7 +551,11 @@ mod tests {
     #[test]
     fn failure_notice_names_every_taken_hotkey() {
         let tail = "快捷键被其他应用占用，请在设置中更换";
-        let n = |p, s, r| failure_notice(p, s, r, false, false, false, false, false, false, false);
+        let n = |p, s, r| {
+            failure_notice(
+                p, s, r, false, false, false, false, false, false, false, false,
+            )
+        };
         assert_eq!(n(false, false, false), None);
         for (flags, names) in [
             ((true, false, false), "唤起"),
@@ -414,61 +570,61 @@ mod tests {
         }
         assert_eq!(
             failure_notice(
-                false, false, false, true, false, false, false, false, false, false
+                false, false, false, true, false, false, false, false, false, false, false
             ),
             Some(format!("翻译{tail}"))
         );
         assert_eq!(
             failure_notice(
-                true, true, true, true, false, false, false, false, false, false
+                true, true, true, true, false, false, false, false, false, false, false
             ),
             Some(format!("唤起、截图、录屏与翻译{tail}"))
         );
         assert_eq!(
             failure_notice(
-                false, false, false, false, false, true, false, false, false, false
+                false, false, false, false, false, true, false, false, false, false, false
             ),
             Some(format!("便签{tail}"))
         );
         assert_eq!(
             failure_notice(
-                true, true, true, true, false, true, false, false, false, false
+                true, true, true, true, false, true, false, false, false, false, false
             ),
             Some(format!("唤起、截图、录屏、翻译与便签{tail}"))
         );
         assert_eq!(
             failure_notice(
-                false, false, false, false, false, false, true, false, false, false
+                false, false, false, false, false, false, true, false, false, false, false
             ),
             Some(format!("传送带{tail}"))
         );
         assert_eq!(
             failure_notice(
-                false, false, false, false, false, true, true, false, false, false
+                false, false, false, false, false, true, true, false, false, false, false
             ),
             Some(format!("便签与传送带{tail}"))
         );
         assert_eq!(
             failure_notice(
-                false, false, false, false, false, false, true, true, false, false
+                false, false, false, false, false, false, true, true, false, false, false
             ),
             Some(format!("传送带与搅拌机{tail}"))
         );
         assert_eq!(
             failure_notice(
-                false, false, false, false, false, false, false, false, false, true
+                false, false, false, false, false, false, false, false, false, true, false
             ),
             Some(format!("改字{tail}"))
         );
         assert_eq!(
             failure_notice(
-                false, false, false, false, true, false, false, false, false, false
+                false, false, false, false, true, false, false, false, false, false, false
             ),
             Some(format!("贴图{tail}"))
         );
         assert_eq!(
             failure_notice(
-                true, true, true, true, true, false, false, false, false, false
+                true, true, true, true, true, false, false, false, false, false, false
             ),
             Some(format!("唤起、截图、录屏、翻译与贴图{tail}"))
         );
@@ -483,23 +639,23 @@ mod tests {
         let t = "Alt+Shift+T";
         let l = "Alt+Shift+N";
         assert_eq!(
-            role_of(&shot, p, s, r, t, "", l, "", "", "", ""),
+            role_of(&shot, p, s, r, t, "", l, "", "", "", "", ""),
             Some(Role::Shot)
         );
         assert_eq!(
-            role_of(&panel, p, s, r, t, "", l, "", "", "", ""),
+            role_of(&panel, p, s, r, t, "", l, "", "", "", "", ""),
             Some(Role::Panel)
         );
         // Windows 不注册录屏快捷键（REC_SUPPORTED），也就不认
         assert_eq!(
-            role_of(&rec, p, s, r, t, "", l, "", "", "", ""),
+            role_of(&rec, p, s, r, t, "", l, "", "", "", "", ""),
             REC_SUPPORTED.then_some(Role::Rec)
         );
         // 截图、录屏为空串表示不启用：不认
-        assert_eq!(role_of(&shot, p, "", r, t, "", l, "", "", "", ""), None);
-        assert_eq!(role_of(&rec, p, s, "", t, "", l, "", "", "", ""), None);
+        assert_eq!(role_of(&shot, p, "", r, t, "", l, "", "", "", "", ""), None);
+        assert_eq!(role_of(&rec, p, s, "", t, "", l, "", "", "", "", ""), None);
         assert_eq!(
-            role_of(&panel, p, "", "", "", "", "", "", "", "", ""),
+            role_of(&panel, p, "", "", "", "", "", "", "", "", "", ""),
             Some(Role::Panel)
         );
     }
@@ -509,11 +665,11 @@ mod tests {
         let tr = "Alt+Shift+T".parse().unwrap();
         let (p, s, r) = ("CommandOrControl+Shift+V", "Alt+Shift+A", "Alt+Shift+R");
         assert_eq!(
-            role_of(&tr, p, s, r, "alt+shift+t", "", "", "", "", "", ""),
+            role_of(&tr, p, s, r, "alt+shift+t", "", "", "", "", "", "", ""),
             Some(Role::Translate)
         );
         // 为空串表示不启用：不认
-        assert_eq!(role_of(&tr, p, s, r, "", "", "", "", "", "", ""), None);
+        assert_eq!(role_of(&tr, p, s, r, "", "", "", "", "", "", "", ""), None);
         // Windows 上录屏不注册（M24）：翻译用了留着默认值的录屏组合时按翻译认，不能开录屏
         let rec = "Alt+Shift+R".parse().unwrap();
         let want = if cfg!(target_os = "macos") {
@@ -522,7 +678,7 @@ mod tests {
             Role::Translate
         };
         assert_eq!(
-            role_of(&rec, p, s, r, r, "", "", "", "", "", ""),
+            role_of(&rec, p, s, r, r, "", "", "", "", "", "", ""),
             Some(want)
         );
     }
@@ -537,11 +693,11 @@ mod tests {
             "Alt+Shift+T",
         );
         assert_eq!(
-            role_of(&k, p, s, r, t, "alt+shift+h", "", "", "", "", ""),
+            role_of(&k, p, s, r, t, "alt+shift+h", "", "", "", "", "", ""),
             Some(Role::Pins)
         );
         // 默认不设：空串不认
-        assert_eq!(role_of(&k, p, s, r, t, "", "", "", "", "", ""), None);
+        assert_eq!(role_of(&k, p, s, r, t, "", "", "", "", "", "", ""), None);
     }
 
     #[test]
@@ -555,11 +711,11 @@ mod tests {
         );
         // 不含晾衣绳的版本不注册便签，也就不认
         assert_eq!(
-            role_of(&key, p, s, r, t, "", "alt+shift+n", "", "", "", ""),
+            role_of(&key, p, s, r, t, "", "alt+shift+n", "", "", "", "", ""),
             crate::line::enabled().then_some(Role::Line)
         );
         // 为空串表示不启用：不认
-        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", ""), None);
+        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", "", ""), None);
     }
 
     #[test]
@@ -572,10 +728,10 @@ mod tests {
             "Alt+Shift+T",
         );
         assert_eq!(
-            role_of(&key, p, s, r, t, "", "", "alt+shift+b", "", "", ""),
+            role_of(&key, p, s, r, t, "", "", "alt+shift+b", "", "", "", ""),
             crate::belt::enabled().then_some(Role::Belt)
         );
-        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", ""), None);
+        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", "", ""), None);
     }
 
     #[test]
@@ -588,10 +744,10 @@ mod tests {
             "Alt+Shift+T",
         );
         assert_eq!(
-            role_of(&key, p, s, r, t, "", "", "", "alt+shift+m", "", ""),
+            role_of(&key, p, s, r, t, "", "", "", "alt+shift+m", "", "", ""),
             crate::mixer::enabled().then_some(Role::Mixer)
         );
-        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", ""), None);
+        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", "", ""), None);
     }
 
     #[test]
@@ -604,10 +760,10 @@ mod tests {
             "Alt+Shift+T",
         );
         assert_eq!(
-            role_of(&key, p, s, r, t, "", "", "", "", "alt+shift+e", ""),
+            role_of(&key, p, s, r, t, "", "", "", "", "alt+shift+e", "", ""),
             crate::meme::enabled().then_some(Role::Meme)
         );
-        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", ""), None);
+        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", "", ""), None);
     }
 
     #[test]
@@ -620,15 +776,43 @@ mod tests {
             "Alt+Shift+T",
         );
         assert_eq!(
-            role_of(&key, p, s, r, t, "", "", "", "", "", "alt+shift+g"),
+            role_of(&key, p, s, r, t, "", "", "", "", "", "alt+shift+g", ""),
             super::edit_enabled().then_some(Role::Edit)
         );
-        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", ""), None);
+        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", "", ""), None);
+    }
+
+    #[test]
+    fn role_of_snippets() {
+        let key = "Alt+Shift+S".parse().unwrap();
+        let (p, s, r, t) = (
+            "CommandOrControl+Shift+V",
+            "Alt+Shift+A",
+            "Alt+Shift+R",
+            "Alt+Shift+T",
+        );
+        assert_eq!(
+            role_of(&key, p, s, r, t, "", "", "", "", "", "", "alt+shift+s"),
+            Some(Role::Snippets)
+        );
+        // 片段快捷键为空串时不误判
+        assert_eq!(role_of(&key, p, s, r, t, "", "", "", "", "", "", ""), None);
+    }
+
+    #[test]
+    fn failure_notice_names_snippet_hotkey() {
+        let n = failure_notice(
+            false, false, false, false, false, false, false, false, false, false, true,
+        );
+        assert_eq!(
+            n,
+            Some("片段快捷键被其他应用占用，请在设置中更换".to_string())
+        );
     }
 
     #[test]
     fn register_reports_first_failure_in_order() {
-        let kind = |f: [bool; 10]| match first_failure(f) {
+        let kind = |f: [bool; 11]| match first_failure(f) {
             Ok(()) => "ok",
             Err(AppError::HotkeyTaken) => "panel",
             Err(AppError::ShotHotkeyTaken) => "shot",
@@ -640,9 +824,10 @@ mod tests {
             Err(AppError::MixerHotkeyTaken) => "mixer",
             Err(AppError::MemeHotkeyTaken) => "meme",
             Err(AppError::EditHotkeyTaken) => "edit",
+            Err(AppError::SnippetHotkeyTaken) => "snippets",
             Err(_) => "other",
         };
-        assert_eq!(kind([true; 10]), "ok");
+        assert_eq!(kind([true; 11]), "ok");
         // 第 i 个起往后都失败时，报的是第 i 个
         let names = [
             "panel",
@@ -655,9 +840,10 @@ mod tests {
             "mixer",
             "meme",
             "edit",
+            "snippets",
         ];
         for (i, name) in names.iter().enumerate() {
-            let mut f = [true; 10];
+            let mut f = [true; 11];
             f[i..].fill(false);
             assert_eq!(kind(f), *name);
         }
