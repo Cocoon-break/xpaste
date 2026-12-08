@@ -11,7 +11,10 @@ use crate::error::AppError;
 
 pub struct AlfredGroup {
     pub name: String,
+    // 前后缀只给 macOS 的本机扫描（alfred_scan）显示；Windows 只导入 .alfredsnippets，用不到这两个字段
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub prefix: String,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub suffix: String,
     pub items: Vec<SnippetItem>,
 }
