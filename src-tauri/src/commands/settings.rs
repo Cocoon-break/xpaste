@@ -1227,6 +1227,9 @@ pub struct HotkeyStatus {
     meme: bool,
     edit: bool,
     snippets: bool,
+    /// 片段快捷键是连按两下修饰键、却没有辅助功能权限（M25 规则 13）
+    #[serde(rename = "snippetsPerm")]
+    snippets_perm: bool,
 }
 
 #[tauri::command]
@@ -1246,6 +1249,7 @@ pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus
             s.snippet_hotkey.clone(),
         )
     };
+    let snippets_perm = crate::hotkey::double_tap_needs_perm(&snippets);
     let (shot, rec, translate, pins, line, belt, mixer, meme, edit, snippets) =
         crate::hotkey::unregistered(
             &app, &shot, &rec, &tr, &pins, &line, &belt, &mixer, &meme, &edit, &snippets,
@@ -1262,5 +1266,6 @@ pub fn hotkey_status(app: AppHandle, state: State<'_, AppState>) -> HotkeyStatus
         meme,
         edit,
         snippets,
+        snippets_perm,
     }
 }

@@ -69,8 +69,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
-    VK_CAPITAL, VK_CONTROL, VK_INSERT, VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN,
-    VK_SHIFT, VK_V,
+    VK_CAPITAL, VK_CONTROL, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{
     GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName,
@@ -2220,6 +2220,91 @@ extern "system" fn paste_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
             PASTE_CB.with(|c| {
                 if let Some(f) = c.get() {
                     f(seq);
+                }
+            });
+        }
+    }
+    // SAFETY: 参数原样交给下一个钩子
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+thread_local! {
+    /// `watch_double_tap` 钩子线程上的回调（只在钩子线程里设置、读）。
+    static TAP_CB: OnceCell<Box<dyn Fn()>> = const { OnceCell::new() };
+    /// 判定状态，和左右 Alt、Ctrl、Shift 六个键是否按着（只在钩子线程里读写）
+    static TAP: std::cell::RefCell<Option<(crate::DoubleTap, [bool; 6])>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 连按两下修饰键的监听句柄（M25 规则 13），丢弃时卸钩；和粘贴键监听是同一种钩子线程。
+pub type DoubleTapWatch = PasteKeyWatch;
+
+/// 连按两下 `key`（Alt、Ctrl 或 Shift，左右算同一个；不支持 Win 键）时调 `on_tap`（第二次按下时）。
+/// 专用线程装低层键盘钩子；注入的按键不算，按住时的自动重复不算新按下，按下别的键作废。
+/// 回调在钩子线程上来，要很快返回。钩子装不上时返回 None。只判断修饰键，不记录任何按键。
+pub fn watch_double_tap(
+    key: xpaste_core::TapMod,
+    on_tap: impl Fn() + Send + Sync + 'static,
+) -> Option<DoubleTapWatch> {
+    hook_watch(
+        "xpaste-double-tap",
+        "连按修饰键",
+        vec![(WH_KEYBOARD_LL, Some(double_tap_hook as HookFn))],
+        move || {
+            TAP_CB.with(|c| {
+                let _ = c.set(Box::new(on_tap));
+            });
+            TAP.with(|t| *t.borrow_mut() = Some((crate::DoubleTap::new(key), [false; 6])));
+        },
+    )
+}
+
+/// 低层键盘钩子：只喂连按判定，事件一律放行。不做耗时的事。
+extern "system" fn double_tap_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    const VKS: [VIRTUAL_KEY; 6] = [
+        VK_LMENU,
+        VK_RMENU,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LSHIFT,
+        VK_RSHIFT,
+    ];
+    if code == HC_ACTION as i32 {
+        // SAFETY: code 为 HC_ACTION 时 lparam 指向系统提供的 KBDLLHOOKSTRUCT，回调期间有效
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let msg = wparam.0 as u32;
+        let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let up = matches!(msg, WM_KEYUP | WM_SYSKEYUP);
+        let fired = (down || up)
+            && !info.flags.contains(LLKHF_INJECTED)
+            && TAP.with(|t| {
+                let mut t = t.borrow_mut();
+                let Some((tap, held)) = t.as_mut() else {
+                    return false;
+                };
+                match VKS.iter().position(|v| u32::from(v.0) == info.vkCode) {
+                    Some(i) => {
+                        held[i] = down;
+                        let m = crate::Mods {
+                            cmd: false,
+                            alt: held[0] || held[1],
+                            ctrl: held[2] || held[3],
+                            shift: held[4] || held[5],
+                        };
+                        tap.mods(m, u64::from(info.time))
+                    }
+                    None => {
+                        if down {
+                            tap.other();
+                        }
+                        false
+                    }
+                }
+            });
+        if fired {
+            TAP_CB.with(|c| {
+                if let Some(f) = c.get() {
+                    f();
                 }
             });
         }

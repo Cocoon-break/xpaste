@@ -778,6 +778,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { api, .. } if rec::hold_exit(app) => api.prevent_exit(),
             // 贴图平时已延迟存盘（pins::schedule_save，⌘Q、关机不经过这里）；退出请求时再存一次兜底。录制拦下的那次不存（M23 规则 9）
             tauri::RunEvent::ExitRequested { .. } => pins::save(app),
+            tauri::RunEvent::Exit => hotkey::unwatch_double_tap(),
             _ => {}
         });
 }

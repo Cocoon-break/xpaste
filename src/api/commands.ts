@@ -119,6 +119,8 @@ export const hotkeyStatus = () =>
     meme: boolean;
     edit: boolean;
     snippets: boolean;
+    /** 片段快捷键是连按两下修饰键、却没有辅助功能权限（M25 规则 13） */
+    snippetsPerm: boolean;
   }>('hotkey_status');
 
 /** again 为 false 且已有存库译文时直接返回它，不发请求；只有“重新翻译”传 true（M26 规则 4）。 */

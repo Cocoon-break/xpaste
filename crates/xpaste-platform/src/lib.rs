@@ -559,7 +559,7 @@ pub fn copy_selection() -> Result<bool, PlatformError> {
 }
 
 /// 按键那一刻按着的修饰键。`cmd` 在 macOS 是 ⌘，在 Windows 是 Win 键。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mods {
     pub cmd: bool,
     pub ctrl: bool,
@@ -686,6 +686,81 @@ impl PasteArm {
     /// 这次松开算贴出一次时，返回按下那一刻的剪切板序号。
     pub(crate) fn key_up(&mut self, key_is_v: bool) -> Option<u64> {
         if key_is_v { self.armed.take() } else { None }
+    }
+}
+
+/// 连按两下修饰键：第一下最多按住这么久（毫秒）。建议值，真机调（M25 规则 13）
+pub const DOUBLE_TAP_HOLD_MS: u64 = 300;
+/// 连按两下修饰键：第一下松开到第二下按下最多隔这么久（毫秒）。建议值，真机调；前端录制框用同一个值
+pub const DOUBLE_TAP_GAP_MS: u64 = 350;
+
+impl From<xpaste_core::TapMod> for Mods {
+    fn from(k: xpaste_core::TapMod) -> Self {
+        use xpaste_core::TapMod::*;
+        Mods {
+            cmd: k == Command,
+            ctrl: k == Control,
+            shift: k == Shift,
+            alt: k == Alt,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TapPhase {
+    Idle,
+    /// 第一下按下的时刻
+    Down(u64),
+    /// 第一下松开的时刻
+    Up(u64),
+}
+
+/// 连按两下修饰键的判定（M25 规则 13），两端共用：只按着这一个修饰键 → 300 ms 内松开 → 350 ms 内再按下，
+/// 在第二次按下时触发。中间按了别的键（含别的修饰键）、按得太久、间隔太长都作废，从头算。不记是哪些键。
+pub(crate) struct DoubleTap {
+    want: Mods,
+    held: Mods,
+    phase: TapPhase,
+}
+
+impl DoubleTap {
+    pub(crate) fn new(key: xpaste_core::TapMod) -> Self {
+        DoubleTap {
+            want: key.into(),
+            held: Mods::default(),
+            phase: TapPhase::Idle,
+        }
+    }
+
+    /// 修饰键变了：`held` 是此刻按着的修饰键（左右两侧合并），`now` 是事件时刻（毫秒）。
+    /// 没变时（Windows 按住时的自动重复）不改状态。返回 true 表示触发。
+    pub(crate) fn mods(&mut self, held: Mods, now: u64) -> bool {
+        let prev = std::mem::replace(&mut self.held, held);
+        if prev == held {
+            return false;
+        }
+        let none = Mods::default();
+        let (pressed, released) = (
+            prev == none && held == self.want,
+            prev == self.want && held == none,
+        );
+        let (phase, fired) = match self.phase {
+            TapPhase::Up(t) if pressed && now.saturating_sub(t) <= DOUBLE_TAP_GAP_MS => {
+                (TapPhase::Idle, true)
+            }
+            _ if pressed => (TapPhase::Down(now), false),
+            TapPhase::Down(t) if released && now.saturating_sub(t) <= DOUBLE_TAP_HOLD_MS => {
+                (TapPhase::Up(now), false)
+            }
+            _ => (TapPhase::Idle, false),
+        };
+        self.phase = phase;
+        fired
+    }
+
+    /// 按下了修饰键以外的键：作废。
+    pub(crate) fn other(&mut self) {
+        self.phase = TapPhase::Idle;
     }
 }
 
@@ -1059,5 +1134,77 @@ mod tests {
         a.key_down(cmd, true, false, true, || 7);
         a.key_down(cmd, false, false, true, || 8);
         assert_eq!(a.key_up(true), None);
+    }
+
+    // 连按两下修饰键（M25 规则 13）
+    #[test]
+    fn double_tap_fires_on_second_press() {
+        use super::{DOUBLE_TAP_GAP_MS as GAP, DOUBLE_TAP_HOLD_MS as HOLD, DoubleTap};
+        use xpaste_core::TapMod;
+        let none = mods(false, false, false, false);
+        let alt = mods(false, false, false, true);
+        let cmd = mods(true, false, false, false);
+        // 轻点两下：第二次按下时触发一次，松开不再触发
+        let mut t = DoubleTap::new(TapMod::Alt);
+        assert!(!t.mods(alt, 0));
+        assert!(!t.mods(none, 80));
+        assert!(t.mods(alt, 200));
+        assert!(!t.mods(none, 260));
+        // 第三下重新算第一下
+        assert!(!t.mods(alt, 300));
+        // 第二下来得太晚
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 80 + GAP + 1));
+        // 太晚的那下算新的第一下
+        t.mods(none, 80 + GAP + 50);
+        assert!(t.mods(alt, 80 + GAP + 100));
+        // 中间夹了别的键（含按住 ⌥ 打字）
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.other();
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 150));
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        t.other();
+        assert!(!t.mods(alt, 150));
+        // 按住太久
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, HOLD + 1);
+        assert!(!t.mods(alt, HOLD + 50));
+        // ⌥ 之后按 ⌘，或 ⌥ 和 ⌘ 一起按
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(!t.mods(cmd, 150));
+        t.mods(none, 200);
+        assert!(!t.mods(alt, 250));
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(mods(true, false, false, true), 40);
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 150));
+        // 要的是 ⌘：轻点两下 ⌥ 不触发
+        let mut t = DoubleTap::new(TapMod::Command);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(!t.mods(alt, 150));
+        // 左 ⌥ 一下、右 ⌥ 一下：左右算同一个键（调用方合并成同一个 Mods）
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        t.mods(none, 80);
+        assert!(t.mods(alt, 150));
+        // Windows 按住时自动重复的按下：修饰键没变，不算新按下
+        let mut t = DoubleTap::new(TapMod::Alt);
+        t.mods(alt, 0);
+        assert!(!t.mods(alt, 30));
+        t.mods(none, 80);
+        assert!(t.mods(alt, 100));
+        assert!(!t.mods(alt, 130));
+        assert!(!t.mods(alt, 210));
     }
 }

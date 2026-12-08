@@ -51,6 +51,9 @@ pub fn accessibility_granted(app: AppHandle) -> Result<bool, AppError> {
     let ok = xpaste_platform::can_paste(None) == xpaste_platform::PasteBlock::None;
     if ok {
         crate::expand::configure(&app);
+        // 片段快捷键是连按两下修饰键时补装监听（M25 规则 13）
+        let key = app.state::<AppState>().settings().snippet_hotkey.clone();
+        crate::hotkey::sync_double_tap(&app, &key);
     }
     Ok(ok)
 }

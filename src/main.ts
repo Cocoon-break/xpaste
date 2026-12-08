@@ -43,7 +43,7 @@ import {
   canInlinePlay, esc, FILTERS, FL, fmtBytes, fmtDateTime, fmtDur, fmtInt, hl, hlCode, host, isFav, isHttpUrl, isMeme, isSnip, LABEL, rel, truncate, videoChips,
   type Filter,
 } from './format';
-import { hotkeyFromEvent, hotkeyHint, hotkeyLabel } from './hotkey';
+import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, isDoubleTap, tapStep, type Tap } from './hotkey';
 import { keyAction } from './keymap';
 import { alfredHead, alfredNote, copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
 import { ocrLabel, ocrProgressLabel, snippetHTML } from './ocr-label';
@@ -2179,6 +2179,7 @@ function popSel(sel: HTMLSelectElement) {
   return sel;
 }
 for (const sel of [retainIn, recQualityIn, recFpsIn]) popSelect(sel, dlg);
+const DOUBLE_PERM = '双击修饰键需要辅助功能权限，授权后生效';
 const HOTKEY_IDLE = '点击输入框，然后按下新的组合键', OPT_IDLE = '点击输入框后按下新的组合键；按 ⌫ 清空表示不启用';
 let pendingHotkey = '', dlgReturn: HTMLElement | null = null, closeTimer = 0, saving = false;
 
@@ -2211,8 +2212,8 @@ function showStControl(el: HTMLElement) {
 const paintStErr = () => stTabs.forEach((t, j) => t.toggleAttribute('data-err', !!stPanes[j].querySelector('.err:not([hidden])')));
 
 // 截图、录屏、翻译快捷键录制框（M15、M24、M26 规则 18）：同唤起快捷键，另可按不带修饰键的 ⌫ / Delete 清空，表示不启用。
-// idle：不在录制时的说明
-function optHotkey(id: string, idle = OPT_IDLE) {
+// idle：不在录制时的说明；taps：还能录连按两下修饰键（只有片段快捷键，M25 规则 13）
+function optHotkey(id: string, idle = OPT_IDLE, taps = false) {
   const input = $<HTMLInputElement>(`#${id}`), help = $(`#${id}Help`);
   const f = {
     input,
@@ -2235,23 +2236,35 @@ function optHotkey(id: string, idle = OPT_IDLE) {
       fx(input, [{ transform: 'scale(.98)' }, { transform: 'scale(1)' }], { duration: 300, easing: EASE_SPRING });
     },
   };
-  input.addEventListener('focus', () => f.setHelp('请按下组合键，至少包含一个修饰键；⌫ 清空…'));
+  const tapHint = () => (S.platform.os === 'macos' ? '⌥ / ⌘ / ⌃ / ⇧' : 'Alt / Ctrl / Shift');
+  input.addEventListener('focus', () => f.setHelp(taps ? `请按下组合键，或连按两下 ${tapHint()}；⌫ 清空…` : '请按下组合键，至少包含一个修饰键；⌫ 清空…'));
   input.addEventListener('blur', () => f.setHelp(idle));
   recordKeys(input, f.setHelp, f.record, () => {
     f.pending = '';
     input.value = '';
     f.setHelp('已清空，保存后不启用');
-  });
+  }, taps);
   return f;
 }
 // 所有快捷键录制框共用的按键处理；clear 给了就能按不带修饰键的 ⌫ / Delete 清空。
 // 从按下第一个修饰键到全部松开都没收到主键：这组多半已被系统或其他应用的全局快捷键先拿走，网页收不到（M15 交互规则 3）
 const MOD_KEYS = ['Control', 'Meta', 'Shift', 'Alt'];
 let hotkeyGot = false;
-function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record: (h: string) => void, clear?: () => void) {
+// taps：还能录连按两下修饰键（M25 规则 13），单按一下修饰键松开时不报“没收到组合键”
+function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record: (h: string) => void, clear?: () => void, taps = false) {
+  let tap: Tap = null;
+  const tapEv = (e: KeyboardEvent, down: boolean) => ({ down, key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Tab' || e.key === 'Escape') return;
     e.preventDefault();
+    if (taps) {
+      let h: string | null;
+      [tap, h] = tapStep(tap, tapEv(e, true), e.timeStamp, S.platform.os);
+      if (h) {
+        hotkeyGot = true;
+        return record(h);
+      }
+    }
     if (MOD_KEYS.includes(e.key)) {
       if ([e.metaKey, e.ctrlKey, e.altKey, e.shiftKey].filter(Boolean).length === 1) hotkeyGot = false;
       return;
@@ -2266,7 +2279,8 @@ function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record
     record(h);
   });
   input.addEventListener('keyup', (e) => {
-    if (MOD_KEYS.includes(e.key) && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) && !hotkeyGot) help('没收到组合键：可能已被系统或其他应用占用，请换一个');
+    if (taps) [tap] = tapStep(tap, tapEv(e, false), e.timeStamp, S.platform.os);
+    if (MOD_KEYS.includes(e.key) && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) && !hotkeyGot && !tap) help('没收到组合键：可能已被系统或其他应用占用，请换一个');
   });
 }
 const shotKey = optHotkey('shotHotkey'), recKey = optHotkey('recHotkey');
@@ -2278,7 +2292,7 @@ const beltBackKey = optHotkey('beltBackHotkey', '退回上一件：带子往回�
 const memeKey = optHotkey('memeHotkey', '打开空白的表情包制作窗口；面板里选中记录时按 ⌘E 带着它打开');
 const editKey = optHotkey('editHotkey', '框屏幕上的图，或用刚复制的图');
 const mixerKey = optHotkey('mixerHotkey', '打开或关闭搅拌机；面板开着时，把选中的记录放进去');
-const snippetKey = optHotkey('snippetHotkey', '按下直接打开面板的“片段”分类。点击输入框后按下新的组合键；按 ⌫ 清空表示不启用');
+const snippetKey = optHotkey('snippetHotkey', '按下直接打开面板的“片段”分类。点击输入框后按下新的组合键，或连按两下同一个修饰键；按 ⌫ 清空表示不启用', true);
 // 自动展开（M25 规则 14）：开着但没有辅助功能权限时多一行“前往授权”（Windows 不需要，accessibilityGranted 恒为真）
 const autoExpandIn = $<HTMLInputElement>('#autoExpand'), autoPermRow = $('#autoPermRow');
 const paintAutoHelp = () => {
@@ -3297,6 +3311,7 @@ function openSettings() {
     if (h.meme && S.line.available) memeKey.setHelp(taken('表情包'), true);
     if (h.edit && S.line.edit) editKey.setHelp(taken('改字'), true);
     if (h.snippets) snippetKey.setHelp(taken('片段'), true);
+    if (h.snippetsPerm) snippetKey.setHelp(DOUBLE_PERM, true);
   }, (e: AppError) => void info(`读取快捷键状态失败 kind=${e.kind}`));
   shotDir.pending = st.shotDir;
   shotDir.paint();
@@ -3479,9 +3494,12 @@ async function submitSettings() {
       renderSpectrum();
       renderList();
     }
+    // 片段快捷键是连按两下修饰键、却没有辅助功能权限：照样保存，提示授权后生效（M25 规则 13）
+    const needPerm = isDoubleTap(s.snippetHotkey) && !(await accessibilityGranted().catch(() => true));
     closeSettings();
     if (styleChanged) applyStyle(s.panelStyle);
-    toast(styleKept ? '设置已保存；试用已结束，晾衣绳样式没有改' : '设置已保存');
+    if (needPerm) toast(`设置已保存；${DOUBLE_PERM}`, { action: { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message)) } });
+    else toast(styleKept ? '设置已保存；试用已结束，晾衣绳样式没有改' : '设置已保存');
   } catch (e) {
     const err = e as AppError;
     // 快捷键被占用或校验不过（与唤起相同等）写在对应录制框下方；先聚焦再写错误：focus 处理器会改帮助文字
@@ -4296,7 +4314,9 @@ await onHotkeyPressed((role) => {
   // 已在“片段”分类时隐藏面板（同唤起快捷键是开关），否则切到“片段”，保留已打的字
   if (role === 'snippets') {
     const other = hkOpts.find(([f]) => f !== snippetKey && hkOn(f.input));
+    // 录制框聚焦时连按两下修饰键：它自己的 keydown 也录到了同一个值，这里再记一次无妨；别的录制框录不了这种形式，不报相同
     if (hkOn(snippetKey.input)) snippetKey.record(S.settings.snippetHotkey);
+    else if (isDoubleTap(S.settings.snippetHotkey) && (hkOn(hotkeyIn) || other)) return;
     else if (hkOn(hotkeyIn)) setHotkeyHelp('不能与片段快捷键相同', true);
     else if (other) other[0].setHelp(`${other[1]}快捷键不能与片段快捷键相同`, true);
     else if (keepDlgs.some((d) => d.open)) return;

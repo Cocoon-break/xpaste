@@ -1674,6 +1674,79 @@ fn is_v_key(event: &objc2_app_kit::NSEvent) -> bool {
     chars.eq_ignore_ascii_case("v") || (!chars.is_ascii() && event.keyCode() == KVK_ANSI_V)
 }
 
+/// 连按两下修饰键的监听（M25 规则 13）：全局监听加本进程的本地监听，丢弃时都卸掉。
+pub struct DoubleTapWatch {
+    _global: PasteKeyWatch,
+    _local: Option<PasteKeyWatch>,
+}
+
+/// 连按两下 `key` 时调 `on_tap`（第二次按下时）。全局监听收不到发给 xPaste 自己窗口的事件，
+/// 再装一个本地监听，事件原样放行。左右两侧算同一个键；按下别的键作废。只判断修饰键，不记录任何按键。
+/// 必须在主线程调，回调也在主线程上来；没有辅助功能权限或不在主线程时返回 None。
+pub fn watch_double_tap(
+    key: xpaste_core::TapMod,
+    on_tap: impl Fn() + Send + Sync + 'static,
+) -> Option<DoubleTapWatch> {
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+    objc2::MainThreadMarker::new()?;
+    if !accessibility_trusted() {
+        return None;
+    }
+    let tap = std::rc::Rc::new(std::cell::RefCell::new(crate::DoubleTap::new(key)));
+    let on_tap = std::rc::Rc::new(on_tap);
+    let feed = move |event: &NSEvent| {
+        // ⌘ 右左、⇧ 左右、⌥ 左右、⌃ 左右的 keyCode；Caps Lock、Fn 也走 FlagsChanged，当作别的键
+        const MOD_KEYS: [u16; 8] = [54, 55, 56, 60, 58, 61, 59, 62];
+        let mut tap = tap.borrow_mut();
+        let fired = match event.r#type() {
+            NSEventType::FlagsChanged if MOD_KEYS.contains(&event.keyCode()) => {
+                let f = event.modifierFlags();
+                let held = crate::Mods {
+                    cmd: f.contains(NSEventModifierFlags::Command),
+                    ctrl: f.contains(NSEventModifierFlags::Control),
+                    shift: f.contains(NSEventModifierFlags::Shift),
+                    alt: f.contains(NSEventModifierFlags::Option),
+                };
+                tap.mods(held, (event.timestamp() * 1000.0) as u64)
+            }
+            _ => {
+                tap.other();
+                false
+            }
+        };
+        drop(tap);
+        if fired {
+            on_tap();
+        }
+    };
+    let feed = std::rc::Rc::new(feed);
+    let mask = NSEventMask::FlagsChanged | NSEventMask::KeyDown;
+    let f = feed.clone();
+    let global = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit 传来的事件在回调期间有效
+        f(unsafe { event.as_ref() });
+    });
+    let Some(global) = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global) else {
+        log::warn!("连按修饰键全局监听安装失败");
+        return None;
+    };
+    let local = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit 传来的事件在回调期间有效
+        feed(unsafe { event.as_ref() });
+        // 原样交还，不吞掉事件
+        event.as_ptr()
+    });
+    // SAFETY: 处理块总是返回传进来的有效事件
+    let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+    if local.is_none() {
+        log::warn!("连按修饰键本地监听安装失败");
+    }
+    Some(DoubleTapWatch {
+        _global: PasteKeyWatch(global),
+        _local: local.map(PasteKeyWatch),
+    })
+}
+
 /// 自动展开的打字监听句柄，丢弃时卸掉；和粘贴键监听是同一种全局监听（M25 规则 14）。
 pub type TypingWatch = PasteKeyWatch;
 

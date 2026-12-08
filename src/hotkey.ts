@@ -29,7 +29,20 @@ export function hotkeyString(h: Hotkey): string {
   return [h.mod && 'CommandOrControl', h.ctrl && 'Control', h.alt && 'Alt', h.shift && 'Shift', h.key].filter(Boolean).join('+');
 }
 
+// 片段快捷键可以是连按两下修饰键（M25 规则 13）：存成 Double+Alt / Double+Command / Double+Control / Double+Shift
+const DOUBLE = /^\s*double\s*\+\s*(alt|command|control|shift)\s*$/i;
+const TAP_LABEL: Record<string, [string, string]> = { alt: ['⌥', 'Alt'], command: ['⌘', 'Win'], control: ['⌃', 'Ctrl'], shift: ['⇧', 'Shift'] };
+
+export function isDoubleTap(s: string): boolean {
+  return DOUBLE.test(s);
+}
+
 export function hotkeyLabel(s: string, os: PlatformInfo['os']): string {
+  const d = DOUBLE.exec(s);
+  if (d) {
+    const k = TAP_LABEL[d[1].toLowerCase()][os === 'macos' ? 0 : 1];
+    return `${k} ${k}`;
+  }
   const h = parseHotkey(s), mac = os === 'macos';
   // Windows 上 Control 与 CommandOrControl 是同一个键，只显示一次
   return [h.mod && (mac ? '⌘' : 'Ctrl'), h.ctrl && (mac ? '⌃' : !h.mod && 'Ctrl'), h.alt && (mac ? '⌥' : 'Alt'), h.shift && 'Shift', KEY_LABEL[h.key] ?? h.key]
@@ -64,4 +77,29 @@ export function hotkeyHint(e: ModEv, os: PlatformInfo['os']): string {
   const mac = os === 'macos';
   if (mac ? e.meta || e.ctrl || e.alt : e.ctrl || e.alt) return '这个键不能用作快捷键，请换成字母、数字、符号或功能键';
   return mac ? '至少需要包含 ⌘、⌃ 或 ⌥' : '至少需要包含 Ctrl 或 Alt';
+}
+
+/** 连按两下修饰键：第一下最多按住、松开到第二下最多隔多少毫秒。建议值，真机调；与 xpaste-platform 的 DOUBLE_TAP_* 一致 */
+const TAP_HOLD_MS = 300, TAP_GAP_MS = 350;
+/** 录制框里连按的进度：第一下按下或松开的修饰键与时刻 */
+export type Tap = { key: string; up: boolean; t: number } | null;
+export type TapEv = { down: boolean; key: string; ctrl: boolean; meta: boolean; alt: boolean; shift: boolean; repeat: boolean };
+
+/** 按键事件 key → 存的修饰键名；Windows 不支持 Win 键 */
+function tapKey(key: string, os: PlatformInfo['os']): string | null {
+  return ({ Alt: 'Alt', Control: 'Control', Shift: 'Shift', Meta: os === 'macos' ? 'Command' : null } as Record<string, string | null>)[key] ?? null;
+}
+
+/** 片段快捷键录制框（M25 规则 13）：只按着一个修饰键按下 → 300 ms 内松开 → 350 ms 内再按下同一个，第二次按下时得到
+ *  `Double+…`。中间按了别的键（含别的修饰键）、按得太久、间隔太长都作废；按住时的重复按下不改状态。 */
+export function tapStep(st: Tap, e: TapEv, t: number, os: PlatformInfo['os']): [Tap, string | null] {
+  const key = tapKey(e.key, os), n = [e.ctrl, e.meta, e.alt, e.shift].filter(Boolean).length;
+  if (e.down) {
+    if (e.repeat) return [st, null];
+    if (!key || n !== 1) return [null, null];
+    if (st?.key === key && st.up && t - st.t <= TAP_GAP_MS) return [null, `Double+${key}`];
+    return [{ key, up: false, t }, null];
+  }
+  if (key && n === 0 && st?.key === key && !st.up && t - st.t <= TAP_HOLD_MS) return [{ key, up: true, t }, null];
+  return [null, null];
 }

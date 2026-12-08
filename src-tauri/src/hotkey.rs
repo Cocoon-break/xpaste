@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
@@ -90,7 +91,11 @@ pub fn register(app: &AppHandle, k: &Keys) -> Result<(), AppError> {
         !crate::meme::enabled() || k.meme.is_empty() || gs.register(k.meme).map_err(taken).is_ok();
     let edit_ok =
         !edit_enabled() || k.edit.is_empty() || gs.register(k.edit).map_err(taken).is_ok();
-    let snippets_ok = k.snippets.is_empty() || gs.register(k.snippets).map_err(taken).is_ok();
+    // 连按两下修饰键不交给全局快捷键插件，另装监听；装不上（没有辅助功能权限）由 `double_tap_needs_perm` 报，不算被占用
+    let snippets_ok = k.snippets.is_empty()
+        || xpaste_core::double_tap(k.snippets).is_some()
+        || gs.register(k.snippets).map_err(taken).is_ok();
+    sync_double_tap(app, k.snippets);
     first_failure([
         panel_ok,
         shot_ok,
@@ -155,8 +160,116 @@ pub fn unregistered(
         crate::mixer::enabled() && missing(mixer),
         crate::meme::enabled() && missing(meme),
         edit_enabled() && missing(edit),
-        missing(snippets),
+        xpaste_core::double_tap(snippets).is_none() && missing(snippets),
     )
+}
+
+/// 连按两下修饰键的监听（M25 规则 13）
+struct Tap {
+    /// 片段快捷键是连按两下哪个修饰键
+    want: Option<xpaste_core::TapMod>,
+    watch: Option<(xpaste_core::TapMod, xpaste_platform::DoubleTapWatch)>,
+    /// 有线程正在装监听（装的时候不持锁），别的不再重复装
+    installing: bool,
+}
+
+static TAP: Mutex<Tap> = Mutex::new(Tap {
+    want: None,
+    watch: None,
+    installing: false,
+});
+
+fn tap() -> MutexGuard<'static, Tap> {
+    TAP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 片段快捷键是连按两下修饰键时装上监听，换了键就换，不是这种形式时卸掉（M25 规则 13）。
+/// 注册快捷键、拿到辅助功能权限时调；没有权限时装不上，拿到权限后再调就补装上。
+pub fn sync_double_tap(app: &AppHandle, snippets: &str) {
+    let want = xpaste_core::double_tap(snippets);
+    let old = {
+        let mut t = tap();
+        t.want = want;
+        if t.watch.as_ref().map(|w| w.0) == want {
+            return;
+        }
+        t.watch.take()
+    };
+    if let Some((_, old)) = old {
+        // 放锁后在别的线程丢：Windows 上要等钩子线程退出（最多 500 ms），调用方可能是主线程
+        spawn(app, "double-tap-unwatch", move |_| drop(old));
+        log::info!("片段快捷键 停止监听连按修饰键");
+    }
+    if want.is_some() {
+        // macOS 必须在主线程装；Windows 装的时候要等钩子线程就绪，在别的线程装
+        #[cfg(target_os = "macos")]
+        crate::panel::on_main(app, install_double_tap);
+        #[cfg(not(target_os = "macos"))]
+        spawn(app, "double-tap-watch", install_double_tap);
+    }
+}
+
+fn install_double_tap(app: &AppHandle) {
+    let key = {
+        let mut t = tap();
+        let Some(key) = t.want else { return };
+        if t.watch.is_some() || t.installing {
+            return;
+        }
+        t.installing = true;
+        key
+    };
+    let a = app.clone();
+    // 回调在主线程（macOS）或钩子线程（Windows）上来：只投到主线程，不在这里做事、不拿锁
+    let watch =
+        xpaste_platform::watch_double_tap(key, move || crate::panel::on_main(&a, snippets_pressed));
+    let (unwanted, retry) = {
+        let mut t = tap();
+        t.installing = false;
+        match watch {
+            Some(w) if t.want == Some(key) => {
+                t.watch = Some((key, w));
+                log::info!("片段快捷键 开始监听连按修饰键");
+                (None, false)
+            }
+            None => {
+                if xpaste_platform::accessibility_trusted() {
+                    log::warn!("片段快捷键 连按修饰键监听装不上");
+                } else {
+                    log::info!("片段快捷键 连按修饰键跳过 reason=perm");
+                }
+                (None, false)
+            }
+            // 装的这会儿又换了键或不要了：放锁后丢，换了键就再装
+            other => (other, t.want.is_some()),
+        }
+    };
+    drop(unwanted);
+    if retry {
+        install_double_tap(app);
+    }
+}
+
+/// 片段快捷键是连按两下修饰键、却没有辅助功能权限（装不上监听）：设置里提示授权后生效（M25 规则 13）。
+pub fn double_tap_needs_perm(snippets: &str) -> bool {
+    xpaste_core::double_tap(snippets).is_some() && !xpaste_platform::accessibility_trusted()
+}
+
+/// 退出时卸掉连按两下修饰键的监听。
+pub fn unwatch_double_tap() {
+    let old = tap().watch.take();
+    drop(old);
+}
+
+/// 起一个具名线程；起不来时记警告。
+fn spawn(app: &AppHandle, name: &str, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let app = app.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || f(&app))
+    {
+        log::warn!("片段快捷键线程 {name} 启动失败：{e}");
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

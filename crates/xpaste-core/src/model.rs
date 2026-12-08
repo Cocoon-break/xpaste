@@ -485,6 +485,31 @@ const MODIFIERS: [&str; 12] = [
     "meta",
 ];
 
+/// 片段快捷键可以设成连按两下的修饰键（M25 规则 13）。macOS 的 Option 记作 Alt；Windows 没有 Command。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapMod {
+    Alt,
+    Command,
+    Control,
+    Shift,
+}
+
+/// `Double+Alt` / `Double+Command` / `Double+Control` / `Double+Shift`（不分大小写）是连按两下哪个修饰键；
+/// 别的形式返回 None。这种形式不交给全局快捷键插件，也不和任何组合键冲突（M25 规则 13）。
+pub fn double_tap(s: &str) -> Option<TapMod> {
+    let (d, m) = s.split_once('+')?;
+    if !d.trim().eq_ignore_ascii_case("double") {
+        return None;
+    }
+    match m.trim().to_ascii_lowercase().as_str() {
+        "alt" => Some(TapMod::Alt),
+        "command" => Some(TapMod::Command),
+        "control" => Some(TapMod::Control),
+        "shift" => Some(TapMod::Shift),
+        _ => None,
+    }
+}
+
 fn has_modifier(s: &str) -> bool {
     s.split('+')
         .any(|part| MODIFIERS.contains(&part.trim().to_lowercase().as_str()))
@@ -949,7 +974,10 @@ impl Settings {
         if let Some(name) = self.edit_hotkey_clash() {
             return fail(&format!("改字快捷键不能与{name}快捷键相同"));
         }
-        if !self.snippet_hotkey.is_empty() && !has_modifier(&self.snippet_hotkey) {
+        if !self.snippet_hotkey.is_empty()
+            && double_tap(&self.snippet_hotkey).is_none()
+            && !has_modifier(&self.snippet_hotkey)
+        {
             return fail("片段快捷键至少需要包含 Mod 或 Alt");
         }
         if let Some(name) = self.snippet_hotkey_clash() {
@@ -2083,6 +2111,45 @@ mod tests {
                 format!("{label}快捷键不能与片段快捷键相同")
             );
         }
+    }
+
+    // 片段快捷键可以是连按两下修饰键（M25 规则 13）：通过校验、不和组合键冲突、读写往返不变
+    #[test]
+    fn snippet_hotkey_double_tap() {
+        assert_eq!(double_tap("Double+Alt"), Some(TapMod::Alt));
+        assert_eq!(double_tap("double + command"), Some(TapMod::Command));
+        assert_eq!(double_tap("Double+Control"), Some(TapMod::Control));
+        assert_eq!(double_tap("Double+Shift"), Some(TapMod::Shift));
+        for s in ["Double+K", "Alt+Shift+V", "Double", "Alt+Alt", ""] {
+            assert_eq!(double_tap(s), None, "{s}");
+        }
+        for k in [
+            "Double+Alt",
+            "Double+Command",
+            "Double+Control",
+            "Double+Shift",
+        ] {
+            let mut s = Settings {
+                snippet_hotkey: k.into(),
+                pins_hotkey: "Alt+Shift+H".into(),
+                line_hotkey: "Alt+Shift+N".into(),
+                ..Default::default()
+            };
+            assert!(s.validate().is_ok(), "{k}");
+            s.disable_clashing_hotkeys();
+            assert_eq!(s.snippet_hotkey, k);
+            let json = serde_json::to_string(&s).unwrap();
+            let (back, _) = Settings::from_json_lenient(&json).unwrap();
+            assert_eq!(back.snippet_hotkey, k);
+        }
+        let s = Settings {
+            snippet_hotkey: "Double+K".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.validate().unwrap_err().to_string(),
+            "片段快捷键至少需要包含 Mod 或 Alt"
+        );
     }
 
     #[test]
