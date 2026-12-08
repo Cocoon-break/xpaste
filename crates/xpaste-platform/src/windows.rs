@@ -1037,7 +1037,7 @@ pub fn send_left(n: usize) -> Result<(), PlatformError> {
 /// 当前键盘焦点是不是密码框（M25 规则 14，对应 macOS 的安全输入）。前台是本进程时返回 false（调用方另按“self”跳过）。
 /// 先看前台线程的焦点窗口：样式带 `ES_PASSWORD` 的编辑框（`is_password_edit`，不向窗口发消息）；
 /// 再问 UI Automation 焦点元素的 `IsPassword`（浏览器、WPF 等自绘控件靠这个）。任何一步失败都算 false，不挡展开。
-/// 调用方在主线程（STA）上调：UIA 放到临时的 MTA 线程里做，对象在那个线程里建、在那个线程里放，不跨线程；
+/// 在展开线程上调（不在钩子回调里，也不在界面线程上）；UIA 对象在本次调用里建、用完即放，不缓存、不跨线程；
 /// 超时压到 200 ms，目标应用挂起也不会久等。个别不报告密码属性的应用认不出（待真机验证）。
 pub fn secure_input_on() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GWL_STYLE, GetGUIThreadInfo};
@@ -1063,10 +1063,10 @@ pub fn secure_input_on() -> bool {
             crate::is_password_edit(style, &String::from_utf16_lossy(&class[..len]))
         }
     };
-    edit || thread::spawn(uia_focus_is_password).join().unwrap_or(false)
+    edit || uia_focus_is_password()
 }
 
-/// UI Automation 焦点元素是不是密码框；失败算 false。在独立线程上调（MTA），COM 对象用完即放。
+/// UI Automation 焦点元素是不是密码框；失败算 false。COM 对象先于 `ComGuard` 释放。
 fn uia_focus_is_password() -> bool {
     use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomation2};
     let Some(_com) = ComGuard::init() else {

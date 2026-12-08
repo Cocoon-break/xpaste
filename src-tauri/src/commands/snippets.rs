@@ -100,18 +100,18 @@ pub fn plan_import(
             continue;
         }
         if let Some(raw) = it.keyword.take() {
-            let kw = xpaste_core::snippet_keyword(&raw).ok().flatten();
-            match kw {
-                Some(k)
+            // 空白关键词算没有关键词，不清空也不算不合规
+            match xpaste_core::snippet_keyword(&raw) {
+                Ok(None) => {}
+                Ok(Some(k))
                     if !taken.contains(&k)
                         && !have.iter().any(|e| e.keyword.as_deref() == Some(&k)) =>
                 {
                     it.keyword = Some(k);
                 }
-                _ => {
-                    plan.invalid_keywords += u32::from(kw.is_none());
+                r => {
+                    plan.invalid_keywords += u32::from(r.is_err());
                     plan.cleared.push(it.name.clone());
-                    it.auto_expand = false;
                 }
             }
         }
@@ -423,6 +423,20 @@ mod tests {
             (None, false)
         );
         assert_eq!(p.items[1].keyword.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn plan_import_blank_keyword_is_no_keyword() {
+        // 空白关键词算没有关键词：不清空、不算不合规，自动展开去掉
+        let mut x = kit("A", "a", Some("  "));
+        x.auto_expand = true;
+        let p = plan_import(&[x], &[], &[]);
+        assert!(p.cleared.is_empty());
+        assert_eq!(p.invalid_keywords, 0);
+        assert_eq!(
+            (p.items[0].keyword.clone(), p.items[0].auto_expand),
+            (None, false)
+        );
     }
 
     #[test]
