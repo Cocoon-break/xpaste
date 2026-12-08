@@ -1492,8 +1492,6 @@ fn insert_flavors<'a>(
     Ok(writes)
 }
 
-/// 按行里的名字、内容和识别文字重算片段的 `search_text` 与 `py_text`（M25 规则 10）。
-/// 口径与采集一致：内容部分走 `capture::content_search_text`，识别文字与 `set_ocr`、二维码内容与 `set_qr` 的追加方式相同。
 /// 校验并规整片段的关键词与自动展开（M25 规则 12、14）：返回写库的值。
 fn check_meta(
     tx: &Connection,
@@ -1530,6 +1528,8 @@ fn check_meta(
     Ok((kw, meta.auto_expand))
 }
 
+/// 按行里的名字、内容和识别文字重算片段的 `search_text` 与 `py_text`（M25 规则 10）。
+/// 口径与采集一致：内容部分走 `capture::content_search_text`，识别文字与 `set_ocr`、二维码内容与 `set_qr` 的追加方式相同。
 fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
     #[allow(clippy::type_complexity)]
     let (title, text, link_title, paths, ocr_text, qr, keyword): (
