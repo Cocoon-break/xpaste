@@ -143,6 +143,25 @@ def _(pg, t):
     pg.wait_for_timeout(700)
 
 
+@shot('snippet-dialog')
+def _(pg, t):
+    panel(pg, t, '&spectrum=0')
+    pg.click('#tabsBase button[data-f="snip"]')
+    pg.wait_for_timeout(500)
+    row(pg, '查看 hostname').click()
+    pg.keyboard.press('Meta+e')
+    pg.wait_for_timeout(900)
+
+
+@shot('settings-snippets')
+def _(pg, t):
+    panel(pg, t)
+    pg.keyboard.press('Meta+,')
+    pg.wait_for_timeout(600)
+    pg.click('#st-tab-snippets')
+    pg.wait_for_timeout(600)
+
+
 @shot('translate')
 def _(pg, t):
     panel(pg, t, '&spectrum=0')
