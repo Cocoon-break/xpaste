@@ -275,15 +275,19 @@ pub fn pins_pressed(app: &AppHandle) {
     }
 }
 
-/// 片段快捷键按下（M25 规则 13）：面板可见时一律通知面板（录制框聚焦就写入，对话框开着就不动，
-/// 否则切到“片段”或隐藏，由前端按当前分类决定）；不可见时直接显示并切到“片段”。主线程调用。
+/// 片段快捷键按下（M25 规则 13）：面板可见且没在隐藏时一律通知面板（录制框聚焦就写入，对话框开着就不动，
+/// 否则切到“片段”或隐藏，由前端按当前分类决定）；淡出途中重新显示、不可见时直接显示，都切到“片段”。主线程调用。
 pub fn snippets_pressed(app: &AppHandle) {
-    let visible = crate::panel::visible(app);
-    log::info!("snippets 快捷键按下 visible={visible}");
-    if visible {
-        crate::events::emit_to(app, "panel", crate::events::HOTKEY_PRESSED, "snippets");
-    } else {
-        crate::panel::show(app, None, crate::panel::Trigger::Snippets);
+    use crate::panel::{ToggleAction, Trigger};
+    let action = crate::panel::snippets_action(crate::panel::visible(app), crate::panel::hiding());
+    log::info!("snippets 快捷键按下 {action:?}");
+    match action {
+        ToggleAction::HotkeyPressed => {
+            crate::events::emit_to(app, "panel", crate::events::HOTKEY_PRESSED, "snippets")
+        }
+        ToggleAction::Reshow => crate::panel::show_panel(app, None, Trigger::Snippets),
+        ToggleAction::Show { .. } => crate::panel::show(app, None, Trigger::Snippets),
+        ToggleAction::RequestHide | ToggleAction::Ignore => {}
     }
 }
 

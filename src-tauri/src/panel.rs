@@ -414,7 +414,7 @@ pub fn reshow(app: &AppHandle) {
     show_panel(app, None, Trigger::Hotkey);
 }
 
-fn show_panel(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
+pub(crate) fn show_panel(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
     HIDE_REQ.store(0, Ordering::Relaxed);
     FADING.store(0, Ordering::Relaxed);
     on_main(app, move |app| {
@@ -776,6 +776,23 @@ fn hide_pending(req: u64, fading: u64) -> bool {
     req != 0 || fading != 0
 }
 
+/// 此刻有没有待处理的隐藏（见 `hide_pending`）。
+pub fn hiding() -> bool {
+    hide_pending(
+        HIDE_REQ.load(Ordering::Relaxed),
+        FADING.load(Ordering::Relaxed),
+    )
+}
+
+/// 片段快捷键（M25 规则 13）走和唤起快捷键同一套判断：淡出途中重新显示（停在“片段”）、不可见时显示；
+/// 可见且没在隐藏时一律交给前端（`HotkeyPressed`，由前端按录制框、对话框、当前分类决定）。
+pub fn snippets_action(visible: bool, hide_pending: bool) -> ToggleAction {
+    match toggle_action(visible, hide_pending, false, Trigger::Snippets, u64::MAX) {
+        ToggleAction::RequestHide => ToggleAction::HotkeyPressed,
+        a => a,
+    }
+}
+
 /// 以窗口实际可见性为准切换。可见时不直接隐藏，请前端先播淡出再调 `hide_panel`；
 /// 前端失效时由兜底线程隐藏。
 pub fn toggle(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
@@ -793,11 +810,7 @@ pub fn toggle(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
     // 时钟回拨（差为负）当作很久以前隐藏，宁可漏挡一次也不让托盘失灵
     let since = crate::clock::now_ms().saturating_sub(LAST_HIDE_MS.load(Ordering::Relaxed));
     let since = u64::try_from(since).unwrap_or(u64::MAX);
-    let hide_pending = hide_pending(
-        HIDE_REQ.load(Ordering::Relaxed),
-        FADING.load(Ordering::Relaxed),
-    );
-    match toggle_action(visible, hide_pending, keep_visible, trigger, since) {
+    match toggle_action(visible, hiding(), keep_visible, trigger, since) {
         ToggleAction::Show { then_hotkey } => {
             show(app, t0, trigger);
             // 引导中先切到别的应用（面板失焦隐藏）再按快捷键，也算试按成功。
@@ -1087,6 +1100,18 @@ mod tests {
         assert_eq!(toggle_action(false, false, true, Hotkey, 9999), show(true));
         assert_eq!(toggle_action(false, false, true, Tray, 9999), show(false));
     }
+    #[test]
+    fn snippets_hotkey_reshows_while_hiding() {
+        // 淡出途中（Esc / 点外面以后）按片段快捷键：重新显示并停在“片段”，不发给正在隐藏的前端
+        assert_eq!(snippets_action(true, true), ToggleAction::Reshow);
+        // 可见且没在隐藏：交给前端（切到“片段”或隐藏）
+        assert_eq!(snippets_action(true, false), ToggleAction::HotkeyPressed);
+        assert_eq!(
+            snippets_action(false, false),
+            ToggleAction::Show { then_hotkey: false }
+        );
+    }
+
     #[test]
     fn reshow_during_native_fade() {
         assert!(!hide_pending(0, 0));
