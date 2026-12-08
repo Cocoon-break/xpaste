@@ -3491,14 +3491,14 @@ const snipAutoIn = $<HTMLInputElement>('#snipAuto'), snipAutoNote = $('#snipAuto
 const SNIP_NOTE = '搜索名字就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里';
 // text：打开时的内容，提交时没改就不发（改内容会重新识别类型并清掉链接标题）
 let snipFor: { mode: SnipMode; id: number | null; text: string } = { mode: 'new', id: null, text: '' };
-let snipReturn: HTMLElement | null = null, snipTimer = 0, snipSaving = false;
+let snipReturn: HTMLElement | null = null, snipTimer = 0, snipSaving = false, snipOverSettings = false;
 function snipErr(el: HTMLInputElement | HTMLTextAreaElement, err: HTMLElement, msg: string) {
   if (msg) err.textContent = msg;
   err.hidden = !msg;
   el.setAttribute('aria-invalid', String(!!msg));
 }
 // 别的片段的关键词：校验重名、互为开头（后端提交时再校验一遍）
-const snipOthers = () => [...S.records.values()].filter(isSnip).map((r) => ({ id: r.id, name: r.title, kw: r.snippetKeyword, auto: r.snippetAuto }));
+const snipOthers = () => [...S.records.values()].filter((r) => isSnip(r) && !S.removing.has(r.id)).map((r) => ({ id: r.id, name: r.title, kw: r.snippetKeyword, auto: r.snippetAuto }));
 // 关键词边打边校验；没填或有错时勾不了“允许自动展开”，旁边的说明随状态变（M25 规则 12、14）
 function syncSnipKw() {
   const me = snipFor.mode === 'edit' ? snipFor.id : null, others = snipOthers(), v = snipKwIn.value;
@@ -3508,7 +3508,7 @@ function syncSnipKw() {
   snipAutoIn.disabled = !v.trim() || !!err;
   const clash = snipAutoIn.checked && !err ? prefixClash(v, others, me) : null;
   // 从设置里新建时设置就开在下面，不再给“去打开”
-  const note = autoNote(v, err, clash, S.settings.autoExpand, !dlg.classList.contains('is-shown'));
+  const note = autoNote(v, err, clash, S.settings.autoExpand, !snipOverSettings);
   snipAutoNote.className = note.warn ? 'warn2' : '';
   snipAutoNote.innerHTML = note.html;
 }
@@ -3543,6 +3543,7 @@ async function openSnippet(mode: SnipMode, id?: number) {
   snipTextIn.value = text;
   // ponytail: 预览只取到前 200 KB 的超长文字不让改内容，免得保存时截掉后半段；要改再加整段读取
   snipTextIn.readOnly = !!d?.truncated;
+  snipDlg.querySelectorAll<HTMLButtonElement>('[data-ph]').forEach((b) => (b.disabled = snipTextIn.readOnly));
   // 基准取输入框实际的值（CRLF、单独的 CR 已归一成 LF），不然没动内容也算改过，富文本会被冲成纯文本（M25 规则 5）
   snipFor = { mode, id: r?.id ?? null, text: snipTextIn.value };
   snipErr(snipNameIn, snipNameErr, '');
@@ -3551,6 +3552,7 @@ async function openSnippet(mode: SnipMode, id?: number) {
   snipKwIn.value = mode === 'edit' ? (r?.snippetKeyword ?? '') : '';
   snipAutoIn.checked = mode === 'edit' && !!r?.snippetAuto;
   snipAutoRow.hidden = fixed;
+  snipOverSettings = dlg.classList.contains('is-shown');
   $('#snipPhHelp').textContent = phHelp(new Date());
   syncSnipKw();
   clearTimeout(snipTimer);
@@ -3588,7 +3590,9 @@ for (const [el, err] of [[snipNameIn, snipNameErr], [snipTextIn, snipTextErr]] a
   el.addEventListener('input', () => {
     if (!err.hidden && el.value.trim()) snipErr(el, err, '');
   });
-snipKwIn.addEventListener('input', syncSnipKw);
+// 输入法组字时不校验，组完再算（同搜索框）
+snipKwIn.addEventListener('input', (e) => (e as InputEvent).isComposing || syncSnipKw());
+snipKwIn.addEventListener('compositionend', syncSnipKw);
 snipAutoIn.addEventListener('change', syncSnipKw);
 // 占位符按钮：不抢内容框的焦点，点一下插到光标处（替换选中的字）（M25 规则 15）
 snipDlg.addEventListener('mousedown', (e) => {
@@ -3596,7 +3600,7 @@ snipDlg.addEventListener('mousedown', (e) => {
 });
 snipDlg.addEventListener('click', (e) => {
   const t = e.target as Element, ph = t.closest<HTMLElement>('[data-ph]')?.dataset.ph;
-  if (ph && !snipTextIn.readOnly) {
+  if (ph) {
     const r = insertAt(snipTextIn.value, snipTextIn.selectionStart, snipTextIn.selectionEnd, ph);
     snipTextIn.value = r.text;
     snipTextIn.focus();
@@ -3666,7 +3670,10 @@ async function submitSnippet() {
   }
   closeSnippet();
   if (dlg.open) snipNote.textContent = `已新建片段“${name}”，在面板的“片段”分类里`;
-  else toast(mode === 'edit' ? '片段已更新' : mode === 'new' ? `已新建片段“${name}”，搜索这个名字就能找到` : `已存为片段“${name}”，搜索这个名字就能找到`, { icon: 'snip' });
+  else {
+    const find = keyword ? `搜索名字或关键词 ${keyword} 就能找到` : '搜索这个名字就能找到';
+    toast(mode === 'edit' ? '片段已更新' : `${mode === 'new' ? '已新建' : '已存为'}片段“${name}”，${find}`, { icon: 'snip' });
+  }
 }
 $('#stNewSnip').addEventListener('click', () => void openSnippet('new'));
 // 片段备份（M25 规则 11）：系统的保存 / 打开窗口会抢走面板的焦点，期间失焦不隐藏（同选文件夹）；结果写在这一行里
