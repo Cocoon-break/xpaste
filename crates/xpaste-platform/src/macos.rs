@@ -1708,6 +1708,7 @@ pub fn watch_typing(
             crate::mac_key_input(
                 event.keyCode(),
                 f.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control),
+                f.contains(NSEventModifierFlags::Option),
                 &chars,
             )
         };

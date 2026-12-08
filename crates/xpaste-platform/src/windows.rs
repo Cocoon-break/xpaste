@@ -2226,14 +2226,14 @@ extern "system" fn typing_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             // SAFETY: 纯查询；最高位为 1 表示按着
             let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0;
             // AltGr 在系统里是 Ctrl+Alt，用它打的字（如德语键盘的 @）不能当成快捷键
-            let ctrl_or_win =
-                (down(VK_CONTROL) && !down(VK_MENU)) || down(VK_LWIN) || down(VK_RWIN);
+            let alt = down(VK_MENU);
+            let ctrl_or_win = (down(VK_CONTROL) && !alt) || down(VK_LWIN) || down(VK_RWIN);
             let ch = if injected {
                 None
             } else {
                 typed_char(info.vkCode, info.scanCode, &down)
             };
-            crate::windows_key_input(info.vkCode as u16, injected, ctrl_or_win, ch)
+            crate::windows_key_input(info.vkCode as u16, injected, ctrl_or_win, alt, ch)
         };
         emit_typing(input);
     }

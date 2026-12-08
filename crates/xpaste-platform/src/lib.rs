@@ -592,9 +592,11 @@ fn typed_chars(s: impl Iterator<Item = char>) -> KeyInput {
     }
 }
 
-/// macOS 按键（`keyCode`、是否按着 ⌘ 或 ⌃、`characters`）映射成 `KeyInput`（M25 规则 14）。
-pub fn mac_key_input(key_code: u16, cmd_or_ctrl: bool, chars: &str) -> KeyInput {
+/// macOS 按键（`keyCode`、是否按着 ⌘ 或 ⌃、是否按着 ⌥、`characters`）映射成 `KeyInput`（M25 规则 14）。
+/// 带修饰键的退格（⌥⌫ 删词、⌘⌫ 删行）删的不止一个字，记着的字作废；⌥ 打出的字照常算。
+pub fn mac_key_input(key_code: u16, cmd_or_ctrl: bool, alt: bool, chars: &str) -> KeyInput {
     match key_code {
+        51 if cmd_or_ctrl || alt => KeyInput::Reset,
         51 => KeyInput::Backspace,
         // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return、Enter
         123..=126 | 115 | 119 | 116 | 121 | 53 | 48 | 36 | 76 => KeyInput::Reset,
@@ -603,11 +605,19 @@ pub fn mac_key_input(key_code: u16, cmd_or_ctrl: bool, chars: &str) -> KeyInput 
     }
 }
 
-/// Windows 低级键盘钩子的按键（虚拟键码、是否注入、是否按着 Ctrl 或 Win、`ToUnicodeEx` 取到的字）
-/// 映射成 `KeyInput`（M25 规则 14）。注入的按键是我们自己（或别的程序）发的，不算用户打字。
-pub fn windows_key_input(vk: u16, injected: bool, ctrl_or_win: bool, ch: Option<char>) -> KeyInput {
+/// Windows 低级键盘钩子的按键（虚拟键码、是否注入、是否按着 Ctrl 或 Win、是否按着 Alt、
+/// `ToUnicodeEx` 取到的字）映射成 `KeyInput`（M25 规则 14）。注入的按键是我们自己（或别的程序）发的，
+/// 不算用户打字。带修饰键的退格（Ctrl+⌫ 删词、Alt+⌫ 撤销）记着的字作废。
+pub fn windows_key_input(
+    vk: u16,
+    injected: bool,
+    ctrl_or_win: bool,
+    alt: bool,
+    ch: Option<char>,
+) -> KeyInput {
     match vk {
         _ if injected => KeyInput::Ignore,
+        0x08 if ctrl_or_win || alt => KeyInput::Reset,
         0x08 => KeyInput::Backspace,
         // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return
         0x25..=0x28 | 0x24 | 0x23 | 0x21 | 0x22 | 0x1B | 0x09 | 0x0D => KeyInput::Reset,
@@ -690,36 +700,65 @@ mod tests {
     #[test]
     fn mac_key_mapping() {
         use super::{KeyInput, mac_key_input};
-        assert_eq!(mac_key_input(51, false, "\u{7f}"), KeyInput::Backspace);
-        assert_eq!(mac_key_input(123, false, "\u{f702}"), KeyInput::Reset);
-        assert_eq!(mac_key_input(4, true, "h"), KeyInput::Reset); // ⌘H
-        assert_eq!(mac_key_input(4, false, "h"), KeyInput::Chars("h".into()));
-        assert_eq!(mac_key_input(36, false, "\r"), KeyInput::Reset);
-        assert_eq!(mac_key_input(56, false, ""), KeyInput::Ignore);
+        assert_eq!(
+            mac_key_input(51, false, false, "\u{7f}"),
+            KeyInput::Backspace
+        );
+        assert_eq!(
+            mac_key_input(123, false, false, "\u{f702}"),
+            KeyInput::Reset
+        );
+        assert_eq!(mac_key_input(4, true, false, "h"), KeyInput::Reset); // ⌘H
+        assert_eq!(
+            mac_key_input(4, false, false, "h"),
+            KeyInput::Chars("h".into())
+        );
+        assert_eq!(mac_key_input(36, false, false, "\r"), KeyInput::Reset);
+        assert_eq!(mac_key_input(56, false, false, ""), KeyInput::Ignore);
+        // 带修饰键的退格删一个词或一整行，记着的字跟屏幕对不上，作废
+        assert_eq!(mac_key_input(51, true, false, "\u{7f}"), KeyInput::Reset); // ⌘⌫ / ⌃⌫
+        assert_eq!(mac_key_input(51, false, true, "\u{7f}"), KeyInput::Reset); // ⌥⌫
+        // ⌥ 打出的字照常算（⌥2 是 ™，有的布局 ⌥L 是 @）
+        assert_eq!(
+            mac_key_input(19, false, true, "™"),
+            KeyInput::Chars("™".into())
+        );
     }
 
     #[test]
     fn windows_key_mapping() {
+        // 带修饰键的退格：Ctrl+⌫ 删一个词，Alt+⌫ 是撤销，记着的字作废
+        assert_eq!(
+            super::windows_key_input(0x08, false, true, false, None),
+            super::KeyInput::Reset
+        );
+        assert_eq!(
+            super::windows_key_input(0x08, false, false, true, None),
+            super::KeyInput::Reset
+        );
         use super::{KeyInput, windows_key_input};
         assert_eq!(
-            windows_key_input(0x48, true, false, Some('h')),
+            windows_key_input(0x48, true, false, false, Some('h')),
             KeyInput::Ignore
         ); // 注入的按键（我们自己发的）
         assert_eq!(
-            windows_key_input(0x08, false, false, None),
+            windows_key_input(0x08, false, false, false, None),
             KeyInput::Backspace
         );
-        assert_eq!(windows_key_input(0x25, false, false, None), KeyInput::Reset);
         assert_eq!(
-            windows_key_input(0x48, false, true, Some('h')),
+            windows_key_input(0x25, false, false, false, None),
+            KeyInput::Reset
+        );
+        assert_eq!(
+            windows_key_input(0x48, false, true, false, Some('h')),
             KeyInput::Reset
         ); // Ctrl+H
         assert_eq!(
-            windows_key_input(0x10, false, false, None),
+            windows_key_input(0x10, false, false, false, None),
             KeyInput::Ignore
         );
         assert_eq!(
-            windows_key_input(0x48, false, false, Some('h')),
+            windows_key_input(0x48, false, false, false, Some('h')),
             KeyInput::Chars("h".into())
         );
     }
