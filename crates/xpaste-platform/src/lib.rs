@@ -598,8 +598,8 @@ pub fn mac_key_input(key_code: u16, cmd_or_ctrl: bool, alt: bool, chars: &str) -
     match key_code {
         51 if cmd_or_ctrl || alt => KeyInput::Reset,
         51 => KeyInput::Backspace,
-        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return、Enter
-        123..=126 | 115 | 119 | 116 | 121 | 53 | 48 | 36 | 76 => KeyInput::Reset,
+        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return、Enter、向前删除
+        123..=126 | 115 | 119 | 116 | 121 | 53 | 48 | 36 | 76 | 117 => KeyInput::Reset,
         _ if cmd_or_ctrl => KeyInput::Reset,
         _ => typed_chars(chars.chars()),
     }
@@ -619,8 +619,11 @@ pub fn windows_key_input(
         _ if injected => KeyInput::Ignore,
         0x08 if ctrl_or_win || alt => KeyInput::Reset,
         0x08 => KeyInput::Backspace,
-        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return
-        0x25..=0x28 | 0x24 | 0x23 | 0x21 | 0x22 | 0x1B | 0x09 | 0x0D => KeyInput::Reset,
+        // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return；Insert（Shift+Insert 粘贴）、
+        // Delete（删光标后的字，Shift+Delete 剪切）
+        0x25..=0x28 | 0x24 | 0x23 | 0x21 | 0x22 | 0x1B | 0x09 | 0x0D | 0x2D | 0x2E => {
+            KeyInput::Reset
+        }
         // 修饰键本身：Shift / Ctrl / Alt、左右各一的、左右 Win
         0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C => KeyInput::Ignore,
         _ if ctrl_or_win => KeyInput::Reset,
@@ -729,6 +732,10 @@ mod tests {
         // 带修饰键的退格删一个词或一整行，记着的字跟屏幕对不上，作废
         assert_eq!(mac_key_input(51, true, false, "\u{7f}"), KeyInput::Reset); // ⌘⌫ / ⌃⌫
         assert_eq!(mac_key_input(51, false, true, "\u{7f}"), KeyInput::Reset); // ⌥⌫
+        assert_eq!(
+            mac_key_input(117, false, false, "\u{f728}"),
+            KeyInput::Reset
+        ); // 向前删除
         // ⌥ 打出的字照常算（⌥2 是 ™，有的布局 ⌥L 是 @）
         assert_eq!(
             mac_key_input(19, false, true, "™"),
@@ -772,6 +779,17 @@ mod tests {
             windows_key_input(0x48, false, false, false, Some('h')),
             KeyInput::Chars("h".into())
         );
+        // Shift+Insert 粘贴、Shift+Delete 剪切，单按 Delete 删光标后的字：记着的字都对不上屏幕了
+        for alt in [false, true] {
+            assert_eq!(
+                windows_key_input(0x2D, false, false, alt, None),
+                KeyInput::Reset
+            );
+            assert_eq!(
+                windows_key_input(0x2E, false, false, alt, None),
+                KeyInput::Reset
+            );
+        }
     }
 
     #[test]
