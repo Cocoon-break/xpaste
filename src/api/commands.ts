@@ -118,6 +118,7 @@ export const hotkeyStatus = () =>
     mixer: boolean;
     meme: boolean;
     edit: boolean;
+    snippets: boolean;
   }>('hotkey_status');
 
 /** again 为 false 且已有存库译文时直接返回它，不发请求；只有“重新翻译”传 true（M26 规则 4）。 */

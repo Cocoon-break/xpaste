@@ -2277,6 +2277,18 @@ const beltBackKey = optHotkey('beltBackHotkey', '退回上一件：带子往回�
 const memeKey = optHotkey('memeHotkey', '打开空白的表情包制作窗口；面板里选中记录时按 ⌘E 带着它打开');
 const editKey = optHotkey('editHotkey', '框屏幕上的图，或用刚复制的图');
 const mixerKey = optHotkey('mixerHotkey', '打开或关闭搅拌机；面板开着时，把选中的记录放进去');
+const snippetKey = optHotkey('snippetHotkey', '按下直接打开面板的“片段”分类。点击输入框后按下新的组合键；按 ⌫ 清空表示不启用');
+// 自动展开（M25 规则 14）：开着但没有辅助功能权限时多一行“前往授权”（Windows 不需要，accessibilityGranted 恒为真）
+const autoExpandIn = $<HTMLInputElement>('#autoExpand'), autoPermRow = $('#autoPermRow');
+const paintAutoHelp = () => {
+  const n = [...S.records.values()].filter((r) => isSnip(r) && r.snippetAuto && !S.removing.has(r.id)).length;
+  $('#autoExpandHelp').textContent = `在任何应用里打出片段的关键词，立即换成片段内容；只对勾了“允许自动展开”的片段生效（现在 ${n} 个）。打的字只在内存里比对，不保存`;
+};
+async function paintAutoPerm() {
+  const ok = !autoExpandIn.checked || (await accessibilityGranted().catch(() => false));
+  autoPermRow.hidden = ok || !autoExpandIn.checked;
+}
+autoExpandIn.addEventListener('change', () => void paintAutoPerm());
 
 // “Pro”标签（只在含晾衣绳的版本里显示）：状态行、联网激活、设备满员时解绑、购买入口、在本机停用。
 // 出错写在输入框下方（提示条会被设置框盖住）
@@ -3232,6 +3244,10 @@ function openSettings() {
   for (const i of editModeEl.querySelectorAll('input')) i.checked = i.value === draftEditMode;
   paintEditClearErr();
   mixerKey.reset(st.mixerHotkey);
+  snippetKey.reset(st.snippetHotkey);
+  autoExpandIn.checked = st.autoExpand;
+  paintAutoHelp();
+  void paintAutoPerm();
   mixerOnIn.checked = st.mixerEnabled;
   draftRecipes = st.mixerRecipes;
   recipes.reset();
@@ -3279,6 +3295,7 @@ function openSettings() {
     if (h.mixer && S.line.available) mixerKey.setHelp(taken('搅拌机'), true);
     if (h.meme && S.line.available) memeKey.setHelp(taken('表情包'), true);
     if (h.edit && S.line.edit) editKey.setHelp(taken('改字'), true);
+    if (h.snippets) snippetKey.setHelp(taken('片段'), true);
   }, (e: AppError) => void info(`读取快捷键状态失败 kind=${e.kind}`));
   shotDir.pending = st.shotDir;
   shotDir.paint();
@@ -3389,6 +3406,7 @@ function recordHotkey(h: string) {
 const grantScreenCapture = () => void requestScreenCapture().then(hide, (err: AppError) => toast(err.message));
 permBtn.addEventListener('click', () => void requestAccessibility().then(hide, (err: AppError) => toast(err.message)));
 $('#shotPermBtn').addEventListener('click', grantScreenCapture);
+$('#autoPermBtn').addEventListener('click', () => void requestAccessibility().then(hide, (err: AppError) => toast(err.message)));
 form.addEventListener('submit', (e) => {
   e.preventDefault();
   void submitSettings();
@@ -3425,6 +3443,7 @@ async function submitSettings() {
     memeEnabled: memeOnIn.checked, memeHotkey: memeKey.pending, memeImageProvider: memeProvider, memeImageFormat: memeFormat,
     memeImageBaseUrl: memeUrlIn.value.trim(), memeImageApiKey: memeKeyIn.value, memeImageModel: memeModelIn.value.trim(),
     editEnabled: editOnIn.checked, editHotkey: editKey.pending, editMode: draftEditMode,
+    snippetHotkey: snippetKey.pending, autoExpand: autoExpandIn.checked,
   });
   saving = true;
   try {
@@ -3470,7 +3489,7 @@ async function submitSettings() {
       showStControl(hotkeyIn);
       setHotkeyHelp(err.message, true);
     } else if (at) {
-      const f = { shotHotkey: shotKey, recHotkey: recKey, trHotkey: trKey, pinsHotkey: pinsKey, lineHotkey: lineKey, beltHotkey: beltKey, beltBackHotkey: beltBackKey, mixerHotkey: mixerKey, memeHotkey: memeKey, editHotkey: editKey }[at];
+      const f = { shotHotkey: shotKey, recHotkey: recKey, trHotkey: trKey, pinsHotkey: pinsKey, lineHotkey: lineKey, beltHotkey: beltKey, beltBackHotkey: beltBackKey, mixerHotkey: mixerKey, memeHotkey: memeKey, editHotkey: editKey, snippetHotkey: snippetKey }[at];
       showStControl(f.input);
       f.setHelp(err.message, true);
     } else toast(err.message);
@@ -3488,7 +3507,7 @@ const snipDlg = $<HTMLDialogElement>('#snippet'), snipNameIn = $<HTMLInputElemen
 const snipNameErr = $('#snipNameErr'), snipTextErr = $('#snipTextErr'), snipTextField = $('#snipTextField'), snipNote = $('#snipNote');
 const snipKwIn = $<HTMLInputElement>('#snipKw'), snipKwErr = $('#snipKwErr'), snipKwHelp = $('#snipKwHelp');
 const snipAutoIn = $<HTMLInputElement>('#snipAuto'), snipAutoNote = $('#snipAutoNote'), snipAutoRow = $('#snipAutoRow');
-const SNIP_NOTE = '搜索名字就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里';
+const SNIP_NOTE = snipNote.textContent!;
 // text：打开时的内容，提交时没改就不发（改内容会重新识别类型并清掉链接标题）
 let snipFor: { mode: SnipMode; id: number | null; text: string } = { mode: 'new', id: null, text: '' };
 let snipReturn: HTMLElement | null = null, snipTimer = 0, snipSaving = false, snipOverSettings = false;
@@ -3831,6 +3850,8 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
   win.dataset.shown = 'true';
   q.value = '';
   q.focus();
+  // 片段快捷键唤起：停在“片段”分类，搜索框清空（M25 规则 13）
+  if (trigger === 'snippets') setFilter('snip', true);
   // 隐藏期间不刷新相对时间与分组，唤起时补一次。启动后第一次唤起与之后一样即时：列表在启动时已渲染好，
   // 不再播 720 ms 首次编排（原型的首次编排让列表晚 260 ms 才出现，像“先空白再加载”）
   // 空查询同步完成，runSearch 里已按当前宽度与时刻重绘频谱；这里只让光束直接落位、不滑
@@ -4019,9 +4040,18 @@ await attachConsole();
 await onPanelShown(({ t0, trigger }) => shown(t0, trigger));
 await onPanelHidden(hidden);
 await onPanelHideRequested(hide);
-await onRecordAdded((s) => handlers.added(s));
-await onRecordUpdated((s) => handlers.updated(s));
-await onRecordsRemoved((ids) => handlers.removed(ids));
+await onRecordAdded((s) => {
+  handlers.added(s);
+  if (dlg.open) paintAutoHelp();
+});
+await onRecordUpdated((s) => {
+  handlers.updated(s);
+  if (dlg.open) paintAutoHelp();
+});
+await onRecordsRemoved((ids) => {
+  handlers.removed(ids);
+  if (dlg.open) paintAutoHelp();
+});
 // 面板翻译的增量（截图翻译的 id 为 null）；只接进行中的那条，结果先于最后一段到达时不把完成态改回翻译中
 await onTranslateDelta(({ id, lang, engine, text }) => {
   if (id === null || trs.get(id)?.state !== 'busy' || staleDelta(engine, trReq.get(id)?.want)) return;
@@ -4134,12 +4164,25 @@ await onShotNeedPermission(({ pane, mode }) =>
 // 只认面板有焦点时的按键：失焦时后端不发到这里，这里再防一道
 const hkOn = (el: Element) => document.activeElement === el && document.hasFocus();
 const hkOpts = [[shotKey, '截图', 'shot'], [recKey, '录屏', 'rec'], [trKey, '翻译', 'translate'], [pinsKey, '贴图', 'pins'], [lineKey, '便签', 'line'], [beltKey, '传送带', 'belt'],
-  [beltBackKey, '退回', 'beltBack'], [mixerKey, '搅拌机', 'mixer'], [memeKey, '表情包', 'meme'], [editKey, '改字', 'edit']] as const;
+  [beltBackKey, '退回', 'beltBack'], [mixerKey, '搅拌机', 'mixer'], [memeKey, '表情包', 'meme'], [editKey, '改字', 'edit'], [snippetKey, '片段', 'snippets']] as const;
 await onHotkeyPressed((role) => {
   // 被自己的全局快捷键拦下的组合也算收到了主键，松开修饰键时不报“没收到组合键”
   hotkeyGot = true;
-  // 片段快捷键（M25 规则 13）：设置里还没有它的录制框，先不认
-  if (role === 'snippets') return;
+  // 片段快捷键（M25 规则 13）：面板可见时后端发到这里。录制框聚焦时写入或提示冲突；设置、确认框、片段对话框开着时不动；
+  // 已在“片段”分类时隐藏面板（同唤起快捷键是开关），否则切到“片段”，保留已打的字
+  if (role === 'snippets') {
+    const other = hkOpts.find(([f]) => f !== snippetKey && hkOn(f.input));
+    if (hkOn(snippetKey.input)) snippetKey.record(S.settings.snippetHotkey);
+    else if (hkOn(hotkeyIn)) setHotkeyHelp('不能与片段快捷键相同', true);
+    else if (other) other[0].setHelp(`${other[1]}快捷键不能与片段快捷键相同`, true);
+    else if (keepDlgs.some((d) => d.open)) return;
+    else if (S.filter === 'snip') hide();
+    else {
+      setFilter('snip', true);
+      q.focus();
+    }
+    return;
+  }
   if (role !== 'panel') {
     const [self, name] = hkOpts.find((o) => o[2] === role)!;
     const other = hkOpts.find(([f]) => f !== self && hkOn(f.input));

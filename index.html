@@ -162,6 +162,7 @@
         <div class="st-tabs" role="tablist" aria-label="设置分类" id="stTabs">
           <button type="button" role="tab" id="st-tab-general" aria-controls="st-general" aria-selected="true">通用</button>
           <button type="button" role="tab" id="st-tab-records" aria-controls="st-records" aria-selected="false" tabindex="-1">记录</button>
+          <button type="button" role="tab" id="st-tab-snippets" aria-controls="st-snippets" aria-selected="false" tabindex="-1">片段</button>
           <button type="button" role="tab" id="st-tab-search" aria-controls="st-search" aria-selected="false" tabindex="-1">搜索</button>
           <button type="button" role="tab" id="st-tab-shot" aria-controls="st-shot" aria-selected="false" tabindex="-1">截图</button>
           <button type="button" role="tab" id="st-tab-rec" class="os-mac" aria-controls="st-rec" aria-selected="false" tabindex="-1">录屏</button>
@@ -241,16 +242,30 @@
               <label class="switch"><span><b>跳过密码管理器与敏感内容</b><small>来自密码管理器或被标记为敏感的内容不会被记录</small></span><input type="checkbox" id="sensitive" name="sensitive" checked></label>
             </div>
             <div class="line" style="--i:3">
-              <span><b>片段</b><small id="snipNote" aria-live="polite">搜索名字就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里</small></span>
-              <button class="btn sm" type="button" id="stNewSnip"><span data-icon="plus"></span>新建片段…</button>
-            </div>
-            <div class="line" style="--i:4">
-              <span><b>片段备份</b><small id="snipIoNote" aria-live="polite">导出成一个文件，换电脑或重装后导入</small></span>
-              <span class="btns"><button class="btn sm" type="button" id="snipImportBtn">导入…</button><button class="btn sm" type="button" id="snipExportBtn">导出…</button></span>
-            </div>
-            <div class="line" style="--i:5">
               <span><b>历史记录</b><small id="clearNote" aria-live="polite">置顶记录与片段会保留</small></span>
               <button class="btn sm" type="button" id="clearBtn">清空历史…</button>
+            </div>
+          </section>
+          <section class="dlg-body" role="tabpanel" id="st-snippets" aria-labelledby="st-tab-snippets" inert>
+            <div class="field" style="--i:0">
+              <label for="snippetHotkey">片段快捷键</label>
+              <input id="snippetHotkey" readonly autocomplete="off" spellcheck="false" placeholder="未启用" aria-describedby="snippetHotkeyHelp">
+              <p class="help" id="snippetHotkeyHelp">按下直接打开面板的“片段”分类。点击输入框后按下新的组合键；按 ⌫ 清空表示不启用</p>
+            </div>
+            <div class="switches" style="--i:1">
+              <label class="switch"><span><b>自动展开</b><small id="autoExpandHelp"></small></span><input type="checkbox" id="autoExpand"></label>
+              <div class="line perm" id="autoPermRow" hidden>
+                <span><b>辅助功能权限</b><small>自动展开要靠它删掉打出的关键词、再粘贴内容；没授权时不会展开</small></span>
+                <button class="btn sm" type="button" id="autoPermBtn">前往授权</button>
+              </div>
+            </div>
+            <div class="line" style="--i:2">
+              <span><b>片段</b><small id="snipNote" aria-live="polite">搜索名字或关键词就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里</small></span>
+              <button class="btn sm" type="button" id="stNewSnip"><span data-icon="plus"></span>新建片段…</button>
+            </div>
+            <div class="line" style="--i:3">
+              <span><b>片段备份</b><small id="snipIoNote" aria-live="polite">导出成一个文件，换电脑或重装后导入；也能导入 Alfred 的片段</small></span>
+              <span class="btns"><button class="btn sm" type="button" id="snipImportBtn">导入…</button><button class="btn sm" type="button" id="snipExportBtn">导出…</button><button class="btn sm" type="button" id="alfredBtn">从 Alfred 导入…</button></span>
             </div>
           </section>
           <section class="dlg-body" role="tabpanel" id="st-search" aria-labelledby="st-tab-search" inert>
