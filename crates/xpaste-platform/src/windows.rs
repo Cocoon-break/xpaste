@@ -2102,6 +2102,16 @@ fn foreground_is_own() -> bool {
 }
 
 /// Windows 屏幕没有刘海。
+/// Windows 上托盘菜单的循环照常转发快捷键消息，菜单开着时快捷键本来就当场生效，不用留菜单（M17 规则 7）。
+pub fn hold_menus() {}
+
+/// 冻结完关掉开着的托盘菜单（M17 规则 7），否则菜单留在遮罩底下占着键盘和鼠标。菜单属于主线程，须在主线程调用。
+pub fn close_menus() {
+    // 没有菜单开着时返回错误，不用管
+    // SAFETY: 无参数的系统调用
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::EndMenu() };
+}
+
 pub fn notch_inset(_x: f64, _w: f64) -> f64 {
     0.0
 }
