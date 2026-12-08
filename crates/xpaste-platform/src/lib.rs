@@ -636,6 +636,17 @@ pub(crate) fn ime_mode_composing(is_input_mode: bool, mode_id: &str) -> bool {
     is_input_mode && !mode_id.ends_with(".Roman") && !mode_id.ends_with(".ABC")
 }
 
+/// Windows 焦点窗口是不是密码框（M25 规则 14）：样式带 `ES_PASSWORD`（0x20），且窗口类是编辑框——
+/// `Edit`、`RichEdit20W` / `RICHEDIT50W` 等、WinForms 的 `WindowsForms10.EDIT.…`（不分大小写）。
+/// 0x20 在别的窗口类上是别的意思，所以必须同时看类名。UI Automation 认不出时的兜底。
+#[cfg(any(windows, test))]
+pub(crate) fn is_password_edit(style: u32, class: &str) -> bool {
+    const ES_PASSWORD: u32 = 0x20;
+    let c = class.to_ascii_lowercase();
+    style & ES_PASSWORD != 0
+        && (c == "edit" || c.starts_with("richedit") || c.starts_with("windowsforms10.edit."))
+}
+
 /// 只认普通的粘贴组合：macOS 是 ⌘ 单独加 V，Windows 是 Ctrl 单独加 V；键盘连发不算。
 pub fn is_paste_chord(m: Mods, key_is_v: bool, repeat: bool, mac: bool) -> bool {
     let primary = if mac {
@@ -769,6 +780,19 @@ mod tests {
         assert!(f(true, "com.apple.inputmethod.SCIM.ITABC")); // 系统拼音（本机实测的 ID）
         assert!(!f(true, "com.apple.inputmethod.Japanese.Roman"));
         assert!(!f(false, "com.apple.keylayout.ABC"));
+    }
+
+    #[test]
+    fn password_edit_detection() {
+        use super::is_password_edit as f;
+        assert!(f(0x20, "Edit"));
+        assert!(f(0x20, "edit"));
+        assert!(!f(0, "Edit"));
+        assert!(!f(0x20, "Button"));
+        assert!(f(0x20, "RICHEDIT50W"));
+        assert!(f(0x20 | 0x5000_0000, "RichEdit20W"));
+        assert!(f(0x20, "WindowsForms10.EDIT.app.0.141b42a_r9_ad1"));
+        assert!(!f(0x20, "Editor"));
     }
 
     #[test]

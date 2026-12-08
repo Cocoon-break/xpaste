@@ -48,16 +48,19 @@ pub struct ImportReport {
     pub skipped: u32,
     /// 名字不合规（空、超过 100 个字）或内容为空的，没有导入
     pub invalid: u32,
-    /// 关键词不合法或与已有片段撞车、被清空的片段名字（M25 规则 12）
+    /// 关键词不合规或与已有片段重名、被清空的片段名字（M25 规则 12）
     pub cleared: Vec<String>,
+    /// `cleared` 里因关键词不合规（有空白、超过 32 个字符）清空的个数，其余是重名
+    pub invalid_keywords: u32,
 }
 
-/// 导入计划：要新建的、跳过数、关键词被清空的片段名。
+/// 导入计划：要新建的、跳过数、关键词被清空的片段名及其中不合规的个数。
 #[derive(Debug)]
 pub struct ImportPlan {
     pub items: Vec<SnippetItem>,
     pub skipped: u32,
     pub cleared: Vec<String>,
+    pub invalid_keywords: u32,
 }
 
 /// 解析导出文件；不是 xPaste 导出的片段文件时报错（M25 规则 11）。
@@ -84,6 +87,7 @@ pub fn plan_import(
         items: Vec::new(),
         skipped: 0,
         cleared: Vec::new(),
+        invalid_keywords: 0,
     };
     for it in items {
         // 名字按存入时的口径去掉首尾空白再比（create_snippet 经 snippet_name 会 trim）
@@ -105,6 +109,7 @@ pub fn plan_import(
                     it.keyword = Some(k);
                 }
                 _ => {
+                    plan.invalid_keywords += u32::from(kw.is_none());
                     plan.cleared.push(it.name.clone());
                     it.auto_expand = false;
                 }
@@ -195,6 +200,7 @@ fn create_planned(
         items: create,
         skipped,
         cleared,
+        invalid_keywords,
     } = plan_import(items, &existing(state)?, &state.store().snippet_keywords()?);
     let (mut imported, mut invalid) = (0, 0);
     for it in create {
@@ -220,6 +226,7 @@ fn create_planned(
         skipped,
         invalid,
         cleared,
+        invalid_keywords,
     })
 }
 
@@ -409,6 +416,8 @@ mod tests {
         );
         assert_eq!(p.items.len(), 4);
         assert_eq!(p.cleared, vec!["A".to_string(), "C".into(), "D".into()]);
+        // D 是不合规，A、C 是重名：分开计数，文案分开说
+        assert_eq!(p.invalid_keywords, 1);
         assert_eq!(
             (p.items[0].keyword.clone(), p.items[0].auto_expand),
             (None, false)
@@ -424,6 +433,7 @@ mod tests {
         assert_eq!(p.items.len(), 1);
         assert_eq!(p.items[0].keyword, None);
         assert_eq!(p.cleared, vec!["A".to_string()]);
+        assert_eq!(p.invalid_keywords, 0);
     }
 
     #[test]

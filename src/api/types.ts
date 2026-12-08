@@ -389,8 +389,8 @@ export type UpdateView = { version: string; current: string; notes: string; warn
 
 /** 片段导出、导入的结果（M25 规则 11） */
 export type ExportReport = { exported: number; skipped: number };
-/** `cleared`：关键词不合法或撞车、被清空的片段名字（M25 规则 12） */
-export type ImportReport = { imported: number; skipped: number; invalid: number; cleared: string[] };
+/** `cleared`：关键词不合规或重名、被清空的片段名字；`invalidKeywords`：其中因不合规清空的个数（M25 规则 12） */
+export type ImportReport = { imported: number; skipped: number; invalid: number; cleared: string[]; invalidKeywords: number };
 /** 本机 Alfred 的片段分组（M25 规则 16）；`autoCount` 是勾了自动展开的个数 */
 export type AlfredGroup = { name: string; count: number; autoCount: number; prefix: string; suffix: string };
 export type AlfredScan = { path: string; groups: AlfredGroup[] };

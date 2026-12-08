@@ -1034,9 +1034,60 @@ pub fn send_left(n: usize) -> Result<(), PlatformError> {
     send_inputs(&inputs)
 }
 
-/// Windows 没有 macOS 那样的安全输入，恒为 false。
+/// 当前键盘焦点是不是密码框（M25 规则 14，对应 macOS 的安全输入）。前台是本进程时返回 false（调用方另按“self”跳过）。
+/// 先看前台线程的焦点窗口：样式带 `ES_PASSWORD` 的编辑框（`is_password_edit`，不向窗口发消息）；
+/// 再问 UI Automation 焦点元素的 `IsPassword`（浏览器、WPF 等自绘控件靠这个）。任何一步失败都算 false，不挡展开。
+/// 调用方在主线程（STA）上调：UIA 放到临时的 MTA 线程里做，对象在那个线程里建、在那个线程里放，不跨线程；
+/// 超时压到 200 ms，目标应用挂起也不会久等。个别不报告密码属性的应用认不出（待真机验证）。
 pub fn secure_input_on() -> bool {
-    false
+    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GWL_STYLE, GetGUIThreadInfo};
+    // SAFETY: 纯查询；pid、info、类名缓冲区都是本地变量，cbSize 已填。GetClassNameW 只读窗口类，不向窗口发消息
+    let edit = unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        let tid = GetWindowThreadProcessId(fg, Some(&mut pid as *mut u32));
+        if pid == GetCurrentProcessId() {
+            return false;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let mut class = [0u16; 256];
+        GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.is_invalid() && {
+            let len = GetClassNameW(info.hwndFocus, &mut class).max(0) as usize;
+            let style = GetWindowLongW(info.hwndFocus, GWL_STYLE) as u32;
+            crate::is_password_edit(style, &String::from_utf16_lossy(&class[..len]))
+        }
+    };
+    edit || thread::spawn(uia_focus_is_password).join().unwrap_or(false)
+}
+
+/// UI Automation 焦点元素是不是密码框；失败算 false。在独立线程上调（MTA），COM 对象用完即放。
+fn uia_focus_is_password() -> bool {
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomation2};
+    let Some(_com) = ComGuard::init() else {
+        return false;
+    };
+    // SAFETY: 标准 COM 调用；对象都在本线程创建，离开作用域时先于 _com 释放
+    unsafe {
+        let Ok(uia) =
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        else {
+            return false;
+        };
+        // 默认连接超时 2 s、事务超时 20 s，太长；IUIAutomation2 从 Windows 8 起有
+        if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+            let _ = u2.SetConnectionTimeout(200);
+            let _ = u2.SetTransactionTimeout(200);
+        }
+        uia.GetFocusedElement()
+            .and_then(|e| e.CurrentIsPassword())
+            .is_ok_and(|b| b.as_bool())
+    }
 }
 
 /// 前台窗口的输入法是不是开着、处在中文等本地语言模式（M25 规则 14）：组字时打的字母不是最终的字，不展开。
