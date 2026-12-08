@@ -662,6 +662,16 @@
       </form>
     </dialog>
 
+    <!-- 从 Alfred 导入（M25 规则 16）：找到本机 Alfred / 没找到 / 选错文件 / 导入完成四种内容，由 main.ts 按状态填 -->
+    <dialog id="alfred" aria-labelledby="al-title">
+      <header class="dlg-head">
+        <h2 id="al-title">从 Alfred 导入片段</h2>
+        <button class="btn icon ghost" type="button" data-close aria-label="关闭"><span data-icon="x"></span></button>
+      </header>
+      <div class="dlg-body" id="alBody"></div>
+      <footer class="dlg-foot" id="alFoot"></footer>
+    </dialog>
+
     <dialog id="onboard" aria-labelledby="ob-title" tabindex="-1">
       <header class="dlg-head">
         <h2 id="ob-title">欢迎使用 xPaste</h2>

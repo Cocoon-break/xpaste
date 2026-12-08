@@ -659,6 +659,26 @@ dialog > form { display: contents; }
 .auto-row small code { font: 11.5px var(--font-mono); color: var(--c-snip); }
 .auto-row small.warn2 { color: var(--c-str); }
 .auto-row small.err { color: var(--danger); } /* 后端拦下的自动展开（没关键词、图片文件片段） */
+/* 从 Alfred 导入：分组清单（M25 规则 16） */
+.al-groups { border: 1px solid var(--line-2); border-radius: 10px; background: var(--well); }
+.al-g { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 14px; cursor: pointer; }
+.al-g + .al-g { border-top: 1px solid var(--line); }
+.al-g b { display: block; font-weight: 500; font-size: 13px; }
+.al-g small { display: block; font-size: 12px; color: var(--faint); }
+.al-fix { display: flex; gap: 4px; align-items: center; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.al-fix code { font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); color: var(--fg); }
+.al-path { font: 11.5px var(--font-mono); color: var(--faint); overflow-wrap: anywhere; }
+.al-sum { margin-right: auto; align-self: center; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.al-done { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: start; }
+.al-done .okc { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--c-code); background: color-mix(in srgb, var(--c-code) 14%, transparent); }
+.al-done b { display: block; font-weight: 600; font-size: 14px; }
+.al-done small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.al-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.al-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 8px 12px; border-radius: 8px; background: var(--glass-2); border: 1px solid var(--line); font-size: 13px; }
+.al-list li small { grid-column: 1 / -1; font-size: 12px; color: var(--faint); }
+.al-none { display: grid; justify-items: center; gap: 10px; padding: 10px 0 4px; text-align: center; color: var(--muted); }
+.al-none .ring { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; color: var(--faint); border: 1px dashed var(--line-2); }
+.al-none p { margin: 0; }
 .lnk { padding: 0; border: 0; background: none; font: inherit; color: var(--cursor); cursor: pointer; text-underline-offset: 3px; }
 @media (hover: hover) and (pointer: fine) { .lnk:hover { text-decoration: underline; } }
 .ph-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

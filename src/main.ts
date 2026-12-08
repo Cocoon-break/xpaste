@@ -3,7 +3,7 @@ import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import { pinsToggle } from './api/shot';
 import {
-  accessibilityGranted, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, alfredImport, alfredScan, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickAlfredFile, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
   setDialogOpen, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
@@ -33,7 +33,7 @@ import { mountRecipes } from './recipes';
 import { deviceLine, proCard, proControls, proLine } from './pro-status';
 import { popSelect } from './select-pop';
 import { installTips } from './tip';
-import type { AppError, Appearance, BoundDevice, CollageOpts, CopyResult, Engines, FileEntry, LineSide, LineStyle, Pace, PanelStyle, PlatformInfo, Recipe, RecordDetail, RecordSummary, Settings } from './api/types';
+import type { AlfredScan, AppError, Appearance, BoundDevice, CollageOpts, CopyResult, Engines, FileEntry, ImportReport, LineSide, LineStyle, Pace, PanelStyle, PlatformInfo, Recipe, RecordDetail, RecordSummary, Settings } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
 import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
 import { bulkVerb, COLLAGE_CHOICES, collageMenuHTML, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
@@ -45,7 +45,7 @@ import {
 } from './format';
 import { hotkeyFromEvent, hotkeyHint, hotkeyLabel } from './hotkey';
 import { keyAction } from './keymap';
-import { copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
+import { alfredHead, alfredNote, copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
 import { ocrLabel, ocrProgressLabel, snippetHTML } from './ocr-label';
 import { searchGate } from './search-gate';
 import { autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form';
@@ -2080,13 +2080,14 @@ const handlers = {
 // 结果在点击时就交出去（调用方不必等收起动画），面板隐藏时直接 close 也按 false 结算。
 // 同一时间只有一个确认框：已有一个在等待时，新的请求直接得到 false
 const cfDlg = $<HTMLDialogElement>('#confirm'), cfOk = $<HTMLButtonElement>('#cfOk');
-// 设置、确认框或片段对话框（M25 规则 5）打开时后端不因快捷键隐藏面板；失焦时只有片段对话框开着（写了一半的内容不能丢）
-// 或正在选文件夹（系统的选择窗口会抢焦点）才不隐藏，设置、确认框开着照常隐藏（M04 规则 3）。
+// 设置、确认框、片段对话框（M25 规则 5）或 Alfred 导入对话框（M25 规则 16）打开时后端不因快捷键隐藏面板；
+// 失焦时只有片段对话框开着（写了一半的内容不能丢）、Alfred 导入对话框开着或正在选文件夹 / 文件（系统的选择窗口会抢焦点）才不隐藏，
+// 设置、确认框开着照常隐藏（M04 规则 3）。
 // 每次 showModal 之后与每个 close 事件里按 DOM 实际状态同步。引导不算：其中“授权”要切去系统设置，照旧失焦隐藏
-const keepDlgs = [...document.querySelectorAll<HTMLDialogElement>('#settings, #confirm, #snippet')];
+const keepDlgs = [...document.querySelectorAll<HTMLDialogElement>('#settings, #confirm, #snippet, #alfred')];
 let picking = false;
 const syncDialogOpen = () =>
-  void setDialogOpen(keepDlgs.some((d) => d.open), picking || $<HTMLDialogElement>('#snippet').open)
+  void setDialogOpen(keepDlgs.some((d) => d.open), picking || $<HTMLDialogElement>('#snippet').open || $<HTMLDialogElement>('#alfred').open)
     .catch((e: AppError) => void info(`同步对话框状态失败 kind=${e.kind}`));
 keepDlgs.forEach((d) => d.addEventListener('close', syncDialogOpen));
 let cfResolve: ((ok: boolean) => void) | null = null, cfReturn: HTMLElement | null = null, cfTimer = 0;
@@ -3719,6 +3720,110 @@ $('#snipImportBtn').addEventListener('click', () => snipIo(async () => {
   if (res.imported) snipExportBtn.disabled = false;
   return importNote(res);
 }));
+
+// 从 Alfred 导入（M25 规则 16）：叠在设置上方。本机找到 Alfred 就列分组（默认全勾），找不到（Windows 一律）让用户选 .alfredsnippets；
+// 选错文件留在“没找到”的样子并写明原因。完成后列出被清空关键词的片段，同一句写进“片段备份”的说明
+const alDlg = $<HTMLDialogElement>('#alfred'), alBody = $('#alBody'), alFoot = $('#alFoot'), alfredBtn = $<HTMLButtonElement>('#alfredBtn');
+let alScan: AlfredScan | null = null, alOff = new Set<string>(), alBusy = false, alTimer = 0;
+const alSel = () => alScan?.groups.filter((g) => !alOff.has(g.name)) ?? [];
+// 只重画页脚：勾选分组、导入开始与结束时不重放正文的弹入动画
+function paintAlfredFoot() {
+  const sel = alSel(), off = alBusy ? ' disabled' : '';
+  alFoot.innerHTML = alScan
+    ? `<span class="al-sum">已选 ${sel.length} 个分组</span><button class="btn" type="button" data-close>取消</button><button class="btn primary" type="button" data-a="go"${sel.length ? off : ' disabled'}>导入 ${sel.reduce((a, g) => a + g.count, 0)} 个片段</button>`
+    : `<button class="btn" type="button" data-close>取消</button><button class="btn primary" type="button" data-a="file"${off}>选择 .alfredsnippets 文件…</button>`;
+}
+function paintAlfred() {
+  if (alScan) {
+    const fix = (p: string, s: string) => (p || s ? `${p ? `前缀 <code>${esc(p)}</code>` : ''}${s ? ` 后缀 <code>${esc(s)}</code>` : ''}` : '关键词原样');
+    const auto = (n: number, a: number) => (a ? `${a === n ? '都' : `${a} 个`}允许自动展开` : '都不自动展开');
+    alBody.innerHTML = `<div class="field" style="--i:0"><p class="help" style="color:var(--muted)">在这台电脑上找到了 Alfred 的片段，勾选要导入的分组：</p><p class="al-path">${esc(alScan.path.replace(/^\/Users\/[^/]+(?=\/)/, '~'))}</p></div>
+      <div class="al-groups" role="group" aria-label="Alfred 片段分组" style="--i:1">${alScan.groups.map((g) => `<label class="al-g"><span class="ck"><input type="checkbox" data-g="${esc(g.name)}"${alOff.has(g.name) ? '' : ' checked'}></span><span><b>${esc(g.name)}</b><small>${g.count} 个片段 · ${auto(g.count, g.autoCount)}</small></span><span class="al-fix">${fix(g.prefix, g.suffix)}</span></label>`).join('')}</div>
+      <p class="help" style="--i:2">关键词按“前缀 + 关键词 + 后缀”拼起来：“地址与抬头”里的 addr 导入后是 //addr；分组名不保留。是否允许自动展开照 Alfred 里的设置。名字和内容都和已有片段一样的跳过；关键词重名的，先来的保留，后面的清空关键词照常导入。</p>`;
+  } else {
+    alBody.innerHTML = `<div class="al-none" style="--i:0"><div class="ring">${svg('file')}</div><p>没有在这台电脑上找到 Alfred 的片段</p></div>
+      <p class="help" style="--i:1">可以在装了 Alfred 的电脑上导出：Alfred 设置 → Features → Snippets，右键一个分组导出成 .alfredsnippets 文件，再在这里选它。</p>`;
+  }
+  paintAlfredFoot();
+}
+function paintAlfredDone(r: ImportReport, file?: string) {
+  const head = alfredHead(r, file), tail = alfredNote(r, file).slice(head.length + 1);
+  alBody.innerHTML = `<div class="al-done" style="--i:0"><span class="okc">${svg('check')}</span><div><b>${esc(head)}</b>${tail ? `<small>${esc(tail)}</small>` : ''}</div></div>`
+    + (r.cleared.length ? `<div class="field" style="--i:1"><span class="lbl">清空了关键词的片段</span><ul class="al-list">${r.cleared.map((n) => `<li><span>${esc(n)}</span></li>`).join('')}</ul><p class="help">在面板的“片段”分类里编辑它们，换个关键词</p></div>` : '');
+  alFoot.innerHTML = '<button class="btn primary" type="button" data-close>完成</button>';
+  alFoot.querySelector('button')!.focus();
+}
+alfredBtn.addEventListener('click', async () => {
+  alScan = await alfredScan().catch((e: AppError) => (void info(`读取本机 Alfred 失败 kind=${e.kind}`), null));
+  alOff = new Set();
+  paintAlfred();
+  clearTimeout(alTimer);
+  if (!alDlg.open) alDlg.showModal();
+  syncDialogOpen();
+  void alDlg.offsetWidth;
+  alDlg.classList.add('is-shown');
+  alFoot.querySelector<HTMLButtonElement>('.primary:not(:disabled)')?.focus();
+});
+function closeAlfred() {
+  alDlg.classList.remove('is-shown');
+  clearTimeout(alTimer);
+  alTimer = window.setTimeout(() => alDlg.close(), reduced.matches ? 0 : 150);
+}
+alDlg.addEventListener('close', () => {
+  alDlg.classList.remove('is-shown');
+  if (S.shown && alfredBtn.isConnected) alfredBtn.focus({ preventScroll: true });
+});
+alDlg.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  closeAlfred();
+});
+let alDownOnBackdrop = false;
+alDlg.addEventListener('pointerdown', (e) => (alDownOnBackdrop = e.target === alDlg));
+alBody.addEventListener('change', (e) => {
+  const g = (e.target as HTMLInputElement).dataset.g;
+  if (g === undefined) return;
+  if ((e.target as HTMLInputElement).checked) alOff.delete(g);
+  else alOff.add(g);
+  paintAlfredFoot();
+});
+// 导入勾选的本机分组，或选一个文件导入；选文件、导入期间失焦不隐藏（picking）。失败（如选错文件）留在原状态，正文末尾写明原因
+async function runAlfred(file: boolean) {
+  alBusy = true;
+  paintAlfredFoot();
+  alBody.querySelector('.err')?.remove();
+  picking = true;
+  syncDialogOpen();
+  let done = false;
+  try {
+    const path = file ? await pickAlfredFile() : null;
+    if (!file || path) {
+      const r = await alfredImport(alSel().map((g) => g.name), path);
+      const name = path ? (path.split(/[\\/]/).pop() ?? path) : undefined;
+      snipIoNote.textContent = alfredNote(r, name);
+      if (r.imported) snipExportBtn.disabled = false;
+      done = true;
+      if (alDlg.open) paintAlfredDone(r, name);
+    }
+  } catch (e) {
+    const p = document.createElement('p');
+    p.className = 'err';
+    p.textContent = `导入失败：${(e as AppError).message ?? String(e)}`;
+    alBody.append(p);
+  } finally {
+    alBusy = false;
+    picking = false;
+    syncDialogOpen();
+  }
+  if (!done && alDlg.open) {
+    paintAlfredFoot();
+    alFoot.querySelector<HTMLButtonElement>('.primary:not(:disabled)')?.focus();
+  }
+}
+alDlg.addEventListener('click', (e) => {
+  const t = e.target as Element, a = t.closest<HTMLElement>('[data-a]')?.dataset.a;
+  if (a) void runAlfred(a === 'file');
+  else if (t.closest('[data-close]') || (t === alDlg && alDownOnBackdrop)) closeAlfred();
+});
 
 // —— 首次启动引导（M18） ——
 // 与设置对话框同一套弹入 / 150ms 收起。每步一个 .dlg-body，切步时新显示的那个重放 rowIn。
