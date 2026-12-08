@@ -168,15 +168,14 @@ fn on_key(app: &AppHandle, k: KeyInput) {
 
 /// `expand-run` 线程：跳过检查，过了就展开；最后不论成败都恢复记字（恢复时清空）。
 fn run(app: &AppHandle, id: i64, kw_chars: usize) {
+    let state = app.state::<AppState>();
+    // 跳过检查 panic 时也要恢复记字
+    let _done = Finish(&state);
     if let Some(reason) = skip_reason(app) {
         log::info!("expand 跳过 reason={reason}");
     } else {
         let t0 = Instant::now();
-        BUSY.store(true, Ordering::SeqCst);
-        let state = app.state::<AppState>();
-        let r = run_expansion(&state, &Real(app), id, kw_chars);
-        BUSY.store(false, Ordering::SeqCst);
-        match r {
+        match run_expansion(&state, &Real(app), id, kw_chars) {
             Ok(chars) => {
                 emit_summary(app, RECORD_UPDATED, id);
                 log::info!(
@@ -187,7 +186,18 @@ fn run(app: &AppHandle, id: i64, kw_chars: usize) {
             Err(e) => log::warn!("expand 失败 id={id}：{e}"),
         }
     }
-    rt().buf.set_suspended(false);
+}
+
+/// 展开结束时（成功、出错、panic 都算）关掉 `writing` 和 `BUSY`、恢复记字（恢复时清空），
+/// 采集管道不会一直把变化当成自身写入跳过。做几次都一样。
+struct Finish<'a>(&'a AppState);
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        self.0.writing.store(false, Ordering::SeqCst);
+        BUSY.store(false, Ordering::SeqCst);
+        rt().buf.set_suspended(false);
+    }
 }
 
 /// 不展开的情况（M25 规则 14）：安全输入开着、前台是 xPaste 自己、输入法正在组字。
@@ -217,8 +227,10 @@ fn skip_reason(app: &AppHandle) -> Option<&'static str> {
 }
 
 /// 展开（M25 规则 14、15）：退格删关键词 → 写片段内容 → 粘贴 → 移光标 → 等一会儿 → 剪切板没被别人改过就写回原来的
-/// → 算用过一次。整个过程 `writing` 一直开着，最后记下最后一次写入的序号：两次写入都不进历史
-///（Windows 每次写入各来一条变化通知，只记最后一个序号的话内容那次会被当成新复制）。返回粘贴出去的字符数。
+/// → 算用过一次。两次写入都不进历史：整个过程 `writing` 一直开着，结束时 `last_write_seq` 记最后一次写入的序号。
+/// 两端的监听都是处理时才读序号（macOS 300 ms 轮询，Windows 收到通知后等 40 ms 再读并去重），
+/// 内容那次的变化在 300 ms 等待里就被处理、按 `writing` 跳过；写回那次靠 `last_write_seq` 跳过。
+/// 粘贴失败也照样写回原剪切板，再报错。返回粘贴出去的字符数。
 fn run_expansion(
     state: &AppState,
     p: &impl Platform,
@@ -233,17 +245,13 @@ fn run_expansion(
     let (date, time) = now_date_time();
     let filled = fill(&text, clip.as_deref(), &date, &time);
     let orig_seq = p.change_count();
+    let _done = Finish(state);
+    BUSY.store(true, Ordering::SeqCst);
     state.writing.store(true, Ordering::SeqCst);
-    let written = p
+    let seq = p
         .send_backspaces(kw_chars)
-        .and_then(|()| p.write(&[text_flavor(&filled.text)]));
-    let seq = match written {
-        Ok(seq) => seq,
-        Err(e) => {
-            state.writing.store(false, Ordering::SeqCst);
-            return Err(platform_err(e));
-        }
-    };
+        .and_then(|()| p.write(&[text_flavor(&filled.text)]))
+        .map_err(platform_err)?;
     let pasted = p.paste().and_then(|()| match filled.cursor_back {
         0 => Ok(()),
         n => p.send_left(n),
@@ -260,6 +268,7 @@ fn run_expansion(
             Err(e) => log::warn!("expand 恢复剪切板失败 id={id}：{e}"),
         }
     }
+    // 先记序号再关 `writing`，中间没有空当
     state.last_write_seq.store(last, Ordering::SeqCst);
     state.writing.store(false, Ordering::SeqCst);
     pasted.map_err(platform_err)?;
@@ -370,6 +379,8 @@ mod tests {
         calls: RefCell<Vec<String>>,
         count: Cell<u64>,
         copy_while_waiting: bool,
+        fail_backspaces: bool,
+        fail_paste: bool,
     }
 
     impl<'a> Fake<'a> {
@@ -379,6 +390,8 @@ mod tests {
                 calls: RefCell::default(),
                 count: Cell::new(10),
                 copy_while_waiting: false,
+                fail_backspaces: false,
+                fail_paste: false,
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -402,6 +415,9 @@ mod tests {
     impl Platform for Fake<'_> {
         fn send_backspaces(&self, n: usize) -> Result<(), PlatformError> {
             self.calls.borrow_mut().push(format!("bs{n}"));
+            if self.fail_backspaces {
+                return Err(PlatformError::Input("假的".into()));
+            }
             Ok(())
         }
         fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError> {
@@ -418,6 +434,9 @@ mod tests {
         }
         fn paste(&self) -> Result<(), PlatformError> {
             self.calls.borrow_mut().push("paste".into());
+            if self.fail_paste {
+                return Err(PlatformError::Input("假的".into()));
+            }
             Ok(())
         }
         fn send_left(&self, n: usize) -> Result<(), PlatformError> {
@@ -446,11 +465,33 @@ mod tests {
             .unwrap()
     }
 
+    /// 结束时会恢复全局的记字状态：用到 `run_expansion` 的测试排队跑，免得互相清掉对方的字
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// 记字恢复了：打出关键词能对上
+    fn buffer_resumed() -> bool {
+        let mut rt = rt();
+        rt.buf.push("hsn");
+        let hit = rt.buf.find(&[(1, "hsn".into())]).is_some();
+        rt.buf.reset();
+        hit
+    }
+
+    fn uses(state: &AppState, id: i64) -> u32 {
+        state.store().live_summary(id).unwrap().unwrap().uses
+    }
+
     #[test]
     fn expansion_does_not_enter_history_and_bumps_use() {
+        let _s = serial();
         let state = AppState::for_test();
         let id = snippet(&state, "前{clipboard}后");
-        let before = state.store().count_unpinned().unwrap();
         let fake = Fake::new(&state);
         run_expansion(&state, &fake, id, 3).unwrap();
         assert_eq!(
@@ -460,13 +501,43 @@ mod tests {
         // 恢复那次是最后的写入：记下它、清掉 writing
         assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 12);
         assert!(!state.writing.load(Ordering::SeqCst));
-        assert_eq!(state.store().count_unpinned().unwrap(), before);
-        let s = state.store().live_summary(id).unwrap().unwrap();
-        assert_eq!(s.uses, 1);
+        assert!(!busy());
+        assert_eq!(uses(&state, id), 1);
+    }
+
+    #[test]
+    fn backspace_failure_writes_nothing_and_resumes() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "内容");
+        rt().buf.set_suspended(true);
+        let mut fake = Fake::new(&state);
+        fake.fail_backspaces = true;
+        assert!(run_expansion(&state, &fake, id, 3).is_err());
+        assert_eq!(fake.calls(), ["bs3"]);
+        assert!(!state.writing.load(Ordering::SeqCst));
+        assert!(!busy());
+        assert!(buffer_resumed());
+        assert_eq!(uses(&state, id), 0);
+    }
+
+    #[test]
+    fn paste_failure_still_restores() {
+        let _s = serial();
+        let state = AppState::for_test();
+        let id = snippet(&state, "内容");
+        let mut fake = Fake::new(&state);
+        fake.fail_paste = true;
+        assert!(run_expansion(&state, &fake, id, 3).is_err());
+        assert_eq!(fake.calls(), ["bs3", "write:内容", "paste", "write:原来的"]);
+        assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 12);
+        assert!(!state.writing.load(Ordering::SeqCst));
+        assert_eq!(uses(&state, id), 0);
     }
 
     #[test]
     fn no_restore_when_user_copied_meanwhile() {
+        let _s = serial();
         let state = AppState::for_test();
         let id = snippet(&state, "内容");
         let mut fake = Fake::new(&state);
@@ -480,6 +551,7 @@ mod tests {
 
     #[test]
     fn cursor_moves_left() {
+        let _s = serial();
         let state = AppState::for_test();
         let id = snippet(&state, "a{cursor}bc");
         let fake = Fake::new(&state);

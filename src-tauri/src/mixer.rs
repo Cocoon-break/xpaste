@@ -485,7 +485,8 @@ fn close(rt: &mut Runtime, fx: &mut Fx, undo: bool) {
 pub fn on_change(app: &AppHandle, seq: u64) {
     {
         let mut rt = rt();
-        if !rt.clip_is_result || seq == rt.result_seq {
+        // 自动展开写进去又写回来的不算换掉了结果（M25 规则 14）
+        if !rt.clip_is_result || seq == rt.result_seq || crate::expand::busy() {
             return;
         }
         rt.clip_is_result = false;

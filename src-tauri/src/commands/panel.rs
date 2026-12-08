@@ -43,7 +43,9 @@ pub fn request_accessibility(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 是否已获得粘贴所需的辅助功能权限（Windows 恒为 true）。刚拿到权限时自动展开要的打字监听这时补装（M25 规则 14）。
+/// 是否已获得粘贴所需的辅助功能权限（Windows 恒为 true）。
+/// 有权限时顺带重新配置自动展开的打字监听（`expand::configure`）：设置页、引导页查权限时调到它，
+/// 用户刚授权就能补装上，不用重启（M25 规则 14）。没变化时 configure 只读一次设置和关键词就返回。
 #[tauri::command(async)]
 pub fn accessibility_granted(app: AppHandle) -> Result<bool, AppError> {
     let ok = xpaste_platform::can_paste(None) == xpaste_platform::PasteBlock::None;
