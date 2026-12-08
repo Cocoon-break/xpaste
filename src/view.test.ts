@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { RecordSummary } from './api/types.ts';
 import { rel, type Filter } from './format.ts';
 import {
-  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groupOf, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, rangeIds, snippetTextChange, tabFilters, visible,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groupOf, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, kwRank, pruneMulti, putOrder, rangeIds, snippetTextChange, tabFilters, visible,
 } from './view.ts';
 
 const mk = (id: number, over: Partial<RecordSummary>): RecordSummary => ({
@@ -207,4 +207,15 @@ test('collageable：至少两条且全是图片（M09 规则 8）', () => {
   assert.equal(collageable([img(1), img(2)]), true);
   assert.equal(collageable([img(1)]), false);
   assert.equal(collageable([img(1), mk(2, {})]), false);
+});
+
+test('关键词完全匹配排第一、前缀其次，不分大小写（M25 规则 12）', () => {
+  const a = mk(1, { snippetBody: 'x', snippetKeyword: 'hsnf', copiedAt: 9 });
+  const b = mk(2, { snippetBody: 'x', snippetKeyword: 'hsn', copiedAt: 1 });
+  const c = mk(3, { snippetBody: 'x', snippetKeyword: null, copiedAt: 99 });
+  const out = visible(new Map([[1, a], [2, b], [3, c]]), 'snip', new Set([1, 2, 3]), 0, 'HSN').map((r) => r.id);
+  assert.deepEqual(out, [2, 1, 3]);
+  assert.equal(kwRank(b, 'hsn'), 0); assert.equal(kwRank(a, 'hs'), 1); assert.equal(kwRank(c, 'hs'), 2); assert.equal(kwRank(a, ''), 2);
+  // 没有搜索词时照旧按时间
+  assert.deepEqual(visible(new Map([[1, a], [2, b], [3, c]]), 'snip', null, 0).map((r) => r.id), [3, 1, 2]);
 });

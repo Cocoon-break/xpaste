@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compactGroups, compactHeadH, rowParts } from './compact.ts';
+import { compactGroups, compactHeadH, kwTag, rowParts } from './compact.ts';
 import type { RecordSummary } from './api/types';
 
 let n = 0;
@@ -97,4 +97,28 @@ test('分组：搜索命中表情包时自成一组、排在片段后面，补�
   assert.equal(compactHeadH(compactGroups([m, r()], 'all'), 0), 24);
   assert.equal(rowParts(m, { q: '' }).extra, 'AI 出的');
   assert.equal(rowParts({ ...m, meme: { source: 'final', name: '无语', style: null, gif: true, set: null } }, { q: '' }).extra, '做好的');
+});
+
+test('精简行：名字后面带关键词标签，允许自动展开的多一个闪电（M25 规则 12）', () => {
+  const p = rowParts(r({ title: '查看 hostname', snippetBody: 'cat /etc/hostname', snippetKeyword: 'hsn' }), { q: '' });
+  assert.match(p.kw, /class="kw"/);
+  assert.match(p.kw, /hsn/);
+  assert.doesNotMatch(p.kw, /<svg/);
+  assert.equal(p.extra, 'cat /etc/hostname');
+  assert.match(rowParts(r({ snippetBody: 'x', snippetKeyword: 'hsn', snippetAuto: true }), { q: '' }).kw, /<svg/);
+  assert.equal(rowParts(r({ snippetBody: 'x' }), { q: '' }).kw, '');
+});
+
+test('关键词标签：完全对上整枚高亮，前缀对上只标前缀', () => {
+  const s = r({ snippetBody: 'x', snippetKeyword: 'hsnf' });
+  assert.match(kwTag(s, 'HSNF'), /class="kw hit"/);
+  assert.match(kwTag(s, 'hs'), /<mark>hs<\/mark>nf/);
+  assert.doesNotMatch(kwTag(s, 'ps'), /mark|hit/);
+});
+
+test('靠关键词命中的片段：补充照旧是内容第一行，名字不标高亮', () => {
+  const p = rowParts(r({ title: 'hsn 说明', snippetBody: 'cat /etc/hostname', snippetKeyword: 'hsn' }), { q: 'hs' });
+  assert.equal(p.title, 'hsn 说明');
+  assert.equal(p.extra, 'cat /etc/hostname');
+  assert.match(p.kw, /<mark>hs<\/mark>n/);
 });

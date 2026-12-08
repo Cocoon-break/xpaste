@@ -55,14 +55,14 @@ export const settings: Settings = {
   beltEnabled: true, beltAuto: false, beltHotkey: 'Alt+Shift+B', beltBackHotkey: 'Alt+Shift+Z',
   mixerEnabled: true, mixerHotkey: 'Alt+Shift+M', mixerRecipes: [],
   memeEnabled: true, memeHotkey: 'Alt+Shift+E', editEnabled: true, editHotkey: 'Alt+Shift+G', editMode: 'local', memeImageProvider: 'openai', memeImageFormat: 'openai',
-  memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false,
+  memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false, snippetHotkey: '', autoExpand: false,
 };
 
 const byId = (id: number) => RECORDS.find((r) => r.id === id);
 const removed: Demo[] = [];
 
 const haystack = (r: Demo) =>
-  [r.title, r.text ?? '', r.linkTitle ?? '', r.app?.name ?? '', ...r.files.map((f) => f.path), r.ocrText ?? '', r.fileText ?? '', r.snippetBody ?? '', ...r.qr.map((c) => c.text)].join('\n').toLowerCase();
+  [r.title, r.text ?? '', r.linkTitle ?? '', r.app?.name ?? '', ...r.files.map((f) => f.path), r.ocrText ?? '', r.fileText ?? '', r.snippetBody ?? '', r.snippetKeyword ?? '', ...r.qr.map((c) => c.text)].join('\n').toLowerCase();
 
 const snippet = (text: string, needle: string) => {
   const chars = [...text];

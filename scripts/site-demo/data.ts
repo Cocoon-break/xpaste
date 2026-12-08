@@ -132,7 +132,19 @@ for (let i = 0; i < 64; i++) {
   FILLER.push(r);
 }
 
+/** 运维命令片段：带关键词（M25 规则 12），部分允许自动展开（规则 14），内容里有占位符（规则 15） */
+const cmd = (name: string, keyword: string | null, auto: boolean, text: string, uses: number, ago: number) =>
+  mk('code', name, null, ago, { text, snippetBody: text, snippetKeyword: keyword, snippetAuto: auto, uses });
+
 const SNIPS: Demo[] = [
+  cmd('查看 hostname', 'hsn', true, 'cat /etc/hostname', 42, 60 * 3),
+  cmd('查找进程启动时间', 'psef', true, 'ps -eo pid,lstart,etime,cmd | grep {cursor} | grep -v grep', 17, 60 * 4),
+  cmd('查看完整主机名', 'hsnf', false, 'hostname -f', 6, 60 * 22),
+  cmd('看服务最近日志', 'jlog', true, 'journalctl -u {clipboard} -n 200 --no-pager', 23, 60 * 24),
+  cmd('打包当前目录', 'tarc', true, 'tar -czf backup-{date}.tar.gz ./', 9, 60 * 24 * 3),
+  cmd('查看端口占用', 'port', false, 'lsof -nP -iTCP:{cursor} -sTCP:LISTEN', 12, 60 * 24 * 4),
+  cmd('查看网卡队列', 'tc', true, 'tc qdisc show dev eth0', 3, 60 * 24 * 5),
+  cmd('清理 Docker 空间', null, false, 'docker system prune -af --volumes', 2, 60 * 24 * 10),
   mk('text', '收货地址', null, 60 * 24 * 20, { text: '上海市徐汇区漕溪北路 88 号 12 楼', snippetBody: '上海市徐汇区漕溪北路 88 号 12 楼', uses: 6 }),
   mk('text', '请假回复', null, 60 * 24 * 25, { text: '收到，已同步给项目组，祝好。', snippetBody: '收到，已同步给项目组，祝好。', uses: 2 }),
 ];

@@ -17,6 +17,7 @@ import type {
   UpdateInfo,
   ExportReport,
   ImportReport,
+  AlfredScan,
 } from './types';
 
 export const bootstrap = () => invoke<Bootstrap>('bootstrap');
@@ -47,6 +48,13 @@ export const pickSavePath = (defaultPath: string) => save({ defaultPath, filters
 export const pickJsonFile = () => open({ multiple: false, directory: false, filters: [{ name: 'JSON', extensions: ['json'] }] }) as Promise<string | null>;
 export const exportSnippets = (path: string) => invoke<ExportReport>('export_snippets', { path });
 export const importSnippets = (path: string) => invoke<ImportReport>('import_snippets', { path });
+/** 本机 Alfred 的片段分组（M25 规则 16）；没装、读不到或在 Windows 上为 null */
+export const alfredScan = () => invoke<AlfredScan | null>('alfred_scan');
+/** 从 Alfred 导入：`file` 为 null 时导入本机设置里勾选的分组，否则导入这个 .alfredsnippets 文件 */
+export const alfredImport = (groups: string[], file: string | null) => invoke<ImportReport>('alfred_import', { groups, file });
+/** 系统的打开文件对话框（单个 .alfredsnippets）；取消返回 null */
+export const pickAlfredFile = () =>
+  open({ multiple: false, directory: false, filters: [{ name: 'Alfred 片段', extensions: ['alfredsnippets'] }] }) as Promise<string | null>;
 /** 合并粘贴（M09 规则 8）：按 ids 的顺序用换行连成一段纯文本，粘贴一次 */
 export const copyMerged = (ids: number[], paste: boolean) => invoke<CopyResult>('copy_merged', { ids, paste });
 /** 图片记录钉到屏幕上（M23 规则 9）：成功后面板已收起 */
@@ -79,10 +87,13 @@ export const search = (q: string) => invoke<SearchHit[]>('search', { q });
 export const setPinned = (id: number, on: boolean) => invoke<void>('set_pinned', { id, on });
 export const deleteRecords = (ids: number[]) => invoke<void>('delete', { ids });
 export const undoDelete = (ids: number[]) => invoke<number>('undo_delete', { ids });
-export const saveSnippet = (id: number, name: string) => invoke<number>('save_snippet', { id, name });
-export const createSnippet = (name: string, text: string) => invoke<number>('create_snippet', { name, text });
-export const updateSnippet = (id: number, name: string, text: string | null) =>
-  invoke<void>('update_snippet', { id, name, text });
+/** `keyword`：null 或空串表示不设；`autoExpand` 只在有关键词的文字类片段上生效（M25 规则 12、14） */
+export const saveSnippet = (id: number, name: string, keyword: string | null, autoExpand: boolean) =>
+  invoke<number>('save_snippet', { id, name, keyword, autoExpand });
+export const createSnippet = (name: string, text: string, keyword: string | null, autoExpand: boolean) =>
+  invoke<number>('create_snippet', { name, text, keyword, autoExpand });
+export const updateSnippet = (id: number, name: string, text: string | null, keyword: string | null, autoExpand: boolean) =>
+  invoke<void>('update_snippet', { id, name, text, keyword, autoExpand });
 export const clearHistory = () => invoke<number>('clear_history');
 export const countUnpinned = () => invoke<number>('count_unpinned');
 /** 只对失败、跳过、本机不支持的记录生效。 */

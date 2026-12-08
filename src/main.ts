@@ -37,7 +37,7 @@ import type { AppError, Appearance, BoundDevice, CollageOpts, CopyResult, Engine
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
 import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
 import { bulkVerb, COLLAGE_CHOICES, collageMenuHTML, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
-import { COMPACT, compactGroups, compactHeadH, rowParts } from './compact';
+import { BOLT, COMPACT, compactGroups, compactHeadH, kwTag, rowParts } from './compact';
 import { copyStatus, copyToast, needsAccessibility } from './copy-status';
 import {
   canInlinePlay, esc, FILTERS, FL, fmtBytes, fmtDateTime, fmtDur, fmtInt, hl, hlCode, host, isFav, isHttpUrl, isMeme, isSnip, LABEL, rel, truncate, videoChips,
@@ -59,7 +59,7 @@ import { editApiState, imageApiReady, editClearAsk, editRecentText, MEME_PRESETS
 import { composing, justComposed } from './ime';
 import { errorControl, revealsFocus, shownTabTarget } from './settings-tabs';
 import {
-  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, snippetTextChange, tabFilters, UNDO_MS, visible, type UndoState,
+  armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, groups, inFilter, isStale, isTextKind, extendRange, kwRank, memeCategory, mergeable, nextSelection, pruneMulti, putOrder, snippetTextChange, tabFilters, UNDO_MS, visible, type UndoState,
 } from './view';
 import { layout, range, ROW_H, scrollTo, topOf, type Cell } from './virtual-list';
 
@@ -96,6 +96,8 @@ const I = {
   // 片段：书签与铅笔（M25 规则 2、6）
   snip: '<path d="M6 3.5h8v13l-4-3-4 3z"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8z"/><path d="M11.5 5.5l3 3"/>',
+  // 允许自动展开：闪电（M25 规则 14）
+  bolt: BOLT,
   // 翻译：“文”与“A”（M26 规则 2）
   // 分割长图：一张图中间一道虚线（M08 分割）
   split: '<rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M4.5 10h11" stroke-dasharray="2 1.8"/>',
@@ -216,7 +218,7 @@ async function paintVerb() {
 const favMin = () => S.settings.frequentMinUses;
 // 关掉表情包制作时表情包整个不出现（搜索里也没有），数据保留；网格里再按“全部 / 做好的 / AI 出的”筛
 const memeShown = (r: RecordSummary) => !isMeme(r) || (memeOn() && (S.filter !== 'meme' || ofSource(r, S.memeSrc)));
-const listed = () => fromApp(visible(S.records, S.filter, S.matchIds, favMin()), S.app).filter(memeShown);
+const listed = () => fromApp(visible(S.records, S.filter, S.matchIds, favMin(), S.q), S.app).filter(memeShown);
 /** 网格里看得见的格子：一套收成一格（搜索时不叠） */
 // 正在删的一叠显示的那一张不画，这一叠立刻换成下一张；别的正在删的格子照常画（带 is-removing 淡出）
 const restack = new Set<number>();
@@ -241,11 +243,17 @@ const modKey = () => (S.platform.os === 'macos' ? '⌘' : 'Ctrl');
 const compact = () => S.settings.panelStyle === 'compact';
 const rowH = () => (compact() ? COMPACT.row : ROW_H);
 // 精简行只有一行：标题加淡色补充，命中图中文字时标题换成命中片段（M27 规则 4、5）
+/** 高亮用的词：片段靠关键词命中时名字、内容不标（标在关键词标签上，M25 规则 12） */
+const hlTerm = (r: RecordSummary) => (kwRank(r, S.q) < 2 ? '' : S.marks.get(r.id) ?? S.q);
 const titleHTML = (r: RecordSummary) => {
   const mono = r.kind === 'code' && !isSnip(r) ? ' mono' : '';
-  if (!compact()) return `<div class="title${mono}">${hl(r.title, S.marks.get(r.id) ?? S.q)}</div>`;
+  if (!compact()) {
+    // 片段名字后面跟关键词标签
+    const kw = kwTag(r, S.q);
+    return kw ? `<div class="title kwt"><span class="t">${hl(r.title, hlTerm(r))}</span>${kw}</div>` : `<div class="title${mono}">${hl(r.title, hlTerm(r))}</div>`;
+  }
   const p = rowParts(r, { q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id)?.text });
-  return `<div class="title${p.rev ? ' rev' : ''}">${p.ocr ? '<span class="ocr-tag">图中文字</span>' : ''}<span class="t${mono}">${p.title}</span>${p.extra ? `<span class="cx">${p.extra}</span>` : ''}</div>`;
+  return `<div class="title${p.rev ? ' rev' : ''}">${p.ocr ? '<span class="ocr-tag">图中文字</span>' : ''}<span class="t${mono}">${p.title}</span>${p.kw}${p.extra ? `<span class="cx">${p.extra}</span>` : ''}</div>`;
 };
 const idxLabel = (i: number) => (!compact() ? String(i + 1) : S.platform.os === 'macos' ? `⌘${i + 1}` : `Ctrl+${i + 1}`);
 const newSnipHTML = () => `<button class="btn sm new-snip" type="button" data-act="new">${svg('plus')}新建片段<kbd>${modKey()} N</kbd></button>`;
@@ -261,7 +269,7 @@ const thumb = (r: RecordSummary) =>
 const metaLine = (r: RecordSummary) => {
   // 片段：内容摘要 + 用过 N 次，不显示来源与时间（M25 规则 2）
   if (r.meme) return r.meme.source === 'ai' ? 'AI 出的' : '做好的';
-  const parts = r.snippetBody !== null ? [`<span class="snip-of">${hl(r.snippetBody, S.q)}</span>`, `用过 ${fmtInt(r.uses)} 次`]
+  const parts = r.snippetBody !== null ? [`<span class="snip-of">${hl(r.snippetBody, hlTerm(r))}</span>`, `用过 ${fmtInt(r.uses)} 次`]
     : [...(S.app === null ? [esc(source(r))] : []), rel(r.copiedAt), r.kind === 'video' && r.durationSec !== null ? fmtDur(r.durationSec) : fmtBytes(r.size)];
   if (isFav(r, favMin())) parts.push(`<span class="uses">用过 ${fmtInt(r.uses)} 次</span>`);
   // 命中来自图中文字时片段放最前：它是这一行出现在结果里的原因，放末尾在常见宽度下关键词会被省略号截掉
@@ -273,7 +281,7 @@ const metaLine = (r: RecordSummary) => {
 
 const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id === S.newId, hung = lineOn() && S.line.hung.includes(r.id)) => `
     <div class="item${isNew ? ' is-new' : ''}${S.removing.has(r.id) ? ' is-removing' : ''}${S.multi.has(r.id) ? ' is-multi' : ''}${stagger && i < 12 ? ' stg' : ''}" data-id="${r.id}" style="--i:${i}">
-      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? '片段，' : isMeme(r) ? '表情包，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}${hung ? '，已挂在晾衣绳上' : ''}" data-type="${typeOf(r)}">
+      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? `片段，${r.snippetKeyword ? `关键词 ${esc(r.snippetKeyword)}，` : ''}` : isMeme(r) ? '表情包，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}${hung ? '，已挂在晾衣绳上' : ''}" data-type="${typeOf(r)}">
         <div class="row-in">
           ${thumb(r)}
           <div class="main">
@@ -604,7 +612,22 @@ function setPeek(on: boolean) {
 // 精简搜索框只写“搜索”（M27 规则 3）
 const Q_PLACEHOLDER = q.placeholder;
 const qPlaceholder = (style: PanelStyle = S.settings.panelStyle) =>
-  S.app !== null ? ([...S.app].length > 8 ? '只在这个应用里搜索' : `在 ${S.app} 的记录里搜索`) : style === 'compact' ? '搜索' : Q_PLACEHOLDER;
+  S.app !== null ? ([...S.app].length > 8 ? '只在这个应用里搜索' : `在 ${S.app} 的记录里搜索`)
+  : snipMode() ? (style === 'compact' ? '名字或关键词' : '搜索片段名字或关键词…')
+  : style === 'compact' ? '搜索' : Q_PLACEHOLDER;
+/** 在“片段”分类：搜索框换成片段色、书签图标，占位文字改成搜片段（M25 规则 13） */
+const snipMode = (): boolean => S.filter === 'snip';
+const qIcon = $('.search > [data-icon]');
+function paintSearchMode() {
+  const m = snipMode() ? 'snip' : 'search';
+  win.dataset.mode = snipMode() ? 'snip' : '';
+  if (qIcon.dataset.icon !== m) {
+    qIcon.dataset.icon = m;
+    qIcon.innerHTML = svg(m);
+  }
+  q.setAttribute('aria-label', snipMode() ? '搜索片段' : '搜索剪切板历史');
+  q.placeholder = qPlaceholder();
+}
 function setStyleRoot(style: PanelStyle) {
   root.dataset.style = style;
   q.placeholder = qPlaceholder(style);
@@ -713,12 +736,16 @@ function ocrBlockHTML(d: RecordDetail): string {
   return `<details class="ocr-block"><summary>图中文字 <span class="muted">${esc(ocrLabel(st, d.ocrText))}</span></summary><div class="ocr-actions">${act}</div>${st === 1 ? `<pre class="ocr-text">${esc(d.ocrText ?? '')}</pre>` : ''}</details>`;
 }
 
-function bodyHTML(d: RecordDetail): string {
+// 片段内容里认识的占位符（M25 规则 15）：预览里标出来
+const PH = /(\{(?:cursor|clipboard|date|time)\})/;
+const phHTML = (t: string, each: (s: string) => string) => t.split(PH).map((p, i) => (i % 2 ? `<span class="ph">${p}</span>` : each(p))).join('');
+function bodyHTML(d: RecordDetail, snip = false): string {
   const text = d.text ?? '';
+  const ph = (t: string, each: (s: string) => string) => (snip ? phHTML(t, each) : each(t));
   const trunc = d.truncated ? '<p class="trunc">仅显示前 200 KB，复制时为完整内容</p>' : '';
   switch (d.kind) {
     case 'text':
-      return `<div class="p-text">${esc(text)}</div>${trunc}`;
+      return `<div class="p-text">${ph(text, esc)}</div>${trunc}`;
     case 'link': {
       const h = host(text);
       // 链接判定按去掉首尾空白的文字，库里存的是原文
@@ -729,7 +756,7 @@ function bodyHTML(d: RecordDetail): string {
           <div class="chips">${u.startsWith('https:') ? '<span class="chip ok">HTTPS</span>' : '<span class="chip">HTTP</span>'}<span class="chip">${esc(h)}</span></div></div>`;
     }
     case 'code':
-      return `<pre class="p-code" translate="no"><code>${text.split('\n').map((l) => `<span class="ln">${hlCode(l) || ' '}</span>`).join('')}</code></pre>${trunc}`;
+      return `<pre class="p-code" translate="no"><code>${text.split('\n').map((l) => `<span class="ln">${ph(l, hlCode) || ' '}</span>`).join('')}</code></pre>${trunc}`;
     case 'image': {
       const im = d.image;
       if (!im) return `<div class="p-empty">${MISSING}</div>`;
@@ -754,7 +781,8 @@ function bodyHTML(d: RecordDetail): string {
 
 function metaHTML(r: RecordSummary, d: RecordDetail | null) {
   // 片段没有来源与复制时间，换成上次使用（M25 规则 4）
-  const meta: [string, string][] = isSnip(r) ? [['上次使用', fmtDateTime(r.copiedAt)]] : [['来源', source(r)], ['复制于', fmtDateTime(r.copiedAt)]];
+  // 片段有关键词时信息栏第一项是关键词（M25 规则 12）
+  const meta: [string, string][] = isSnip(r) ? [...(r.snippetKeyword ? [['关键词', r.snippetKeyword] as [string, string]] : []), ['上次使用', fmtDateTime(r.copiedAt)]] : [['来源', source(r)], ['复制于', fmtDateTime(r.copiedAt)]];
   meta.push(['大小', fmtBytes(r.size)], ['使用', `${fmtInt(r.uses)} 次`]);
   if (r.kind === 'video' && r.durationSec !== null) meta.push(['时长', fmtDur(r.durationSec)]);
   if (d) {
@@ -773,7 +801,7 @@ function metaHTML(r: RecordSummary, d: RecordDetail | null) {
   // “来源”可点：只看这个应用（M29 规则 2）
   return meta.map(([k, v]) => k === '来源' && r.app?.name
     ? `<div><dt>${k}</dt><dd><button class="src-btn" type="button" data-act="src" title="只看来自 ${esc(v)} 的记录">${esc(v)}</button></dd></div>`
-    : `<div><dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd></div>`).join('');
+    : `<div><dt>${k}</dt><dd${k === '关键词' ? ' class="mono"' : ''} title="${esc(v)}">${esc(v)}</dd></div>`).join('');
 }
 
 // 摘要立即渲染；正文异步取详情，序号过期的结果丢弃。同一条只取一次（摘要更新只刷新头部与信息栏）
@@ -781,7 +809,9 @@ function metaHTML(r: RecordSummary, d: RecordDetail | null) {
 let detailSeq = 0, bodyFor: number | null = null;
 const details = new Map<number, RecordDetail>();
 // 片段的名字大字放在正文最上方，高亮与列表标题一致（M25 规则 4）
-const snipNameHTML = (r: RecordSummary) => `<h3 class="p-snip-name">${hl(r.title, S.marks.get(r.id) ?? S.q)}</h3>`;
+// 有关键词时名字下面一行写关键词，允许自动展开的接着写“自动展开”，总开关关着时注明（M25 规则 12、14）
+const snipNameHTML = (r: RecordSummary) => `<h3 class="p-snip-name">${hl(r.title, hlTerm(r))}</h3>`
+  + (r.snippetKeyword ? `<p class="p-snip-kw">关键词 ${kwTag(r, S.q, false)}${r.snippetAuto ? ` · <span class="on">${svg('bolt')}自动展开${S.settings.autoExpand ? '' : '（设置里没打开）'}</span>` : ''}</p>` : '');
 // 表情包的预览：大图用原文件（会动），按钮在正文里
 const memeBodyHTML = (r: RecordSummary, d: RecordDetail | null) =>
   previewHTML(r, { nameHTML: hl(r.title, S.marks.get(r.id) ?? S.q), src: d?.image?.src ?? null, w: d?.image?.w ?? 0, h: d?.image?.h ?? 0, verb: copyVerb(S.canPaste), mod: modKey() });
@@ -791,7 +821,7 @@ function showBody(d: RecordDetail | null, fade: boolean) {
   const cur = d && S.records.get(d.id);
   // 译文区块挂在正文最后：文本、代码在原文之后，图片、文件在图中文字之后（M26 规则 3）
   pbody.innerHTML = d && cur && isMeme(cur) ? memeBodyHTML(cur, d)
-    : d ? (cur && isSnip(cur) ? snipNameHTML(cur) : '') + bodyHTML(d) + `<div class="tr-slot">${trSlotHTML(d)}</div>` : '';
+    : d ? (cur && isSnip(cur) ? snipNameHTML(cur) : '') + bodyHTML(d, !!cur && isSnip(cur)) + `<div class="tr-slot">${trSlotHTML(d)}</div>` : '';
   pbody.scrollTop = 0;
   if (cur) pmeta.innerHTML = isMeme(cur) ? '' : metaHTML(cur, d);
   paintSplitBtn();
@@ -1029,7 +1059,10 @@ function renderPreview(fade = false) {
   if (bodyFor === r.id) {
     // 搜索词变了、选中没变：只换名字的高亮
     const nm = pbody.querySelector('.p-snip-name');
-    if (nm && snip) nm.outerHTML = snipNameHTML(r);
+    if (nm && snip) {
+      pbody.querySelector('.p-snip-kw')?.remove();
+      nm.outerHTML = snipNameHTML(r);
+    }
     return;
   }
   bodyFor = r.id;
@@ -1497,6 +1530,7 @@ function renderTabs(instant: boolean) {
   qChip.hidden = S.filter === 'all';
   qChip.dataset.type = S.filter;
   qChip.lastElementChild!.textContent = FL[S.filter];
+  paintSearchMode();
 }
 // 界面记忆（分类 M06 等）：合并写进 settings，失败不提示。
 // 防抖 300ms：按住 Mod+←/→ 连续切换时只写最后落定的值；成功后只合并本次 patch，不回滚同时进行的设置保存
@@ -3542,18 +3576,20 @@ async function submitSnippet() {
   const { mode, id } = snipFor, changed = textual ? snippetTextChange(text, snipFor.text, snipTextIn.readOnly) : null;
   snipSaving = true;
   try {
-    if (mode === 'new') await createSnippet(name, text);
-    else if (mode === 'edit') await updateSnippet(id!, name, changed);
+    // 关键词、自动展开在对话框里还没有输入框：新建不设，编辑沿用片段现有的
+    const cur = id === null ? undefined : S.records.get(id);
+    if (mode === 'new') await createSnippet(name, text, null, false);
+    else if (mode === 'edit') await updateSnippet(id!, name, changed, cur?.snippetKeyword ?? null, cur?.snippetAuto ?? false);
     else {
       // 存为片段复制原记录；内容改过再改一次
-      const nid = await saveSnippet(id!, name);
+      const nid = await saveSnippet(id!, name, null, false);
       // 片段已建好：对话框改为编辑这一条，改内容失败后重试不会再建一条
       snipFor = { mode: 'edit', id: nid, text: snipFor.text };
       $('#snip-title').textContent = '编辑片段';
       $('#snipSubmit').textContent = '保存修改';
       if (changed !== null) {
         try {
-          await updateSnippet(nid, name, changed);
+          await updateSnippet(nid, name, changed, null, false);
         } catch (e) {
           const err = e as AppError;
           snipErr(snipTextIn, snipTextErr, `片段已存好，但内容没有改成：${err.message}`);
@@ -4040,6 +4076,8 @@ const hkOpts = [[shotKey, '截图', 'shot'], [recKey, '录屏', 'rec'], [trKey, 
 await onHotkeyPressed((role) => {
   // 被自己的全局快捷键拦下的组合也算收到了主键，松开修饰键时不报“没收到组合键”
   hotkeyGot = true;
+  // 片段快捷键（M25 规则 13）：设置里还没有它的录制框，先不认
+  if (role === 'snippets') return;
   if (role !== 'panel') {
     const [self, name] = hkOpts.find((o) => o[2] === role)!;
     const other = hkOpts.find(([f]) => f !== self && hkOn(f.input));

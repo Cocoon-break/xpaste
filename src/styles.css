@@ -858,7 +858,17 @@ dialog > form { display: contents; }
 :root[data-style="compact"] .q-chip:not([hidden]) ~ input::placeholder { color: transparent; }
 .q-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--tg, var(--muted)); }
 .q-chip[data-type="all"] i, .q-chip[data-type="fav"] i { background: var(--c-fav); }
-.q-chip[data-type="snip"] i { background: var(--c-snip); }
+/* 片段模式（M25 规则 13）：在“片段”分类时搜索框换成片段色——放大镜换书签、描边与聚焦色换片段色；
+   精简模式的分类标签换成片段色底与片段色字（不要圆点），占位文字照常显示“名字或关键词” */
+.window[data-mode="snip"] .search { border-color: color-mix(in srgb, var(--c-snip) 35%, var(--line-2)); }
+.window[data-mode="snip"] .search:focus-within { border-color: var(--c-snip); }
+.window[data-mode="snip"] .search > [data-icon] { color: var(--c-snip); }
+:root[data-style="compact"] .q-chip[data-type="snip"]:not([hidden]) {
+  color: var(--c-snip); font-weight: 600;
+  background: color-mix(in srgb, var(--c-snip) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-snip) 38%, transparent);
+}
+.q-chip[data-type="snip"] i { display: none; }
+:root[data-style="compact"] .q-chip[data-type="snip"]:not([hidden]) ~ input::placeholder { color: var(--faint); }
 /* 暂停记录：搜索框右侧一个可点的标记（M27 规则 10），状态点同标题栏 */
 :root[data-style="compact"] .paused-pill:not([hidden]) {
   flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border: 0; border-radius: 5px;
@@ -1004,3 +1014,26 @@ dialog > form { display: contents; }
 .sp-foot { position: sticky; bottom: -14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px -16px -14px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--sheet); backdrop-filter: blur(8px); }
 .sp-state { margin-right: auto; font-size: 12px; color: var(--faint); }
 .sp-state.warn { color: var(--danger); }
+
+/* 片段关键词（M25 规则 12）：等宽、片段色的小标签；允许自动展开的在标签里多一个闪电（规则 14） */
+.kw {
+  flex: none; align-self: center; display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 5px; border-radius: 4px;
+  font: 500 11px/1 var(--font-mono); color: var(--c-snip); white-space: nowrap;
+  background: color-mix(in srgb, var(--c-snip) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-snip) 24%, transparent);
+}
+.kw .ic { width: 10px; height: 10px; stroke-width: 1.8; }
+.kw mark { padding: 0; border-radius: 2px; }
+/* 搜索词完全等于关键词：整枚标签换成高亮底 */
+.kw.hit { background: var(--mark-bg); color: var(--mark-fg); box-shadow: none; }
+.title.kwt { display: flex; align-items: center; gap: 7px; }
+.title.kwt .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-style="compact"] .title .kw { height: 16px; font-size: 10.5px; padding: 0 4px; }
+/* 精简行：名字不参与收缩（按比例分摊时会被削掉零点几像素而出省略号），最多占一半，先收内容摘要 */
+:root[data-style="compact"] .title:has(.kw) .t { flex-shrink: 0; max-width: 50%; }
+.p-snip-name:has(+ .p-snip-kw) { margin-bottom: 6px; }
+.p-snip-kw { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px; font-size: 12px; color: var(--faint); }
+.p-snip-kw .on { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.p-snip-kw .on .ic { width: 12px; height: 12px; color: var(--c-snip); }
+/* 内容里的占位符（规则 15）：预览里标出来 */
+.ph { color: var(--cursor); background: color-mix(in srgb, var(--beam) 14%, transparent); border-radius: 4px; padding: 0 2px; }
+.pmeta dd.mono { font: 12px var(--font-mono); color: var(--c-snip); }

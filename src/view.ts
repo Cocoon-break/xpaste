@@ -15,12 +15,20 @@ export const memeCategory = (available: boolean, enabled: boolean, compact: bool
 /** 分类栏上的分类：全部、常用、片段、表情包 ｜ 文本……；没有表情包分类时去掉它 */
 export const tabFilters = (meme: boolean): Filter[] => FILTERS.map(([k]) => k).filter((k) => meme || k !== 'meme');
 
-/** 分类 ∩ 搜索结果（`null` 表示无搜索），常用按次数排，表情包按用过次数、上次使用排，其余片段、表情包在前，置顶优先再按时间、id 倒序。 */
+/** 片段关键词对搜索词的档次（M25 规则 12，不分大小写）：0 完全一样，1 以搜索词开头，2 其他（含没有关键词、没有搜索词） */
+export const kwRank = (r: RecordSummary, q: string): 0 | 1 | 2 => {
+  const k = r.snippetKeyword?.toLowerCase(), t = q.trim().toLowerCase();
+  return !k || !t ? 2 : k === t ? 0 : k.startsWith(t) ? 1 : 2;
+};
+
+/** 分类 ∩ 搜索结果（`null` 表示无搜索），常用按次数排，表情包按用过次数、上次使用排，其余片段、表情包在前，
+ *  片段里关键词完全对上、前缀对上的依次在前（`q` 为搜索词），置顶优先再按时间、id 倒序。 */
 export const visible = (
   records: Map<number, RecordSummary>,
   f: Filter,
   matchIds: Set<number> | null,
   min: number,
+  q = '',
 ): RecordSummary[] =>
   [...records.values()]
     .filter((r) => inFilter(r, f, min, matchIds !== null) && (matchIds === null || matchIds.has(r.id)))
@@ -29,7 +37,7 @@ export const visible = (
         ? (a, b) => b.uses - a.uses || b.copiedAt - a.copiedAt
         : f === 'meme' ? memeOrder
         : (a, b) => Number(isSnip(b)) - Number(isSnip(a)) || Number(isMeme(b)) - Number(isMeme(a)) || (isMeme(a) && isMeme(b) ? memeOrder(a, b) : 0)
-          || Number(b.pinned) - Number(a.pinned) || b.copiedAt - a.copiedAt || b.id - a.id,
+          || kwRank(a, q) - kwRank(b, q) || Number(b.pinned) - Number(a.pinned) || b.copiedAt - a.copiedAt || b.id - a.id,
     );
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
