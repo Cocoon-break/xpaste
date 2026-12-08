@@ -509,6 +509,8 @@ pub fn begin(app: &AppHandle, mode: Mode) {
     if hide_panel {
         crate::panel::hide(app);
     }
+    // 菜单开着时按的快捷键：菜单留着一起截进去，冻结完再关（M17 规则 7）
+    xpaste_platform::hold_menus();
     // 录屏用不到识别，不在开始采集时抢 CPU 加载模型
     if mode != Mode::Rec {
         warm_ocr();
@@ -557,7 +559,13 @@ fn freeze(app: &AppHandle, generation: u64, settle: bool, mode: Mode) {
         std::thread::sleep(Duration::from_millis(50));
     }
     let t = Instant::now();
-    let frames = match xpaste_platform::freeze_displays() {
+    let frozen = xpaste_platform::freeze_displays();
+    #[cfg(target_os = "macos")]
+    xpaste_platform::close_menus();
+    // Windows 上菜单属于主线程，切过去关
+    #[cfg(windows)]
+    let _ = app.run_on_main_thread(xpaste_platform::close_menus);
+    let frames = match frozen {
         Ok(f) if !f.is_empty() => f,
         Ok(_) => {
             log::warn!("截图时没有可冻结的显示器");

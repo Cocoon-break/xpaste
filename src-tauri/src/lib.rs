@@ -208,6 +208,9 @@ pub fn run() {
             if let Err(e) = tray::setup(app) {
                 log::warn!("托盘图标创建失败：{e}");
             }
+            // 菜单开着时按全局快捷键当场生效，不等菜单关上（M17 规则 7）
+            #[cfg(target_os = "macos")]
+            xpaste_platform::hotkeys_in_menus();
             if let Err(e) = hotkey::register(
                 app.handle(),
                 &hotkey::Keys {
