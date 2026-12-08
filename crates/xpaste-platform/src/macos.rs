@@ -1302,15 +1302,16 @@ pub fn paste(_target: Option<isize>) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Command、Option、Shift、Control 中有没有按着的（M26 规则 18、M25 规则 14）。
+/// 实体键盘上 Command、Option、Shift、Control 中有没有按着的（M26 规则 18、M25 规则 14）。
+/// 只看硬件状态：合并的会话状态会带上我们刚发出的 ⌘V 的 Command，粘贴后等它松开会一直等到超时。
 pub fn modifiers_down() -> bool {
     let mask = CGEventFlags::MaskCommand
         | CGEventFlags::MaskAlternate
         | CGEventFlags::MaskShift
         | CGEventFlags::MaskControl;
-    // kCGEventSourceStateCombinedSessionState = 0
+    // kCGEventSourceStateHIDSystemState = 1
     // SAFETY: 纯查询，无指针参数
-    unsafe { CGEventSourceFlagsState(0) & mask.0 != 0 }
+    unsafe { CGEventSourceFlagsState(1) & mask.0 != 0 }
 }
 
 /// 向前台应用发 ⌘C，标志显式只带 Command（不叠上还按着的 ⌥⇧）。调用方已查过辅助功能权限。

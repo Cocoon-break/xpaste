@@ -224,6 +224,8 @@ impl Drop for Finish<'_> {
 }
 
 /// 最多等 `KEYS_UP_MS` 让修饰键松开，松开了为 true：按着 Shift 时退格、← 会变成选中。
+/// macOS 只看实体键（刚发的 ⌘V 不算）；Windows 的 `GetAsyncKeyState` 也算注入的按键，
+/// 但我们发的 Ctrl+V 带了 Ctrl 松开，不会留着。
 pub(crate) fn wait_keys_up() -> bool {
     let t0 = Instant::now();
     while xpaste_platform::modifiers_down() {
@@ -277,10 +279,32 @@ fn run_expansion(
         log::info!("expand 跳过 reason=typing");
         return Ok(None);
     }
+    // 写回原剪切板，返回写入序号；失败记警告
+    let restore = || match p.write(&orig) {
+        Ok(s) => {
+            crate::belt::restored(orig_seq, s);
+            crate::mixer::restored(orig_seq, s);
+            Some(s)
+        }
+        Err(e) => {
+            log::warn!("expand 恢复剪切板失败 id={id}：{e}");
+            None
+        }
+    };
     done.begin_write();
-    let seq = p
-        .write(&[text_flavor(&filled.text)])
-        .map_err(platform_err)?;
+    let seq = match p.write(&[text_flavor(&filled.text)]) {
+        Ok(s) => s,
+        Err(e) => {
+            // macOS 先清空再写，写失败时剪切板可能已经空了：变了就尽力放回原来的
+            if !orig.is_empty()
+                && p.change_count() != orig_seq
+                && let Some(s) = restore()
+            {
+                state.last_write_seq.store(s, Ordering::SeqCst);
+            }
+            return Err(platform_err(e));
+        }
+    };
     let pasted = p.send_backspaces(kw_chars).and_then(|sent| {
         if !sent {
             log::info!("expand 跳过 reason=typing");
@@ -298,18 +322,11 @@ fn run_expansion(
         p.sleep(RESTORE_DELAY_MS);
         r.map(|()| true)
     });
-    let mut last = seq;
     // 等待期间用户又复制了别的：不恢复，留着用户的
-    if !orig.is_empty() && p.change_count() == seq {
-        match p.write(&orig) {
-            Ok(s) => {
-                last = s;
-                crate::belt::restored(orig_seq, s);
-                crate::mixer::restored(orig_seq, s);
-            }
-            Err(e) => log::warn!("expand 恢复剪切板失败 id={id}：{e}"),
-        }
-    }
+    let last = (!orig.is_empty() && p.change_count() == seq)
+        .then(restore)
+        .flatten()
+        .unwrap_or(seq);
     // 先记序号再关 `writing`，中间没有空当
     state.last_write_seq.store(last, Ordering::SeqCst);
     done.end_write();
@@ -329,7 +346,7 @@ fn platform_err(e: PlatformError) -> AppError {
 trait Platform {
     /// 不展开的情况（M25 规则 14）：安全输入开着、前台是 xPaste 自己、输入法正在组字
     fn skip_reason(&self) -> Option<&'static str>;
-    /// 发退格前一刻再看用户有没有又输入，有就不发、返回 false（macOS 上和打字回调同在主线程，没有空当）
+    /// 发退格前一刻再看用户有没有又输入，有就不发、返回 false（macOS 上和打字回调同在主线程，几乎没有空当：主线程队列里还没交给监听的按键看不到）
     fn send_backspaces(&self, n: usize) -> Result<bool, PlatformError>;
     fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError>;
     /// 原剪切板（全部格式和其中的文字，`{clipboard}` 用）；读不到时为空
@@ -470,8 +487,8 @@ mod tests {
         sensitive: bool,
         /// 跳过检查的结果（安全输入、输入法组字等）
         skip: Option<&'static str>,
-        /// 写剪切板失败
-        fail_write: bool,
+        /// 下一次写剪切板失败，失败前已清空了剪切板（变化计数加 1，像 macOS 的 clearContents）
+        fail_write: Cell<bool>,
         /// 发退格前一刻（主线程上）发现用户又有输入
         interrupt_at_backspaces: bool,
         /// 修饰键一直按着不松
@@ -490,7 +507,7 @@ mod tests {
                 typed: false,
                 sensitive: false,
                 skip: None,
-                fail_write: false,
+                fail_write: Cell::new(false),
                 interrupt_at_backspaces: false,
                 keys_held: false,
             }
@@ -530,7 +547,8 @@ mod tests {
         fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError> {
             // 两次写入都在 writing 期间：采集线程按自身写入跳过
             assert!(self.state.writing.load(Ordering::SeqCst));
-            if self.fail_write {
+            if self.fail_write.replace(false) {
+                self.count.set(self.count.get() + 1);
                 return Err(PlatformError::Clipboard("假的".into()));
             }
             self.calls
@@ -729,15 +747,22 @@ mod tests {
         let state = AppState::for_test();
         let id = snippet(&state, "内容");
         rt().buf.set_suspended(true);
-        let mut fake = Fake::new(&state);
-        fake.fail_write = true;
+        let fake = Fake::new(&state);
+        fake.fail_write.set(true);
         assert!(run_expansion(&state, &fake, id, 3).is_err());
-        // 没写上就不删关键词
-        assert!(fake.calls().is_empty());
+        // 没写上就不删关键词；剪切板可能已被清空，尽力放回原来的，这次写入同样不进历史
+        assert_eq!(fake.calls(), ["write:原来的"]);
+        assert_eq!(state.last_write_seq.load(Ordering::SeqCst), 12);
         assert!(!state.writing.load(Ordering::SeqCst));
         assert!(!busy());
         assert!(buffer_resumed());
         assert_eq!(uses(&state, id), 0);
+        // 敏感的原剪切板不写回
+        let mut fake = Fake::new(&state);
+        fake.sensitive = true;
+        fake.fail_write.set(true);
+        assert!(run_expansion(&state, &fake, id, 3).is_err());
+        assert!(fake.calls().is_empty());
     }
 
     #[test]

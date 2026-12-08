@@ -303,7 +303,7 @@ pub async fn copy(
         && f.cursor_back > 0
     {
         let n = f.cursor_back;
-        // Windows 上用户可能还按着 Shift；面板 Enter 粘贴路径下不太可能，不额外等
+        // Shift + Enter（粘贴为纯文本）的 Shift 可能还按着：move_cursor_back 等它松开再发 ←
         tauri::async_runtime::spawn_blocking(move || move_cursor_back(&app, n))
             .await
             .map_err(|e| AppError::Invalid(format!("阻塞任务失败：{e}")))?;
