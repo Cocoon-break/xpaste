@@ -1,0 +1,260 @@
+//! 从 Alfred 读片段（M25 规则 16）：本机设置目录或 `.alfredsnippets`（zip）。
+//! 每条的关键词 = 分组前缀 + keyword + 后缀，去掉空白。
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::commands::snippets::SnippetItem;
+use crate::error::AppError;
+
+pub struct AlfredGroup {
+    pub name: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub items: Vec<SnippetItem>,
+}
+
+#[derive(Deserialize)]
+struct Wrap {
+    alfredsnippet: Raw,
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    keyword: String,
+    #[serde(default)]
+    snippet: String,
+    #[serde(default)]
+    dontautoexpand: bool,
+}
+
+fn bad() -> AppError {
+    AppError::Invalid("这不是 Alfred 导出的片段文件".into())
+}
+
+fn cut100(s: &str) -> String {
+    s.chars().take(100).collect()
+}
+
+/// 名字为空时依次用关键词、内容首行。
+fn to_item(raw: Raw, prefix: &str, suffix: &str) -> SnippetItem {
+    let kw: String = format!("{prefix}{}{suffix}", raw.keyword)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let name = [
+        raw.name.trim(),
+        raw.keyword.trim(),
+        raw.snippet.lines().next().unwrap_or("").trim(),
+    ]
+    .into_iter()
+    .find(|s| !s.is_empty())
+    .map(cut100)
+    .unwrap_or_default();
+    // 没写关键词的不加前后缀，保持无关键词
+    let has_kw = !raw.keyword.trim().is_empty();
+    SnippetItem {
+        name,
+        text: raw.snippet,
+        keyword: has_kw.then_some(kw),
+        auto_expand: has_kw && !raw.dontautoexpand,
+    }
+}
+
+/// info.plist 里的前后缀；读不出来当空。
+fn affixes(plist: Option<&[u8]>) -> (String, String) {
+    let Some(v) = plist.and_then(|b| plist::Value::from_reader(std::io::Cursor::new(b)).ok())
+    else {
+        return Default::default();
+    };
+    let get = |k: &str| {
+        v.as_dictionary()
+            .and_then(|d| d.get(k))
+            .and_then(|x| x.as_string())
+            .unwrap_or("")
+            .to_string()
+    };
+    (get("snippetkeywordprefix"), get("snippetkeywordsuffix"))
+}
+
+fn build(name: &str, plist: Option<&[u8]>, jsons: &[Vec<u8>]) -> Option<AlfredGroup> {
+    let (prefix, suffix) = affixes(plist);
+    let items: Vec<_> = jsons
+        .iter()
+        .filter_map(|b| serde_json::from_slice::<Wrap>(b).ok())
+        .map(|w| to_item(w.alfredsnippet, &prefix, &suffix))
+        .collect();
+    (!items.is_empty()).then(|| AlfredGroup {
+        name: name.into(),
+        prefix,
+        suffix,
+        items,
+    })
+}
+
+/// 本机 Alfred 设置目录：先认 prefs.json 的 `current`，没有就用默认的 Alfred.alfredpreferences。
+pub fn prefs_dir(home: &Path) -> Option<PathBuf> {
+    let base = home.join("Library/Application Support/Alfred");
+    let cur = std::fs::read(base.join("prefs.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["current"].as_str().map(PathBuf::from))
+        .filter(|s| !s.as_os_str().is_empty());
+    let dir = cur.unwrap_or_else(|| base.join("Alfred.alfredpreferences"));
+    dir.is_dir().then_some(dir)
+}
+
+/// 读 `snippets/<组>/*.json` 与 `info.plist`；空分组略过。
+pub fn read_prefs(dir: &Path) -> Result<Vec<AlfredGroup>, AppError> {
+    let mut out = Vec::new();
+    let mut groups: Vec<_> = std::fs::read_dir(dir.join("snippets"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    groups.sort();
+    for g in groups {
+        let mut files: Vec<_> = std::fs::read_dir(&g)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        files.sort();
+        let jsons: Vec<_> = files.iter().filter_map(|p| std::fs::read(p).ok()).collect();
+        let plist = std::fs::read(g.join("info.plist")).ok();
+        let name = g
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.extend(build(&name, plist.as_deref(), &jsons));
+    }
+    Ok(out)
+}
+
+/// 读 `.alfredsnippets`（zip）；没有任何片段时报“这不是 Alfred 导出的片段文件”。
+pub fn read_bundle(bytes: &[u8], name: &str) -> Result<AlfredGroup, AppError> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad())?;
+    let (mut plist, mut jsons) = (None, Vec::new());
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).map_err(|_| bad())?;
+        let n = f.name_raw().iter().map(|&b| b as char).collect::<String>();
+        let mut buf = Vec::new();
+        if n.ends_with(".json") {
+            f.read_to_end(&mut buf).map_err(|_| bad())?;
+            jsons.push((n, buf));
+        } else if n.ends_with("info.plist") {
+            f.read_to_end(&mut buf).map_err(|_| bad())?;
+            plist = Some(buf);
+        }
+    }
+    jsons.sort_by(|a, b| a.0.cmp(&b.0));
+    let jsons: Vec<_> = jsons.into_iter().map(|j| j.1).collect();
+    build(name, plist.as_deref(), &jsons).ok_or_else(bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("xpaste-alfred-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>snippetkeywordprefix</key><string>//</string><key>snippetkeywordsuffix</key><string></string></dict></plist>"#;
+    const A: &str =
+        r#"{"alfredsnippet":{"name":"家","keyword":"addr","snippet":"xx路1号","uid":"1"}}"#;
+    const B: &str = r#"{"alfredsnippet":{"name":"公司","keyword":"co","snippet":"yy","uid":"2","dontautoexpand":true}}"#;
+
+    #[test]
+    fn reads_prefs_dir_with_prefix_and_dontautoexpand() {
+        let d = tmp("prefs");
+        let g = d.join("snippets/地址");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("info.plist"), PLIST).unwrap();
+        std::fs::write(g.join("a.json"), A).unwrap();
+        std::fs::write(g.join("b.json"), B).unwrap();
+        let gs = read_prefs(&d).unwrap();
+        assert_eq!(gs.len(), 1);
+        assert_eq!(gs[0].name, "地址");
+        assert_eq!(gs[0].prefix, "//");
+        let i = &gs[0].items;
+        assert_eq!(i[0].keyword.as_deref(), Some("//addr"));
+        assert_eq!(i[1].keyword.as_deref(), Some("//co"));
+        assert!(i[0].auto_expand && !i[1].auto_expand);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn prefs_dir_follows_current() {
+        let h = tmp("home");
+        assert_eq!(prefs_dir(&h), None);
+        let base = h.join("Library/Application Support/Alfred");
+        let def = base.join("Alfred.alfredpreferences");
+        std::fs::create_dir_all(&def).unwrap();
+        assert_eq!(prefs_dir(&h), Some(def));
+        let other = h.join("drive/Alfred.alfredpreferences");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            base.join("prefs.json"),
+            format!(r#"{{"current":"{}"}}"#, other.display()),
+        )
+        .unwrap();
+        assert_eq!(prefs_dir(&h), Some(other));
+        std::fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn bundle_zip_and_bad_file() {
+        let mut buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file("info.plist", o).unwrap();
+            z.write_all(PLIST.as_bytes()).unwrap();
+            z.start_file("a.json", o).unwrap();
+            z.write_all(A.as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        let g = read_bundle(&buf, "包").unwrap();
+        assert_eq!(g.items.len(), 1);
+        assert_eq!(g.items[0].keyword.as_deref(), Some("//addr"));
+        let e = read_bundle(b"not zip", "包").err().unwrap();
+        assert_eq!(e.to_string(), "这不是 Alfred 导出的片段文件");
+    }
+
+    #[test]
+    fn empty_name_falls_back() {
+        let r = |n: &str, k: &str, s: &str| {
+            to_item(
+                Raw {
+                    name: n.into(),
+                    keyword: k.into(),
+                    snippet: s.into(),
+                    dontautoexpand: false,
+                },
+                "",
+                "",
+            )
+        };
+        assert_eq!(r("", "k", "text").name, "k");
+        assert_eq!(r("", "", "第一行\n第二行").name, "第一行");
+        assert_eq!(r("", "", &"字".repeat(150)).name.chars().count(), 100);
+    }
+
+    /// 真机核对：只打印分组数与条数。`cargo test -p xpaste alfred::tests::real -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_prefs_counts() {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let gs = read_prefs(&prefs_dir(&home).unwrap()).unwrap();
+        let counts: Vec<_> = gs.iter().map(|g| g.items.len()).collect();
+        println!("groups={} items={counts:?}", gs.len());
+    }
+}

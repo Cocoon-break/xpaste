@@ -174,15 +174,28 @@ pub fn import_snippets(
 ) -> Result<ImportReport, AppError> {
     let bytes = std::fs::read(&path)?;
     let file = parse_file(&bytes)?;
+    let r = create_planned(&app, &state, &file.snippets)?;
+    log::info!(
+        "导入片段 {} 个，跳过 {} 个已有，{} 个不合规，{} 个关键词被清空",
+        r.imported,
+        r.skipped,
+        r.invalid,
+        r.cleared.len()
+    );
+    Ok(r)
+}
+
+/// 走 `plan_import`，逐条新建，最后刷新自动展开（M25 规则 12）。
+fn create_planned(
+    app: &AppHandle,
+    state: &AppState,
+    items: &[SnippetItem],
+) -> Result<ImportReport, AppError> {
     let ImportPlan {
         items: create,
         skipped,
         cleared,
-    } = plan_import(
-        &file.snippets,
-        &existing(&state)?,
-        &state.store().snippet_keywords()?,
-    );
+    } = plan_import(items, &existing(state)?, &state.store().snippet_keywords()?);
     let (mut imported, mut invalid) = (0, 0);
     for it in create {
         let meta = SnippetMeta {
@@ -195,23 +208,102 @@ pub fn import_snippets(
         match r {
             Ok(id) => {
                 imported += 1;
-                emit_summary(&app, RECORD_ADDED, id);
+                emit_summary(app, RECORD_ADDED, id);
             }
             Err(xpaste_core::CoreError::InvalidSettings(_)) => invalid += 1,
             Err(e) => return Err(e.into()),
         }
     }
-    crate::expand::refresh(&app);
-    log::info!(
-        "导入片段 {imported} 个，跳过 {skipped} 个已有，{invalid} 个不合规，{} 个关键词被清空",
-        cleared.len()
-    );
+    crate::expand::refresh(app);
     Ok(ImportReport {
         imported,
         skipped,
         invalid,
         cleared,
     })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlfredGroupView {
+    pub name: String,
+    pub count: u32,
+    pub auto_count: u32,
+    pub prefix: String,
+    pub suffix: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlfredScan {
+    pub path: String,
+    pub groups: Vec<AlfredGroupView>,
+}
+
+/// 本机 Alfred 的片段分组（M25 规则 16）；没装、读不到或在 Windows 上返回 None。
+#[tauri::command(async)]
+pub fn alfred_scan() -> Result<Option<AlfredScan>, AppError> {
+    #[cfg(not(target_os = "macos"))]
+    return Ok(None);
+    #[cfg(target_os = "macos")]
+    {
+        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+            return Ok(None);
+        };
+        let Some(dir) = crate::alfred::prefs_dir(&home) else {
+            return Ok(None);
+        };
+        let groups = crate::alfred::read_prefs(&dir)?
+            .into_iter()
+            .map(|g| AlfredGroupView {
+                count: g.items.len() as u32,
+                auto_count: g.items.iter().filter(|i| i.auto_expand).count() as u32,
+                name: g.name,
+                prefix: g.prefix,
+                suffix: g.suffix,
+            })
+            .collect();
+        Ok(Some(AlfredScan {
+            path: dir.to_string_lossy().into_owned(),
+            groups,
+        }))
+    }
+}
+
+/// 从 Alfred 导入：`file` 有值读 `.alfredsnippets`，否则读本机设置里 `groups` 中的分组。
+#[tauri::command(async)]
+pub fn alfred_import(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    groups: Vec<String>,
+    file: Option<String>,
+) -> Result<ImportReport, AppError> {
+    let items: Vec<SnippetItem> = if let Some(path) = file {
+        let name = std::path::Path::new(&path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::alfred::read_bundle(&std::fs::read(&path)?, &name)?.items
+    } else {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let dir = home
+            .and_then(|h| crate::alfred::prefs_dir(&h))
+            .ok_or_else(|| AppError::Invalid("没有找到本机的 Alfred".into()))?;
+        crate::alfred::read_prefs(&dir)?
+            .into_iter()
+            .filter(|g| groups.contains(&g.name))
+            .flat_map(|g| g.items)
+            .collect()
+    };
+    let r = create_planned(&app, &state, &items)?;
+    log::info!(
+        "alfred 导入 imported={} skipped={} cleared={} invalid={}",
+        r.imported,
+        r.skipped,
+        r.cleared.len(),
+        r.invalid
+    );
+    Ok(r)
 }
 
 #[cfg(test)]

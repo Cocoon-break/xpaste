@@ -1,3 +1,4 @@
+mod alfred;
 mod assets;
 mod belt;
 mod belt_window;
@@ -569,6 +570,8 @@ pub fn run() {
             commands::records::split_save,
             commands::snippets::export_snippets,
             commands::snippets::import_snippets,
+            commands::snippets::alfred_scan,
+            commands::snippets::alfred_import,
             commands::records::copy_text_plain,
             commands::records::reocr,
             commands::records::ocr_progress,
