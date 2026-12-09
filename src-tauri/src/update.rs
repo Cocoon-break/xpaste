@@ -187,6 +187,8 @@ fn save_pins(app: &AppHandle) {
 /// 打开更新窗口（托盘、设置页）；已开着就提到前面。普通带标题栏的窗口，关掉即销毁，下次打开重新检查。
 pub fn open_window(app: &AppHandle) {
     crate::panel::on_main(app, |app| {
+        // 激活前记下前台应用，关窗时交还，否则粘贴的 ⌘V 会发给 xPaste 自己。要在建窗之前：新建窗口默认 focused，建好时已激活应用
+        remember_front();
         let w = match app.get_webview_window(LABEL) {
             Some(w) => Ok(w),
             None => WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("update.html".into()))
@@ -197,14 +199,84 @@ pub fn open_window(app: &AppHandle) {
                 .maximizable(false)
                 .center()
                 .theme(crate::panel::current_theme(app))
-                .build(),
+                .build()
+                .inspect(|w| {
+                    w.on_window_event(|e| {
+                        if matches!(e, tauri::WindowEvent::Destroyed) {
+                            give_back_front();
+                        }
+                    })
+                }),
         };
-        // macOS 上是 Accessory 应用，要把窗口提到前台、拿键盘
-        if let Err(e) = w.and_then(|w| crate::trcard::front(app, &w, true)) {
+        // 普通窗口不是 NSPanel，不能用 trcard::front（它不激活应用，窗口会压在前台应用下面）：
+        // 窗口级 set_focus 在 macOS 上 makeKeyAndOrderFront 并激活应用，Accessory 应用也能提到最前、拿键盘
+        if let Err(e) = w.and_then(|w| w.show().and_then(|()| w.set_focus())) {
             log::warn!("打开更新窗口失败：{e}");
         }
     });
 }
+
+/// 打开更新窗口前的前台应用（pid）。xPaste 是 Accessory 应用，别的窗口都不激活应用，粘贴、自动展开、忽略应用
+/// 都按“前台应用不是自己”来；更新窗口激活了应用，关掉时要把前台还回去。
+#[cfg(target_os = "macos")]
+static PREV_FRONT: Mutex<Option<i32>> = Mutex::new(None);
+
+/// 记下前台应用；已是自己（更新窗口开着时再点一次）时保留上次记的。主线程调用。
+#[cfg(target_os = "macos")]
+#[allow(deprecated, unexpected_cfgs)] // 同 shot::raise_ime_windows
+fn remember_front() {
+    use tauri_nspanel::cocoa::base::{id, nil};
+    use tauri_nspanel::objc::{class, msg_send, sel, sel_impl};
+    let pid: i32 = unsafe {
+        let ws: id = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let front: id = msg_send![ws, frontmostApplication];
+        if front == nil {
+            return;
+        }
+        msg_send![front, processIdentifier]
+    };
+    if i64::from(pid) != i64::from(std::process::id()) {
+        *PREV_FRONT.lock().unwrap_or_else(PoisonError::into_inner) = Some(pid);
+    }
+}
+
+/// 更新窗口关掉：xPaste 还是前台时激活打开前的那个应用（`NSApp deactivate` 在新系统上不交还前台，实测；
+/// 也不用 `hide:`，会把贴图、浮层一起藏掉）。用户中途切去了别的应用时 xPaste 已不在前台，什么也不做。主线程调用。
+#[cfg(target_os = "macos")]
+#[allow(deprecated, unexpected_cfgs)] // 同 shot::raise_ime_windows
+fn give_back_front() {
+    use tauri_nspanel::cocoa::base::{id, nil};
+    use tauri_nspanel::objc::runtime::{BOOL, NO};
+    use tauri_nspanel::objc::{class, msg_send, sel, sel_impl};
+    let Some(pid) = PREV_FRONT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    else {
+        return;
+    };
+    unsafe {
+        let ns_app: id = msg_send![class!(NSApplication), sharedApplication];
+        let active: BOOL = msg_send![ns_app, isActive];
+        if active == NO {
+            return;
+        }
+        let prev: id = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationWithProcessIdentifier: pid
+        ];
+        if prev != nil {
+            let _: BOOL = msg_send![prev, activateWithOptions: 0usize];
+        }
+    }
+}
+
+/// Windows 关窗时系统自己把前台交给下一个窗口
+#[cfg(not(target_os = "macos"))]
+fn remember_front() {}
+
+#[cfg(not(target_os = "macos"))]
+fn give_back_front() {}
 
 /// 浏览器打开新版本的 Release 页（源码构建托盘“下载新版本…”）。
 pub fn open(app: &AppHandle) {
