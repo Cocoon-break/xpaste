@@ -855,6 +855,9 @@ fn build_overlay(app: &AppHandle, i: usize, loaded: mpsc::Sender<()>) -> tauri::
         .always_on_top(true)
         // 非键盘焦点屏上的第一下点击也要生效
         .accept_first_mouse(true)
+        // 同面板（M04 规则 8）：遮罩画好冻结帧才上屏，画帧时页面还隐藏着。WebKit 一取完帧就把隐藏页面降到后台，
+        // 偶尔重建画布、画帧要卡 3–4 s 才就绪（2026-12-11 系统日志实测），按键后迟迟不出遮罩（M23 规则 12）
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .on_page_load(move |_, p| {
             if p.event() == PageLoadEvent::Finished {
                 let _ = loaded.send(());
