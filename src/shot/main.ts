@@ -132,10 +132,13 @@ async function begin(p: BeginPayload) {
   // 推送与主动拉取都会到；代数单调递增，迟到的旧载荷也不能拿旧帧重开
   if (p.generation <= S.gen) return;
   const gen = (S.gen = p.generation);
+  const t0 = performance.now();
   const f = await shotFrame();
   if (gen !== S.gen) return;
+  const t1 = performance.now();
   for (const c of [frozen, ink]) { c.width = f.w; c.height = f.h; }
   frozen.getContext('2d')!.putImageData(new ImageData(f.rgba, f.w, f.h), 0, 0);
+  const t2 = performance.now();
   pix = null;
   W = innerWidth; H = innerHeight;
   // 缩放系数以帧与窗口的实际尺寸为准（窗口摆位与显示器缩放不一致时，坐标仍能对上冻结帧）
@@ -171,7 +174,11 @@ async function begin(p: BeginPayload) {
   restart(ov, 'in');
   setTimeout(() => ov.classList.remove('in'), 120);
   readyGen = gen;
+  const t3 = performance.now();
   await shotReady(gen);
+  // 分段耗时：后端的“上屏”慢时据此看卡在取帧、画帧、页面其余准备还是就绪往返（M23 规则 12）
+  const ms = (a: number, b: number) => Math.round(b - a);
+  void info(`shot 屏 ${p.index} 页面 取帧 ${ms(t0, t1)}ms 画帧 ${ms(t1, t2)}ms 准备 ${ms(t2, t3)}ms 就绪 ${ms(t3, performance.now())}ms`);
   // 卡片要读文件头，上屏之后再取，不拖慢上屏
   if (p.mode !== 'edit') return;
   const clip = await shotEditCard(gen).catch(() => null);
