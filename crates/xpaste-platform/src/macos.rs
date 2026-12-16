@@ -622,6 +622,7 @@ pub fn exclude_from_capture(ns_window: *mut c_void) {
 /// 不用事后交还（交还要撤下再上屏，会闪一下、打断浇水动画）。鼠标事件照常进 webview（`acceptsFirstMouse`）。
 /// 做法：给窗口当前的类（tauri-nspanel 的 RawNSPanel）派生一个子类，覆写 `canBecomeKeyWindow` /
 /// `canBecomeMainWindow` 返回 NO，再把窗口换成这个子类。子类按父类名建一次，之后复用。主线程调用。
+/// 假定窗口没被 KVO 观察：被观察时它的类是系统动态生成的 NSKVONotifying_*，再换类会把 KVO 弄坏。
 pub fn never_key(ns_window: *mut c_void) {
     use objc2::ffi::object_setClass;
     use objc2::runtime::{Bool, ClassBuilder, Sel};
