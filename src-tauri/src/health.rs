@@ -34,9 +34,18 @@ struct State {
     last: Option<HealthPayload>,
     /// 已落盘的内容
     disk: Saved,
+    /// 每次 `plan` 加一，给锁外的 `flush` 判断先后
+    seq: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// 已经落到窗口和文件的最大序号；`flush` 只做比它新的，免得慢的线程把旧状态盖在新状态上
+#[derive(Default)]
+struct Flushed {
+    emit: u64,
+    save: u64,
+}
+static FLUSH: Mutex<Flushed> = Mutex::new(Flushed { emit: 0, save: 0 });
 static KICK: Mutex<bool> = Mutex::new(false);
 static WAKE: Condvar = Condvar::new();
 
@@ -96,8 +105,13 @@ fn mins(s: u64) -> u64 {
 /// 锁里算出来、锁外要做的事
 #[derive(Default)]
 struct Out {
-    emit: Option<HealthPayload>,
-    save: Option<Saved>,
+    emit: Option<(u64, HealthPayload)>,
+    save: Option<(u64, Saved)>,
+}
+
+/// 序号比已经做完的更新才做
+fn fresh(seq: u64, flushed: u64) -> bool {
+    seq > flushed
 }
 
 /// 算当前视图，记状态变化，更新 `last`/`disk`，返回要发的载荷和要写的存档。
@@ -116,6 +130,8 @@ fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
         water_style,
         sprout_x: st.h.saved.sprout_x,
     };
+    st.seq += 1;
+    let seq = st.seq;
     let mut out = Out::default();
     if st.last.as_ref() != Some(&payload) {
         let old = st.last.as_ref().map(|p| &p.view);
@@ -130,23 +146,32 @@ fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
             _ => {}
         }
         st.last = Some(payload.clone());
-        out.emit = Some(payload);
+        out.emit = Some((seq, payload));
     }
     if st.h.saved != st.disk {
-        out.save = Some(st.h.saved.clone());
+        out.save = Some((seq, st.h.saved.clone()));
     }
     out
 }
 
-/// 锁外：通知窗口、发事件、写存档；写失败就把 `disk` 记回没写成的状态，下次再试
+/// 锁外：通知窗口、发事件、写存档。FLUSH 串行化这三件事并挡掉过期的（序号比已做完的旧）；
+/// `sync` 不能阻塞主线程、不能取 STATE（见 health_window::sync）。`disk` 在写成功后、仍持 FLUSH 时更新。
+/// 写失败 `disk` 不变，下次再试。锁序只有 FLUSH -> STATE。
 fn flush(app: &AppHandle, out: Out) {
-    if let Some(p) = out.emit {
+    let mut f = lock(&FLUSH);
+    if let Some((seq, p)) = out.emit
+        && fresh(seq, f.emit)
+    {
+        f.emit = seq;
         crate::health_window::sync(app, &p.view);
         emit_to(app, crate::health_window::LABEL, HEALTH_VIEW, p);
     }
-    if let Some(saved) = out.save {
+    if let Some((seq, saved)) = out.save
+        && fresh(seq, f.save)
+    {
         match store_saved(&path(app), &saved) {
             Ok(()) => {
+                f.save = seq;
                 if let Some(st) = lock(&STATE).as_mut() {
                     st.disk = saved;
                 }
@@ -164,6 +189,7 @@ pub fn start(app: &AppHandle) {
         was: None,
         last: None,
         disk: saved,
+        seq: 0,
     });
     let app = app.clone();
     if let Err(e) = std::thread::Builder::new()
@@ -284,7 +310,8 @@ pub fn set_sprout_x(app: &AppHandle, x: f64) {
         if let Some(p) = st.last.as_mut() {
             p.sprout_x = st.h.saved.sprout_x;
         }
-        (st.h.saved != st.disk).then(|| st.h.saved.clone())
+        st.seq += 1;
+        (st.h.saved != st.disk).then(|| (st.seq, st.h.saved.clone()))
     });
     flush(app, Out { emit: None, save });
 }
@@ -295,6 +322,15 @@ mod tests {
 
     fn tmp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("xpaste-health-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn stale_flush_is_skipped() {
+        assert!(fresh(1, 0));
+        assert!(fresh(5, 4));
+        // 序号 5 已经做完，迟到的 4 与重复的 5 都不再做
+        assert!(!fresh(4, 5));
+        assert!(!fresh(5, 5));
     }
 
     #[test]
