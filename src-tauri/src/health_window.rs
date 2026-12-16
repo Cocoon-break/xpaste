@@ -5,7 +5,7 @@
 //! `mixer_window.rs` 抄了一份简化的（没有拖动换位置、没有键盘、不收拖放）。晾衣绳、传送带、搅拌机和这里已是第四个浮层，
 //! 再改这几份指针循环里的任一处（或加第五个）时把它们合并成一个。
 //!
-//! 线程约定：`sync` 在 health 的 FLUSH 锁里调，`resync` / `check` 在计时线程上调，都不能阻塞：窗口操作一律经
+//! 线程约定：`sync` 在 health 的 FLUSH 锁里调，`check` 在计时线程上调，都不能阻塞：窗口操作一律经
 //! `panel::on_main` 投递，不取 health 的 STATE 锁。显隐与摆放只在主线程上做（`apply`），`SHOWN`、`AT` 由它维护。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -102,14 +102,19 @@ pub fn sync(app: &AppHandle, view: &View) {
     on_main(app, move |app| apply(app, drawn, due));
 }
 
-/// 该藏的条件变了：按上次的视图重新定显隐
-pub fn resync(app: &AppHandle) {
-    let drawn = lock(&LAST).drawn;
-    on_main(app, move |app| apply(app, drawn, false));
+/// 该藏的条件（前台全屏, 截图录屏）从 `old` 变成 `new`：要按哪个“有没有东西画”重新定显隐，没变为 None。
+/// 按这一轮要发的视图 `will` 算：`check` 在 flush 之前调，`LAST` 此刻还是上一轮的，按它会在全屏应用上闪一下
+fn redo(old: (bool, bool), new: (bool, bool), will: bool) -> Option<bool> {
+    (old != new).then_some(will)
+}
+
+/// 窗口该不该在屏上
+fn visible(drawn: bool, fullscreen: bool, capture: bool) -> bool {
+    drawn && !fullscreen && !capture
 }
 
 /// 计时线程每轮调一次，在 health 的锁外（`fullscreen_front` 在 macOS 上要等主线程最多 1 s）：
-/// 查截图 / 录屏与前台全屏，变了就 `resync`。`next` 是这一轮要发的新视图（没变为 None）。
+/// 查截图 / 录屏与前台全屏，变了就按这一轮的视图重新定显隐（`redo`）。`next` 是这一轮要发的新视图（没变为 None）。
 /// 前台全屏只在有东西要画时查：刚要出现时当场查，之后每 2 轮（约 2 s）查一次（M30）。
 pub fn check(app: &AppHandle, next: Option<&View>) {
     static ROUND: AtomicU32 = AtomicU32::new(0);
@@ -123,13 +128,15 @@ pub fn check(app: &AppHandle, next: Option<&View>) {
         FULLSCREEN.load(Ordering::SeqCst)
     };
     let cap = crate::shot::active(app) || crate::rec::is_busy(app);
-    let fs_changed = FULLSCREEN.swap(fs, Ordering::SeqCst) != fs;
-    let cap_changed = CAPTURE.swap(cap, Ordering::SeqCst) != cap;
-    if fs_changed && will {
+    let old = (
+        FULLSCREEN.swap(fs, Ordering::SeqCst),
+        CAPTURE.swap(cap, Ordering::SeqCst),
+    );
+    if old.0 != fs && will {
         log::info!("健康管家 前台全屏 {fs}");
     }
-    if fs_changed || cap_changed {
-        resync(app);
+    if let Some(drawn) = redo(old, (fs, cap), will) {
+        on_main(app, move |app| apply(app, drawn, false));
     }
 }
 
@@ -208,7 +215,11 @@ fn apply(app: &AppHandle, drawn: bool, due: bool) {
     if !drawn {
         *lock(&AT) = None;
     }
-    if !drawn || FULLSCREEN.load(Ordering::SeqCst) || CAPTURE.load(Ordering::SeqCst) {
+    if !visible(
+        drawn,
+        FULLSCREEN.load(Ordering::SeqCst),
+        CAPTURE.load(Ordering::SeqCst),
+    ) {
         hide(app);
         return;
     }
@@ -256,6 +267,11 @@ fn show(app: &AppHandle, w: &WebviewWindow, due: bool) -> tauri::Result<()> {
     }
     if !shown {
         crate::trcard::click_through(w, true)?;
+        // Windows 只上屏、不提到置顶窗口的最上面（`trcard::front` 会 raise）：要在面板、遮罩、贴图、晾衣绳下面（M30 层级）；
+        // macOS 的 orderFrontRegardless 只在同层里往前，层级 1 本来就在晾衣绳（2）和贴图（3）下面
+        #[cfg(windows)]
+        xpaste_platform::show_no_activate(w.hwnd()?.0 as isize);
+        #[cfg(not(windows))]
         crate::trcard::front(app, w, false)?;
         SHOWN.store(true, Ordering::SeqCst);
         GEN.fetch_add(1, Ordering::SeqCst);
@@ -372,6 +388,24 @@ mod tests {
         let h = HITS.lock().unwrap();
         assert_eq!(h.len(), 1);
         assert_eq!((h[0].x, h[0].y, h[0].w, h[0].h), (1.0, 2.0, 3.0, 4.0));
+    }
+    #[test]
+    fn suppression_flip_with_empty_view_never_shows() {
+        // 全屏中视图变空：全屏标志随之清掉，重新定显隐要按这一轮的空视图，不能按上一轮的（会在全屏应用上闪一下）
+        let d = redo((true, false), (false, false), false);
+        assert_eq!(d, Some(false));
+        assert!(!visible(d.unwrap(), false, false));
+        // 截图结束的同一轮视图变空
+        let d = redo((false, true), (false, false), false);
+        assert!(!visible(d.unwrap(), false, false));
+        // 退出全屏、还有东西画：显示
+        assert!(visible(
+            redo((true, false), (false, false), true).unwrap(),
+            false,
+            false
+        ));
+        // 标志没变：不重新定
+        assert_eq!(redo((false, false), (false, false), true), None);
     }
     #[test]
     fn due_edge_only_on_rise() {
