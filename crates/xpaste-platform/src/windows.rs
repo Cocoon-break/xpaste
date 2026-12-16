@@ -2583,6 +2583,11 @@ fn idle_from_ticks(now: u32, last: u32) -> u64 {
     (now.wrapping_sub(last) / 1000) as u64
 }
 
+/// 显示器睡着了没有。ponytail: Windows 上不检测显示器睡眠（要订阅电源通知），一直 false，记在已知限制里
+pub fn displays_asleep() -> bool {
+    false
+}
+
 /// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M35 规则 2）
 pub fn idle_seconds() -> u64 {
     let mut info = LASTINPUTINFO {

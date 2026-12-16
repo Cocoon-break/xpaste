@@ -98,6 +98,8 @@ unsafe extern "C" {
     fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
     fn CGEventSourceFlagsState(state_id: i32) -> u64;
     fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
+    // objc2-core-graphics 的同名封装要开它的 libc 特性，这里直接声明；boolean_t 是 32 位整数
+    fn CGDisplayIsAsleep(display: CGDirectDisplayID) -> i32;
 }
 
 /// 回调：`code` 0 成功（`out` 为译文），1 缺语言包（`out` 为源语言代码），2 不支持，3 其他失败。
@@ -590,6 +592,12 @@ pub fn mouse_button_down() -> bool {
     // kCGEventSourceStateCombinedSessionState = 0，kCGMouseButtonLeft = 0
     // SAFETY: 纯查询，无指针参数
     unsafe { CGEventSourceButtonState(0, 0) != 0 }
+}
+
+/// 主显示器睡着了（显示器关了、合盖）：健康管家浮层就算还标着在屏上，也没人看得到（M35 规则 4）
+pub fn displays_asleep() -> bool {
+    // SAFETY: 纯查询，参数是显示器编号
+    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
 }
 
 /// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M35 规则 2）
