@@ -523,6 +523,8 @@ fn work_of(m: &Monitor) -> (Rect, f64) {
 fn show(app: &AppHandle, w: &WebviewWindow, due: bool, preview: bool) -> tauri::Result<()> {
     let mons = app.available_monitors()?;
     if mons.is_empty() {
+        // 合盖、显示器都关了：没处画，标成不在屏上，提醒不算被看到（M35 规则 4）；有屏了下一轮 `apply` 再上屏
+        hide(app);
         return Ok(());
     }
     let pos = |m: &Monitor| (m.position().x, m.position().y);

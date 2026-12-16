@@ -243,11 +243,22 @@ fn run(app: &AppHandle) {
     }
 }
 
+/// 提醒这一秒算不算被看到：浮层在屏上、主显示器没睡（合盖、显示器关了都不算）、不在预览（预览时屏上演的是样式，
+/// 不是真提醒）（M35 规则 4）
+fn seen_now(shown: bool, asleep: bool, preview: bool) -> bool {
+    shown && !asleep && !preview
+}
+
 fn step(app: &AppHandle) -> Option<Cfg> {
     let cfg = cfg_of(app);
     // 系统调用放在锁外；浮层在不在屏上也在锁外读（原子量，不碰窗口）：不在屏上没人理的时长不走（M35 规则 4）
     let idle = cfg.map_or(0, |_| xpaste_platform::idle_seconds());
-    let seen = crate::health_window::is_shown();
+    // PREVIEW 是叶子锁，这里什么锁都没拿
+    let seen = seen_now(
+        crate::health_window::is_shown(),
+        xpaste_platform::displays_asleep(),
+        crate::health_window::previewing(),
+    );
     let out = {
         let mut g = lock(&STATE);
         let st = g.as_mut()?;
@@ -430,6 +441,15 @@ mod tests {
         on_reconfigure(&mut h, Some(off), Some(cfg));
         h.tick(9002, 0, 1, &cfg, true);
         assert_eq!(h.view(&cfg, 9002).rest, None);
+    }
+
+    #[test]
+    fn seen_needs_lit_screen_and_no_preview() {
+        // 浮层在屏上、主显示器没睡、不在预览，才算提醒被看到（M35 规则 4）
+        assert!(seen_now(true, false, false));
+        assert!(!seen_now(false, false, false));
+        assert!(!seen_now(true, true, false));
+        assert!(!seen_now(true, false, true));
     }
 
     #[test]
