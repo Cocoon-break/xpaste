@@ -131,6 +131,9 @@ pub fn preview(app: &AppHandle, kind: PreviewKind, style: String) {
     *lock(&PREVIEW) = Some(p.clone());
     let seq = PREVIEW_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     on_main(app, move |app| {
+        // 截图开始时 `hide_now` 把 CAPTURE 设上，平时由计时线程的 `check` 清掉；总开关关着时计时线程停着不跑，
+        // 截过一次图后 CAPTURE 一直是 true，预览就永远出不来。这里当场重算一次（两个都只取各自的短锁，主线程上能调）
+        CAPTURE.store(capturing(app), Ordering::SeqCst);
         apply(app, true, false);
         emit_to(app, LABEL, HEALTH_PREVIEW, p);
     });
@@ -166,6 +169,11 @@ pub fn preview_end(app: &AppHandle) {
         let drawn = lock(&LAST).drawn;
         apply(app, drawn, false);
     });
+}
+
+/// 正在截图或录屏。只取截图会话、录屏状态各自的短锁，不等主线程（面板失焦、快捷键处理也在主线程上调它们）
+fn capturing(app: &AppHandle) -> bool {
+    crate::shot::active(app) || crate::rec::is_busy(app)
 }
 
 /// 预览中：窗口一直显示，不管前台全屏（截图 / 录屏照样藏）
@@ -238,7 +246,7 @@ pub fn check(app: &AppHandle, next: Option<&View>) {
     } else {
         FULLSCREEN.load(Ordering::SeqCst)
     };
-    let cap = crate::shot::active(app) || crate::rec::is_busy(app);
+    let cap = capturing(app);
     let old = (
         FULLSCREEN.swap(fs, Ordering::SeqCst),
         CAPTURE.swap(cap, Ordering::SeqCst),
@@ -577,6 +585,9 @@ mod tests {
         assert_eq!(with_preview(false, true, false, true), (true, false));
         // 截图 / 录屏照样藏
         assert_eq!(with_preview(false, false, true, true), (true, true));
+        // 总开关关着、截过图：CAPTURE 留着旧的 true 会把预览藏掉；预览开始时重算成 false 后照常显示
+        assert!(with_preview(false, false, true, true).1);
+        assert_eq!(with_preview(false, false, false, true), (true, false));
         // 不在预览：原样
         assert_eq!(with_preview(false, true, false, false), (false, true));
         assert_eq!(with_preview(true, false, false, false), (true, false));
