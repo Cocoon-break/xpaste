@@ -237,9 +237,10 @@ fn give_back(app: &AppHandle, preview: bool) -> KeyBack {
     back
 }
 
-/// 正在截图或录屏。只取截图会话、录屏状态各自的短锁，不等主线程（面板失焦、快捷键处理也在主线程上调它们）
+/// 正在截图、录屏或长截图（M35 规则 11；长截图开始时截图会话已结束，要单独看）。只取各自的短锁，不等主线程
+/// （面板失焦、快捷键处理也在主线程上调它们）
 fn capturing(app: &AppHandle) -> bool {
-    crate::shot::active(app) || crate::rec::is_busy(app)
+    crate::shot::active(app) || crate::rec::is_busy(app) || crate::longshot::active()
 }
 
 /// 预览中：窗口一直显示，不管前台全屏（截图 / 录屏照样藏）
