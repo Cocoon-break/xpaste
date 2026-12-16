@@ -232,6 +232,8 @@ fn step(app: &AppHandle) -> Option<Cfg> {
         }
         plan(app, st, cfg)
     };
+    // 截图 / 录屏、前台全屏时浮层藏起来（计时照走）；要等主线程，放在两把锁外
+    crate::health_window::check(app, out.emit.as_ref().map(|(_, p)| &p.view));
     flush(app, out);
     cfg
 }
