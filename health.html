@@ -6,5 +6,15 @@
     <title>xpaste-health</title>
     <script type="module" src="/src/health/main.ts"></script>
   </head>
-  <body></body>
+  <body>
+    <canvas id="ov"></canvas>
+    <div id="hits">
+      <div class="pill" id="restPill"><div><div class="t" id="restT"></div><div class="s" id="restS"></div></div><div class="acts"><button class="pri" id="restDone">起来了</button><button id="restSnooze">10 分钟后</button></div></div>
+      <div class="pill" id="breathPill"><div class="t" id="breathT">吸 气</div><div class="s"><span class="n" id="breathN">4</span> 秒</div><div class="dots"><i></i><i></i><i></i></div></div>
+      <div class="pill" id="waterPill"><div><div class="t" id="waterT"></div><div class="s" id="waterS"></div></div><div class="acts"><button class="pri" id="waterDone">喝了</button><button id="waterSnooze">10 分钟后</button></div></div>
+      <div class="hit" id="hitDrop" hidden></div>
+      <div class="hit" id="hitPuddle" hidden></div>
+      <div class="hit" id="hitPlant" hidden></div>
+    </div>
+  </body>
 </html>
