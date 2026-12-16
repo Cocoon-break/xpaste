@@ -21,12 +21,11 @@ addEventListener('resize', () => { resize(); wake(); });
 
 /* ---------- 帧 ---------- */
 let raf = 0, lastDraw = 0, busy = false;
-/** 窗口在屏上（后端 `health-shown`，就绪前当作在）：前台全屏、截图时藏着就不画，重新上屏接着画（M35 规则 16） */
+/** 窗口在屏上（只听后端 `health-shown`，就绪前当作在）：前台全屏、截图时藏着就不画，重新上屏接着画（M35 规则 16）。
+ * 不看 document.visibilityState：系统万一把显示着的浮层报成 hidden，提醒就永远不画了 */
 let shown = true;
-const onScreen = () => shown && document.visibilityState !== 'hidden';
-document.addEventListener('visibilitychange', () => wake());
 function loop(now: number) {
-  if (!onScreen()) { raf = 0; return; }
+  if (!shown) { raf = 0; return; }
   const fps = frameRate(current(), busy);
   // 留 4 ms 余量：60 Hz 屏上 30 fps 隔一帧画一次，不会被抖动挤成 20
   if (now - lastDraw < 1000 / fps - 4) { raf = requestAnimationFrame(loop); return; }
@@ -35,10 +34,10 @@ function loop(now: number) {
   const f = frame(dt);
   busy = f.busy;
   reportHits();
-  raf = keepDrawing(f, onScreen()) ? requestAnimationFrame(loop) : 0;
+  raf = keepDrawing(f, shown) ? requestAnimationFrame(loop) : 0;
 }
 function wake() {
-  if (raf || !onScreen()) return;
+  if (raf || !shown) return;
   lastDraw = performance.now() - 1000 / 30;
   raf = requestAnimationFrame(loop);
 }
