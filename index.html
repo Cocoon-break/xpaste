@@ -403,12 +403,14 @@
             <div class="switches" style="--i:0">
               <label class="switch"><span><b>健康管家</b><small>专注时提醒你起来走走、记得喝水。提醒画在屏幕上，不挡操作，全屏时不打扰</small></span><input type="checkbox" id="healthOn"></label>
             </div>
-            <div class="st-group" style="--i:1">
+            <!-- 下拉框的选项由 main.ts 按 healthMinutes 填（开发构建多几个短间隔，设计 §8） -->
+            <div class="line" data-health="on" style="--i:1"><span><label for="healthLingerMin"><b>没人理多久收起</b></label><small id="healthLingerHelp">提醒出来后这么久没人点，就自己收起，过一会儿再提醒</small></span><select id="healthLingerMin" aria-describedby="healthLingerHelp"></select></div>
+            <div class="st-group" style="--i:2">
               <div class="switches">
                 <label class="switch" data-health="on"><span><b>休息提醒</b></span><input type="checkbox" id="healthRest" checked></label>
               </div>
-              <div class="line" data-health="rest"><span><label for="healthRestMin"><b>休息间隔</b></label></span><select id="healthRestMin"><option value="30">30 分钟</option><option value="45">45 分钟</option><option value="60" selected>60 分钟</option><option value="90">90 分钟</option><option value="120">120 分钟</option></select></div>
-              <div class="line" data-health="rest"><span><label for="healthAwayMin"><b>离开多久算休息过</b></label><small id="healthAwayHelp">这么久没碰键盘鼠标，就重新计时</small></span><select id="healthAwayMin" aria-describedby="healthAwayHelp"><option value="3">3 分钟</option><option value="5" selected>5 分钟</option><option value="10">10 分钟</option></select></div>
+              <div class="line" data-health="rest"><span><label for="healthRestMin"><b>休息间隔</b></label></span><select id="healthRestMin"></select></div>
+              <div class="line" data-health="rest"><span><label for="healthAwayMin"><b>离开多久算休息过</b></label><small id="healthAwayHelp">这么久没碰键盘鼠标，就重新计时</small></span><select id="healthAwayMin" aria-describedby="healthAwayHelp"></select></div>
               <div class="line">
                 <span data-health="rest"><b id="healthRestStyleLabel">休息提醒样式</b></span>
                 <span class="btns">
@@ -420,11 +422,11 @@
                 </span>
               </div>
             </div>
-            <div class="st-group" style="--i:2">
+            <div class="st-group" style="--i:3">
               <div class="switches">
                 <label class="switch" data-health="on"><span><b>喝水提醒</b></span><input type="checkbox" id="healthWater" checked></label>
               </div>
-              <div class="line" data-health="water"><span><label for="healthWaterMin"><b>喝水间隔</b></label></span><select id="healthWaterMin"><option value="30">30 分钟</option><option value="45" selected>45 分钟</option><option value="60">60 分钟</option><option value="90">90 分钟</option></select></div>
+              <div class="line" data-health="water"><span><label for="healthWaterMin"><b>喝水间隔</b></label></span><select id="healthWaterMin"></select></div>
               <div class="line">
                 <span data-health="water"><b id="healthWaterStyleLabel">喝水提醒样式</b></span>
                 <span class="btns">

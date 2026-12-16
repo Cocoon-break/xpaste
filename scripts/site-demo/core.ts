@@ -56,7 +56,7 @@ export const settings: Settings = {
   mixerEnabled: true, mixerHotkey: 'Alt+Shift+M', mixerRecipes: [],
   memeEnabled: true, memeHotkey: 'Alt+Shift+E', editEnabled: true, editHotkey: 'Alt+Shift+G', editMode: 'local', memeImageProvider: 'openai', memeImageFormat: 'openai',
   memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false, snippetHotkey: '', autoExpand: false,
-  healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout',
+  healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout', healthLingerMin: 3,
 };
 
 const byId = (id: number) => RECORDS.find((r) => r.id === id);

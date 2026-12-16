@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Settings } from './api/types';
 import type { SettingsForm } from './settings-form.ts';
 import {
-  editApiState, imageApiReady, editClearAsk, editRecentText, memeCaptionState, memeStatsText, MEME_PRESETS, memePreset, providerAfterEdit, addIgnored, baseUrlError, formToSettings, optionFromRetention, parseFrequent, parseIgnored, parseLimit, pickerOptions, removeIgnored, retentionFromOption,
+  editApiState, healthMinutes, imageApiReady, editClearAsk, editRecentText, memeCaptionState, memeStatsText, MEME_PRESETS, memePreset, providerAfterEdit, addIgnored, baseUrlError, formToSettings, optionFromRetention, parseFrequent, parseIgnored, parseLimit, pickerOptions, removeIgnored, retentionFromOption,
 } from './settings-form.ts';
 
 test('parseLimit 只接受 50–5000 的 50 倍数', () => {
@@ -64,7 +64,7 @@ const base: Settings = {
   mixerEnabled: true, mixerHotkey: 'Alt+Shift+M', mixerRecipes: [],
   memeEnabled: true, memeHotkey: 'Alt+Shift+E', editEnabled: true, editHotkey: 'Alt+Shift+G', editMode: 'ai', memeImageProvider: 'openai', memeImageFormat: 'openai',
   memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false, snippetHotkey: '', autoExpand: false,
-  healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout',
+  healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout', healthLingerMin: 3,
 };
 const form: SettingsForm = {
   hotkey: 'CommandOrControl+Alt+C', retain: 'forever', limit: 1000, ignored: ['a', 'b'], skipSensitive: false, moveToTop: false,
@@ -74,7 +74,7 @@ const form: SettingsForm = {
   recQuality: 'small', recFps: '60', panelStyle: 'compact', lineHotkey: 'Alt+Shift+L',
   beltEnabled: false, beltAuto: true, beltHotkey: 'Alt+Shift+J', beltBackHotkey: 'Alt+Shift+K',
   mixerEnabled: false, mixerHotkey: 'Alt+Shift+H', mixerRecipes: [{ name: 'a', prompt: 'p', show: true, builtin: null }],
-  healthEnabled: false, healthRest: true, healthRestMin: '60', healthAwayMin: '5', healthRestStyle: 'tide', healthWater: true, healthWaterMin: '45', healthWaterStyle: 'sprout',
+  healthEnabled: false, healthRest: true, healthRestMin: '60', healthAwayMin: '5', healthRestStyle: 'tide', healthWater: true, healthWaterMin: '45', healthWaterStyle: 'sprout', healthLingerMin: '3',
 };
 
 test('formToSettings 只改表单字段，其余（含外观：点选即保存，不经表单）沿用 base', () => {
@@ -98,17 +98,23 @@ test('formToSettings 只改表单字段，其余（含外观：点选即保存�
       mixerEnabled: false, mixerHotkey: 'Alt+Shift+H', mixerRecipes: [{ name: 'a', prompt: 'p', show: true, builtin: null }],
       memeEnabled: true, memeHotkey: 'Alt+Shift+E', editEnabled: true, editHotkey: 'Alt+Shift+G', editMode: 'ai', memeImageProvider: 'openai', memeImageFormat: 'openai',
       memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false, snippetHotkey: '', autoExpand: false,
-      healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout',
+      healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout', healthLingerMin: 3,
     },
   );
 });
 
 test('formToSettings health', () => {
-  const s = formToSettings(base, { ...form, healthEnabled: true, healthRest: false, healthRestMin: '90', healthAwayMin: '3', healthRestStyle: 'breath', healthWater: true, healthWaterMin: '30', healthWaterStyle: 'drop' });
+  const s = formToSettings(base, { ...form, healthEnabled: true, healthRest: false, healthRestMin: '90', healthAwayMin: '3', healthRestStyle: 'breath', healthWater: true, healthWaterMin: '30', healthWaterStyle: 'drop', healthLingerMin: '10' });
   assert.deepEqual(
-    [s.healthEnabled, s.healthRest, s.healthRestMin, s.healthAwayMin, s.healthRestStyle, s.healthWater, s.healthWaterMin, s.healthWaterStyle],
-    [true, false, 90, 3, 'breath', true, 30, 'drop'],
+    [s.healthEnabled, s.healthRest, s.healthRestMin, s.healthAwayMin, s.healthRestStyle, s.healthWater, s.healthWaterMin, s.healthWaterStyle, s.healthLingerMin],
+    [true, false, 90, 3, 'breath', true, 30, 'drop', 10],
   );
+});
+
+// 和 crates/xpaste-core/src/model.rs 的 health_minute_sets 对照着改
+test('healthMinutes：开发构建多几个短间隔（设计 §8）', () => {
+  assert.deepEqual(healthMinutes(false), { rest: [30, 45, 60, 90, 120], away: [3, 5, 10], water: [30, 45, 60, 90], linger: [1, 3, 5, 10] });
+  assert.deepEqual(healthMinutes(true), { rest: [1, 2, 5, 30, 45, 60, 90, 120], away: [1, 3, 5, 10], water: [1, 2, 5, 30, 45, 60, 90], linger: [1, 3, 5, 10] });
 });
 
 test('Base URL 校验', () => {

@@ -57,7 +57,7 @@ import {
   centerWin, clampWin, DAY, followNow, HOUR, layoutBars, minorDayTicks, miniWin, panWin, sameColumns, spanOf, spectrumStat, staggerIndex,
   ticks as winTicks, winLabel, xOf, zoomWin, type Layout, type Win,
 } from './spectrum';
-import { editApiState, imageApiReady, editClearAsk, editRecentText, MEME_PRESETS, memeCaptionState, type MemeField, type MemeFormat, memePreset, memeStatsText, providerAfterEdit, addIgnored, baseUrlError, formToSettings, optionFromRetention, parseFrequent, parseLimit, pickerOptions, removeIgnored } from './settings-form';
+import { editApiState, imageApiReady, editClearAsk, editRecentText, MEME_PRESETS, memeCaptionState, type MemeField, type MemeFormat, memePreset, memeStatsText, providerAfterEdit, addIgnored, baseUrlError, formToSettings, healthMinutes, optionFromRetention, parseFrequent, parseLimit, pickerOptions, removeIgnored } from './settings-form';
 import { composing, justComposed } from './ime';
 import { errorControl, revealsFocus, shownTabTarget } from './settings-tabs';
 import {
@@ -2536,8 +2536,16 @@ for (const seg of paceSegs) {
 }
 // 设置“健康”（M35 规则 15，设计 4.7）：总开关关着时下面都置灰；休息、喝水各自关着时它那几行置灰。样式和“预览”一直能点：开之前也能先看
 const healthOnIn = $<HTMLInputElement>('#healthOn'), healthRestIn = $<HTMLInputElement>('#healthRest'), healthWaterIn = $<HTMLInputElement>('#healthWater');
-const healthRestMinIn = popSel($<HTMLSelectElement>('#healthRestMin')), healthAwayMinIn = popSel($<HTMLSelectElement>('#healthAwayMin'));
-const healthWaterMinIn = popSel($<HTMLSelectElement>('#healthWaterMin'));
+// 分钟数选项只在 healthMinutes 里定义一份；开发构建多 1 / 2 / 5 分钟方便测（设计 §8），后端校验同样只在开发构建放行。
+// 看 MODE 不看 DEV：官网演示（scripts/site-demo）为了留着截图遮罩的替身把 DEV 定成了 true，演示里不该有这些短间隔
+const healthMin = healthMinutes(import.meta.env.MODE === 'development');
+const minuteSel = (id: string, ms: number[]) => {
+  const sel = $<HTMLSelectElement>(id);
+  sel.replaceChildren(...ms.map((m) => new Option(`${m} 分钟`, String(m))));
+  return popSel(sel);
+};
+const healthRestMinIn = minuteSel('#healthRestMin', healthMin.rest), healthAwayMinIn = minuteSel('#healthAwayMin', healthMin.away);
+const healthWaterMinIn = minuteSel('#healthWaterMin', healthMin.water), healthLingerMinIn = minuteSel('#healthLingerMin', healthMin.linger);
 const draftHealth: { healthRestStyle: RestStyle; healthWaterStyle: WaterStyle } = { healthRestStyle: 'tide', healthWaterStyle: 'sprout' };
 const healthSegs = [$('#healthRestStyle'), $('#healthWaterStyle')];
 function paintHealth() {
@@ -3337,6 +3345,7 @@ function openSettings() {
   healthRestMinIn.value = String(st.healthRestMin);
   healthAwayMinIn.value = String(st.healthAwayMin);
   healthWaterMinIn.value = String(st.healthWaterMin);
+  healthLingerMinIn.value = String(st.healthLingerMin);
   draftHealth.healthRestStyle = st.healthRestStyle;
   draftHealth.healthWaterStyle = st.healthWaterStyle;
   paintHealth();
@@ -3510,7 +3519,7 @@ async function submitSettings() {
     beltEnabled: beltOnIn.checked, beltAuto: beltAutoIn.value === 'auto', beltHotkey: beltKey.pending, beltBackHotkey: beltBackKey.pending,
     mixerEnabled: mixerOnIn.checked, mixerHotkey: mixerKey.pending, mixerRecipes: draftRecipes,
     healthEnabled: healthOnIn.checked, healthRest: healthRestIn.checked, healthRestMin: healthRestMinIn.value, healthAwayMin: healthAwayMinIn.value,
-    healthWater: healthWaterIn.checked, healthWaterMin: healthWaterMinIn.value, ...draftHealth,
+    healthWater: healthWaterIn.checked, healthWaterMin: healthWaterMinIn.value, healthLingerMin: healthLingerMinIn.value, ...draftHealth,
   });
   // 翻译字段和晾衣绳的样式、开关、位置不经 SettingsForm；末尾的 / 由后端去掉。engine 没动过就原样写回（可能是空串）
   Object.assign(s, {
