@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  blooms, breathRound, dirtyRect, overAt, dropRadius, dropRange, droop, fmtDur, frameRate, keepDrawing, leaves, previewView, puddleDrops, sproutFrac, sproutPx, stale, tideLevel, tideTop,
+  blooms, breathRound, dirtyRect, overAt, frameWait, dropRadius, dropRange, droop, fmtDur, frameRate, keepDrawing, leaves, previewView, puddleDrops, sproutFrac, sproutPx, stale, tideLevel, tideTop,
 } from './draw.ts';
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≉ ${b}`);
@@ -108,4 +108,12 @@ test('dirtyRect：外扩、往外取整到整像素、裁到窗口里，裁完�
 test('tideTop：比后浪最高处、浪尖线宽、刻度三角都高', () => {
   // 后浪基线比潮位高 7，浪最多高出 amp；浪尖线宽 1.5、潮位三角上沿在潮位上 5
   for (const amp of [0, 2, 8]) assert.ok(tideTop(500, amp) <= 500 - 7 - amp - 8);
+});
+
+test('frameWait：到下一帧还要等几毫秒（留 4 ms 余量）；到点了为 0', () => {
+  assert.equal(frameWait(1000, 1000, 10), 96);
+  assert.equal(frameWait(1050, 1000, 10), 46);
+  assert.equal(frameWait(1096, 1000, 10), 0);
+  assert.equal(frameWait(1200, 1000, 10), 0);
+  assert.ok(Math.abs(frameWait(1000, 1000, 30) - (1000 / 30 - 4)) < 1e-9);
 });

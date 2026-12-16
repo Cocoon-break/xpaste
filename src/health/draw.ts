@@ -40,6 +40,10 @@ export const blooms = (cups: number): boolean => cups >= 8;
 export const frameRate = (v: HealthView, animating: boolean): 10 | 30 =>
   animating || (v.rest !== null && v.rest.over >= 0 && v.rest.over < TIDE_FULL) ? 30 : 10;
 
+/** 离下一帧还要等几毫秒（留 4 ms 余量：60 Hz 屏上 30 fps 隔一帧画一次，不会被抖动挤成 20）；到点了为 0。
+ * 等的时候用定时器，不每个屏幕刷新都要一次 requestAnimationFrame 再跳过：那样主进程和页面每秒互相唤醒 60 次（M35 规则 16） */
+export const frameWait = (now: number, lastDraw: number, fps: number): number => Math.max(0, 1000 / fps - 4 - (now - lastDraw));
+
 /** 下一帧还画不画：浮层在屏上（`shown`）且这一帧画了东西或有东西在动。前台全屏、截图时窗口藏着，
  * rAF 可能照样跑（浮层关了后台节流），藏着就停（M35 规则 16） */
 export const keepDrawing = (f: { drawn: boolean; busy: boolean }, shown: boolean): boolean => shown && (f.drawn || f.busy);

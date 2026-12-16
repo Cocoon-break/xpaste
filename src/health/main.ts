@@ -4,7 +4,7 @@ import './health.css';
 import { healthAction, healthHitRects, healthPreviewEnd, healthReady, healthSproutX, onHealthPreview, onHealthShown, onHealthView, type HealthPreview } from '../api/health';
 import type { HealthPayload, RestStyle, WaterStyle } from '../api/types';
 import { error as logError } from '../api/log';
-import { DRAG_PX, frameRate, keepDrawing, PREVIEW_MAX, previewView, sproutFrac } from './draw';
+import { DRAG_PX, frameRate, frameWait, keepDrawing, PREVIEW_MAX, previewView, sproutFrac } from './draw';
 import { apply, current, drink, env, frame, plant, resize, restCleared } from './scene';
 
 addEventListener('error', (e) => void logError(`健康管家浮层页错误：${e.message}`));
@@ -27,8 +27,8 @@ let shown = true;
 function loop(now: number) {
   if (!shown) { raf = 0; return; }
   const fps = frameRate(current(), busy);
-  // 留 4 ms 余量：60 Hz 屏上 30 fps 隔一帧画一次，不会被抖动挤成 20
-  if (now - lastDraw < 1000 / fps - 4) { raf = requestAnimationFrame(loop); return; }
+  const wait = frameWait(now, lastDraw, fps);
+  if (wait > 0) { raf = window.setTimeout(() => { raf = requestAnimationFrame(loop); }, wait); return; }
   const dt = Math.min(0.15, (now - lastDraw) / 1000);
   lastDraw = now;
   const f = frame(dt);
