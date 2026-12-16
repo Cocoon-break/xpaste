@@ -1,4 +1,4 @@
-//! 健康管家（M30 规则 2–4）的计时线程：每 1 s 醒一次，读系统空闲时间推进 `xpaste_core::health::Health`，
+//! 健康管家（M35 规则 2–4）的计时线程：每 1 s 醒一次，读系统空闲时间推进 `xpaste_core::health::Health`，
 //! 视图变了就发 `health-view` 给浮层窗口；杯数、暂停、芽的位置落盘到 `<数据目录>/health.json`。
 //! 总开关关着时线程停着（不空转），`reconfigure` 叫醒。日志只记状态变化和分钟数。
 

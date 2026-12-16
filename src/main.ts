@@ -2534,7 +2534,7 @@ for (const seg of paceSegs) {
     seg.querySelector<HTMLElement>(`[data-pace="${draftPace[k]}"]`)!.focus();
   });
 }
-// 设置“健康”（M30 规则 15，设计 4.7）：总开关关着时下面都置灰；休息、喝水各自关着时它那几行置灰。样式和“预览”一直能点：开之前也能先看
+// 设置“健康”（M35 规则 15，设计 4.7）：总开关关着时下面都置灰；休息、喝水各自关着时它那几行置灰。样式和“预览”一直能点：开之前也能先看
 const healthOnIn = $<HTMLInputElement>('#healthOn'), healthRestIn = $<HTMLInputElement>('#healthRest'), healthWaterIn = $<HTMLInputElement>('#healthWater');
 const healthRestMinIn = popSel($<HTMLSelectElement>('#healthRestMin')), healthAwayMinIn = popSel($<HTMLSelectElement>('#healthAwayMin'));
 const healthWaterMinIn = popSel($<HTMLSelectElement>('#healthWaterMin'));

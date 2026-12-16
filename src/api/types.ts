@@ -5,9 +5,9 @@ export type Kind = 'text' | 'link' | 'code' | 'image' | 'video' | 'file';
 
 export type Appearance = 'system' | 'light' | 'dark';
 
-/** 休息提醒样式：涨潮 | 呼吸（M30 规则 5、6） */
+/** 休息提醒样式：涨潮 | 呼吸（M35 规则 5、6） */
 export type RestStyle = 'tide' | 'breath';
-/** 喝水提醒样式：芽 | 水珠（M30 规则 7、8） */
+/** 喝水提醒样式：芽 | 水珠（M35 规则 7、8） */
 export type WaterStyle = 'sprout' | 'drop';
 /** 录屏清晰度（M24 规则 6） */
 export type RecQuality = 'high' | 'standard' | 'small';
@@ -114,7 +114,7 @@ export interface Settings {
   snippetHotkey: string;
   /** 允许自动展开片段关键词的总开关，默认关（M25 规则 14） */
   autoExpand: boolean;
-  /** 健康管家总开关，默认关（M30 规则 1） */
+  /** 健康管家总开关，默认关（M35 规则 1） */
   healthEnabled: boolean;
   healthRest: boolean;
   /** 30 | 45 | 60 | 90 | 120 */
@@ -411,7 +411,7 @@ export type ImportReport = { imported: number; skipped: number; invalid: number;
 export type AlfredGroup = { name: string; count: number; autoCount: number; prefix: string; suffix: string };
 export type AlfredScan = { path: string; groups: AlfredGroup[] };
 
-/** 健康管家视图（M30 规则 4），与 xpaste_core::health::View 对应 */
+/** 健康管家视图（M35 规则 4），与 xpaste_core::health::View 对应 */
 export type HealthView = {
   rest: { sat: number; over: number } | null;
   water: { since: number; interval: number; pill: boolean } | null;

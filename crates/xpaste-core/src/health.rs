@@ -1,4 +1,4 @@
-//! 健康管家的计时状态机（M30 规则 2–4，设计 4.1）：纯逻辑，不碰系统与 Tauri。
+//! 健康管家的计时状态机（M35 规则 2–4，设计 4.1）：纯逻辑，不碰系统与 Tauri。
 //! 应用层每秒调一次 `tick`，把 `view` 的结果交给浮层。
 
 use chrono::{Duration, NaiveDateTime, NaiveTime, Timelike};

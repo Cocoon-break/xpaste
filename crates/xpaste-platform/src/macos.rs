@@ -585,7 +585,7 @@ pub fn mouse_button_down() -> bool {
     unsafe { CGEventSourceButtonState(0, 0) != 0 }
 }
 
-/// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M30 规则 2）
+/// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M35 规则 2）
 pub fn idle_seconds() -> u64 {
     // kCGEventSourceStateCombinedSessionState = 0，kCGAnyInputEventType = ~0
     // SAFETY: 纯查询，无指针参数
@@ -598,7 +598,7 @@ pub fn idle_seconds() -> u64 {
     }
 }
 
-/// 窗口不进截图、录屏、屏幕共享（尽力而为）：`sharingType = NSWindowSharingNone`（M30 规则 11）。
+/// 窗口不进截图、录屏、屏幕共享（尽力而为）：`sharingType = NSWindowSharingNone`（M35 规则 11）。
 /// `ns_window` 是 NSWindow 指针，空指针什么都不做。必须在主线程调用（AppKit 窗口属性）。
 pub fn exclude_from_capture(ns_window: *mut c_void) {
     if ns_window.is_null() {

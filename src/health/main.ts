@@ -1,4 +1,4 @@
-// 健康管家浮层页面（M30 规则 7、12）：收视图、跑帧、按钮与点击、拖芽、把能点的矩形报给后端。画面在 scene.ts。
+// 健康管家浮层页面（M35 规则 7、12）：收视图、跑帧、按钮与点击、拖芽、把能点的矩形报给后端。画面在 scene.ts。
 // 没有东西可画、也没有动画在跑时停掉 requestAnimationFrame，下一次视图来了再开；帧率按 draw.ts 的 frameRate 两档节流。
 import './health.css';
 import { healthAction, healthHitRects, healthPreviewEnd, healthReady, healthSproutX, onHealthPreview, onHealthView, type HealthPreview } from '../api/health';
