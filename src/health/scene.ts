@@ -1,11 +1,12 @@
 // 健康管家浮层（M35 规则 5–8）的画面：canvas 上画涨潮、呼吸、水珠、芽，摆好牌子与能点的块。
 // 画法逐段照设计原型（docs/specs/2026-12-16-健康管家-原型.html 的 drawTide / drawBreath / drawDrop / drawSprout / drawParts）；
 // 时间换成视图里的秒数：视图每秒来一次，当作目标，画面按真实帧时间追过去（潮位 vt、芽的弹簧 pd / pv、探出 rise）。
-// 视图前后比出来的事：呼吸轮次变大 → 带一轮三次深呼吸；掉下去的水珠变多 → 抖两下掉下去溅开；杯数变多 → 浇水、飘字；
-// 东西没了 → 退潮、光淡掉、芽缩回、水洼蒸发。
+// 提醒只在到点时出来（M35 规则 4），涨潮、芽蔫按视图里的 linger 排（自动收起那一刻涨满、蔫透）。
+// 视图前后比出来的事：呼吸轮次变大 → 带一轮三次深呼吸；喝水刚出来 → 水珠在顶边凝 3 秒再掉；掉下去的水珠变多 → 抖两下掉下去溅开；
+// 杯数变多 → 浇水、飘字；东西没了（处理了、“10 分钟后”、没人理自动收起）→ 退潮、光淡掉、芽缩回、水洼蒸发。
 import type { HealthPayload, HealthView, RestStyle, WaterStyle } from '../api/types.ts';
 import {
-  blooms, breathRound, type Pending, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, REPEAT, sproutPx, stale, tideLevel,
+  blooms, breathRound, type Pending, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, sproutPx, stale, tideLevel,
 } from './draw.ts';
 
 type Rgb = number[];
@@ -41,15 +42,15 @@ export function resize() {
 let view: HealthView = { rest: null, water: null, cups: 0 };
 let restStyle: RestStyle = 'tide', waterStyle: WaterStyle = 'sprout';
 let first = true;
-/** 上一次看到的呼吸轮次、掉下去几颗 */
-let round = -1, drops = 0;
+/** 上一次看到的呼吸轮次、视图里该掉下去几颗、这次出现里已经掉下去几颗 */
+let round = -1, drops = 0, fallen = 0;
 /** 本地杯数：点“喝了”先加，视图跟上来时不再重复 */
 let cups = 0;
 /** 本页点“喝了”后的杯数和时刻：杯数比它少的视图是点之前就排着的旧视图，整个跳过，免得把水珠、牌子摆回来、
  * 后端跟上时再演一遍“+1”；3 秒还没跟上就认（跨天杯数清零） */
 let pending: Pending = null;
 /** 最近一次喝水计时；视图没了也留着，芽缩回去时照着画 */
-const water = { since: 0, interval: 2700 };
+const water = { since: 0, interval: 2700, linger: 180, repeat: 600 };
 
 export const current = () => view;
 
@@ -63,25 +64,30 @@ export function apply(p: HealthPayload) {
   if (restChanged) breath = null;
   restStyle = p.restStyle; waterStyle = p.waterStyle;
   if (!dragging) { plantFrac = p.sproutX; plantX = sproutPx(plantFrac, W); }
-  // 休息：到点算第 0 轮，之后每 10 分钟一轮（设计 4.3）
-  const r = v.rest ? breathRound(v.rest.over) : -1;
+  // 休息：到点算第 0 轮，之后每 repeat 一轮（设计 4.3）
+  const r = v.rest ? breathRound(v.rest.over, v.rest.repeat) : -1;
   if (r < 0) breath = null;
   else if ((r > round || restChanged) && restStyle === 'breath') breath = { t0: T };
   round = r;
   // 喝水
   if (v.water) {
-    water.since = v.water.since; water.interval = v.water.interval;
-    const n = puddleDrops(v.water.since, v.water.interval);
+    const appeared = !view.water;
+    Object.assign(water, { since: v.water.since, interval: v.water.interval, linger: v.water.linger, repeat: v.water.repeat });
+    const n = puddleDrops(v.water.since, v.water.interval, v.water.repeat);
     if (waterStyle === 'drop' && !env.reduce) {
       if (first || styleChanged) {
-        // 页面刚起来就已经积了水：直接摆出水洼，不补演掉落
+        // 页面刚起来就已经积了水：直接摆出水洼，不补演凝结和掉落
         if (n > 0) { const x = dropX(); puddles.push({ x, w: 0, w2: Math.min(46 + 22 * (n - 1), 150), gone: false }); }
-      } else if (n > drops && D.phase === 'grow') { D.phase = 'wobble'; D.t0 = T; }
+        fallen = n;
+      } else if (appeared) {
+        // 刚到点：顶边先凝 3 秒，长满了再掉（M35 规则 8）
+        D.phase = 'grow'; D.c0 = T; fallen = 0;
+      }
     }
     drops = n;
   } else {
     for (const pu of puddles) pu.gone = true;
-    drops = 0; D.phase = 'grow';
+    drops = 0; fallen = 0; D.phase = 'grow';
   }
   if (!first && v.cups > cups) {
     // 不是在这页点的“喝了”：在牌子上方飘字
@@ -103,7 +109,7 @@ const bubbles = Array.from({ length: 22 }, () => ({ x: Math.random(), y: Math.ra
 const waveY = (x: number, base: number, amp: number, ph: number) =>
   base + amp * (0.62 * Math.sin(x * 0.0055 + T * 0.8 + ph) + 0.38 * Math.sin(x * 0.0165 - T * 1.5 + ph * 2));
 function drawTide(dt: number) {
-  const tg = view.rest ? tideLevel(view.rest.over) : 0;
+  const tg = view.rest ? tideLevel(view.rest.over, view.rest.linger) : 0;
   vt = tg > vt ? Math.min(tg, vt + dt * 0.08) : Math.max(tg, vt - dt * 0.16);
   if (vt !== tg) busy = true;
   if (vt < 0.0008) return;
@@ -205,17 +211,22 @@ function drawBreath(dt: number) {
 /* ================= 喝水 · 水珠（设计 4.5） ================= */
 type Puddle = { x: number; w: number; w2: number; gone: boolean };
 type Part = { x: number; y: number; vx: number; vy: number; r: number; life: number; steam?: boolean };
-const D = { x: 0.3, phase: 'grow' as 'grow' | 'wobble' | 'fall', t0: 0, y: 0, v: 0 };
+/** c0：这次到点开始凝结的时刻（页面时间） */
+const D = { x: 0.3, phase: 'grow' as 'grow' | 'wobble' | 'fall', t0: 0, y: 0, v: 0, c0: -99 };
+/** 到点后水珠在顶边凝多久（秒） */
+const CONDENSE = 3;
 let puddles: Puddle[] = [], parts: Part[] = [], rings: { x: number; t: number }[] = [];
 /** 水珠挂在芽同一侧的顶边 */
 function dropX() { const [a, b] = dropRange(plantX, W); return a + Math.random() * (b - a); }
 D.x = 0.15 + Math.random() * 0.3;
-/** 挂着的水珠多大：第一颗到点长满；掉过之后下一颗在 10 分钟里重新长，积满 5 颗后就挂着不再掉 */
+/** 挂着的水珠多大：到点后 3 秒凝满；掉过之后下一颗在 repeat 里重新长，积满 5 颗后就挂着不再掉。减少动态效果时一直是满的 */
 function hangR() {
-  const { since, interval } = water;
-  if (since < interval || env.reduce) return dropRadius(since, interval);
-  if (puddleDrops(since, interval) >= 5) return 13;
-  return lerp(2.5, 13, ((since - interval) % REPEAT) / REPEAT);
+  if (env.reduce) return 13;
+  const c = T - D.c0;
+  if (c < CONDENSE) return dropRadius(c, CONDENSE);
+  if (fallen < drops || fallen >= 5) return 13;
+  const { since, interval, repeat } = water;
+  return dropRadius((since - interval) % repeat, repeat);
 }
 function dropPath(x: number, top: number, r: number, sy: number) {
   const cy = top + r * 1.3 * sy;
@@ -257,7 +268,7 @@ export function drink(x: number, y: number) {
     }
   }
   for (const p of puddles) p.gone = true;
-  D.phase = 'grow'; D.x = dropX();
+  D.phase = 'grow'; D.x = dropX(); fallen = 0;
   if (waterStyle === 'sprout') { watering = { t0: T }; leafGrow = 0; wateredAt = T; }
   water.since = 0; drops = 0;
   view = { ...view, water: null, cups };
@@ -274,6 +285,9 @@ function drawDrop(dt: number) {
     const wob = env.reduce ? 0 : Math.sin(T * 2.2) * 0.03 * r / 13;
     paintDrop(sx, TOP, r, 1 + wob);
     Object.assign(hd.style, { width: '40px', height: '44px' }); place(hd, sx - 20, TOP - 4);
+    // 凝满了、还欠着没掉的：抖两下掉下去
+    if (!env.reduce && fallen < drops && r >= 13) { D.phase = 'wobble'; D.t0 = T; }
+    if (!env.reduce && T - D.c0 < CONDENSE) busy = true;
   } else if (D.phase === 'wobble') {
     const e = T - D.t0, sy = 1 + 0.18 * Math.sin(e * 20) * Math.exp(-e * 1.5) + e * 0.35;
     paintDrop(sx, TOP, 13, sy);
@@ -286,7 +300,7 @@ function drawDrop(dt: number) {
     ctx.save(); ctx.translate(sx, D.y); ctx.scale(0.85, 1.35); ctx.beginPath(); ctx.arc(0, 0, 10, 0, P * 2);
     const g = ctx.createRadialGradient(-3, -3, 0, 0, 0, 11); g.addColorStop(0, 'rgba(255,255,255,.7)'); g.addColorStop(1, 'rgba(70,160,195,.5)');
     ctx.fillStyle = g; ctx.fill(); ctx.restore();
-    if (D.y >= H - 10) { splash(sx); D.phase = 'grow'; D.x = dropX(); }
+    if (D.y >= H - 10) { splash(sx); fallen++; D.phase = 'grow'; D.x = dropX(); }
   }
   // 水洼
   const pc = dark() ? [120, 200, 225] : [40, 140, 175];
@@ -338,7 +352,7 @@ export const plant = {
 };
 function drawSprout(dt: number) {
   const el = $('waterPill'), hp = $('hitPlant');
-  const tg = droop(water.since, water.interval);
+  const tg = droop(water.since, water.interval, water.linger);
   // 弹簧：浇水后挺起来有一点回弹；分小步积分，10 fps 时也稳
   if (env.reduce) { pd = tg; pv = 0; } else for (let s = dt; s > 0; s -= 1 / 60) {
     const h = Math.min(s, 1 / 60); pv += (90 * (tg - pd) - 11 * pv) * h; pd += pv * h;
@@ -346,7 +360,7 @@ function drawSprout(dt: number) {
   if (Math.abs(pv) > 0.002) busy = true;
   leafGrow = Math.min(1, leafGrow + dt * (watering ? 0.9 : 3));
   if (leafGrow < 1) busy = true;
-  // 探出 / 缩回：快该喝水了才出来；浇完水停 6 秒再缩回去
+  // 探出 / 缩回：到点才出来；浇完水停 6 秒、“10 分钟后”或没人理收起时缩回去
   const show = !!view.water || T - wateredAt < 6;
   const was = rise;
   rise = env.reduce ? (show ? 1 : 0) : clamp(rise + (show ? 1 : -1) * dt * 0.7, 0, 1);

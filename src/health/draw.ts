@@ -7,28 +7,27 @@ export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 export const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 
-/** “没理会再来一次”的间隔（秒） */
+/** 正式构建“10 分钟后”的间隔（秒）；真实视图带自己的 repeat，这里只给预览用 */
 export const REPEAT = 600;
-/** 涨潮涨到顶要多久（秒）：到点后 40 分钟涨到 55% */
+/** 帧率按它分档（设计 5 性能）。ponytail: 帧率策略等量过 CPU 再改，先留着原来的 40 分钟 */
 const TIDE_FULL = 2400;
 
-/** 潮水高度（占窗口高度的比例）：到点前 5 分钟出水线，到点后 40 分钟涨到 55% */
-export const tideLevel = (over: number): number =>
-  over < -300 ? 0 : over < 0 ? 0.012 * (over + 300) / 300 : 0.012 + 0.55 * Math.min(1, over / TIDE_FULL);
+/** 潮水高度（占窗口高度的比例）：到点从底边涨起，没人理到 linger（自动收起那一刻）涨到 55%（M35 规则 5） */
+export const tideLevel = (over: number, linger: number): number =>
+  over < 0 ? 0 : 0.012 + 0.55 * Math.min(1, over / linger);
 
-/** 第几轮呼吸引导：到点算第 0 轮，之后每 10 分钟一轮；没到点为 -1 */
-export const breathRound = (over: number): number => (over < 0 ? -1 : Math.floor(over / REPEAT));
+/** 第几轮呼吸引导：到点算第 0 轮，之后每 repeat 一轮；没到点为 -1（M35 规则 6） */
+export const breathRound = (over: number, repeat: number): number => (over < 0 ? -1 : Math.floor(over / repeat));
 
-/** 第一颗水珠的半径：间隔的 0.6 起从 2.5 长到 13，到点最大 */
-export const dropRadius = (since: number, interval: number): number =>
-  lerp(2.5, 13, clamp((since - 0.6 * interval) / (0.4 * interval), 0, 1));
+/** 挂着的水珠半径：`span` 秒里从 2.5 长到 13。到点时页面本地凝 3 秒；掉过之后下一颗在 repeat 里重新长（M35 规则 8） */
+export const dropRadius = (e: number, span: number): number => lerp(2.5, 13, clamp(e / span, 0, 1));
 
-/** 已经掉下去几颗：到点一颗，之后每 10 分钟一颗，最多 5 颗 */
-export const puddleDrops = (since: number, interval: number): number =>
-  since < interval ? 0 : Math.min(5, 1 + Math.floor((since - interval) / REPEAT));
+/** 已经掉下去几颗：到点一颗，之后每 repeat 一颗，最多 5 颗 */
+export const puddleDrops = (since: number, interval: number, repeat: number): number =>
+  since < interval ? 0 : Math.min(5, 1 + Math.floor((since - interval) / repeat));
 
-/** 芽蔫了多少 0..1：间隔的 0.55 开始蔫，1.3 倍完全蔫倒 */
-export const droop = (since: number, interval: number): number => easeOut(clamp((since / interval - 0.55) / 0.75, 0, 1));
+/** 芽蔫了多少 0..1：到点时还精神，没人理到 linger（自动收起那一刻）完全蔫倒（M35 规则 7） */
+export const droop = (since: number, interval: number, linger: number): number => easeOut(clamp((since - interval) / linger, 0, 1));
 
 export const leaves = (cups: number): number => Math.min(2 + cups, 12);
 export const blooms = (cups: number): boolean => cups >= 8;
@@ -61,18 +60,18 @@ export const sproutFrac = (px: number, width: number): number => clamp(px / widt
 export const dropRange = (sproutX: number, width: number): [number, number] =>
   sproutX / width < 0.5 ? [0.15, 0.45] : [0.55, 0.85];
 
-/** 预览（设计 4.7）：约 10 秒演到“到点”之后，带牌子；满 15 秒收 */
+/** 预览（设计 4.7）：从到点演起，约 10 秒演到快自动收起；满 15 秒收 */
 export const PREVIEW_RUN = 10, PREVIEW_MAX = 15;
-/** 预览演到第 `t` 秒的视图。休息：over 从 -300 到 590（停在第 0 轮，600 会再带一轮呼吸）；
- * 喝水：按 45 分钟间隔，since 从 0.6 倍到间隔后 10 分钟（掉两颗水珠、芽蔫透）。杯数用真实的，芽的叶子照旧 */
+/** 预览演到第 `t` 秒的视图，linger、repeat 都按 10 分钟压缩着演。休息：over 从 0 到 590（潮水快涨满，停在第 0 轮，600 会再带一轮呼吸）；
+ * 喝水：按 45 分钟间隔，since 从到点到之后 10 分钟（掉两颗水珠、芽蔫透）。杯数用真实的，芽的叶子照旧 */
 export function previewView(kind: 'rest' | 'water', t: number, cups: number): HealthView {
-  const k = clamp(t / PREVIEW_RUN, 0, 1), interval = 2700;
+  const k = clamp(t / PREVIEW_RUN, 0, 1), interval = 2700, linger = REPEAT, repeat = REPEAT;
   if (kind === 'rest') {
-    const over = Math.round(lerp(-300, 590, k));
-    return { rest: { sat: 3600 + over, over }, water: null, cups };
+    const over = Math.round(lerp(0, 590, k));
+    return { rest: { sat: 3600 + over, over, linger, repeat }, water: null, cups };
   }
-  const since = Math.round(lerp(0.6 * interval, interval + REPEAT, k));
-  return { rest: null, water: { since, interval, pill: since >= interval }, cups };
+  const since = Math.round(lerp(interval, interval + REPEAT, k));
+  return { rest: null, water: { since, interval, pill: true, linger, repeat }, cups };
 }
 
 /** 本页点了“喝了”后的杯数和时刻（毫秒） */

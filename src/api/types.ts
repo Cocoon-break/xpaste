@@ -117,15 +117,17 @@ export interface Settings {
   /** 健康管家总开关，默认关（M35 规则 1） */
   healthEnabled: boolean;
   healthRest: boolean;
-  /** 30 | 45 | 60 | 90 | 120 */
+  /** 30 | 45 | 60 | 90 | 120；开发构建另有 1 | 2 | 5（设计 §8） */
   healthRestMin: number;
-  /** 离开多久算休息过：3 | 5 | 10 */
+  /** 离开多久算休息过：3 | 5 | 10；开发构建另有 1 */
   healthAwayMin: number;
   healthRestStyle: RestStyle;
   healthWater: boolean;
-  /** 30 | 45 | 60 | 90 */
+  /** 30 | 45 | 60 | 90；开发构建另有 1 | 2 | 5 */
   healthWaterMin: number;
   healthWaterStyle: WaterStyle;
+  /** 提醒出来后没人理多久自动收起：1 | 3 | 5 | 10，默认 3（M35 规则 4） */
+  healthLingerMin: number;
 }
 
 /** 搅拌机的配方；builtin 是自带配方的键名，自定义的为 null */
@@ -411,10 +413,11 @@ export type ImportReport = { imported: number; skipped: number; invalid: number;
 export type AlfredGroup = { name: string; count: number; autoCount: number; prefix: string; suffix: string };
 export type AlfredScan = { path: string; groups: AlfredGroup[] };
 
-/** 健康管家视图（M35 规则 4），与 xpaste_core::health::View 对应 */
+/** 健康管家视图（M35 规则 4），与 xpaste_core::health::View 对应。提醒只在到点时有；
+ * linger = 没人理多久自动收起，repeat = “10 分钟后”的间隔（开发构建可能更短），都是秒 */
 export type HealthView = {
-  rest: { sat: number; over: number } | null;
-  water: { since: number; interval: number; pill: boolean } | null;
+  rest: { sat: number; over: number; linger: number; repeat: number } | null;
+  water: { since: number; interval: number; pill: boolean; linger: number; repeat: number } | null;
   cups: number;
 };
 /** `health-view` 事件载荷 */
