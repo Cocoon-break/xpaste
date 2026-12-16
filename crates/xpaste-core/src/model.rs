@@ -64,6 +64,24 @@ pub enum RecQuality {
     Small,
 }
 
+/// 休息提醒的样式（M30）：涨潮（默认）| 呼吸。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestStyle {
+    #[default]
+    Tide,
+    Breath,
+}
+
+/// 喝水提醒的样式（M30）：芽（默认）| 水珠。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaterStyle {
+    #[default]
+    Sprout,
+    Drop,
+}
+
 /// 不能出现在日志与调试输出里的设置值（翻译的 API Key 与接口地址，5.2 第 3 条）：`{:?}` 只显示是否为空，
 /// 序列化与普通字符串相同，读取当作 `String`。
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -229,6 +247,24 @@ pub struct Settings {
     pub snippet_hotkey: String,
     /// 允许自动展开片段关键词的总开关，默认关（M25 规则 14）
     pub auto_expand: bool,
+    /// 健康管家总开关，默认关（M30）
+    pub health_enabled: bool,
+    /// 休息提醒开关，默认开（M30）
+    pub health_rest: bool,
+    /// 休息间隔分钟，30 | 45 | 60 | 90 | 120（M30）
+    pub health_rest_min: u32,
+    /// 离开多久算休息过，分钟，3 | 5 | 10（M30）
+    pub health_away_min: u32,
+    /// 休息提醒样式（M30）
+    #[serde(deserialize_with = "tolerant_default")]
+    pub health_rest_style: RestStyle,
+    /// 喝水提醒开关，默认开（M30）
+    pub health_water: bool,
+    /// 喝水间隔分钟，30 | 45 | 60 | 90（M30）
+    pub health_water_min: u32,
+    /// 喝水提醒样式（M30）
+    #[serde(deserialize_with = "tolerant_default")]
+    pub health_water_style: WaterStyle,
 }
 
 /// 搅拌机的配方：名字、提示词、是否在杯口显示；`builtin` 是自带配方的键名，自定义的为空
@@ -466,6 +502,14 @@ impl Default for Settings {
             restore_pins: true,
             snippet_hotkey: String::new(),
             auto_expand: false,
+            health_enabled: false,
+            health_rest: true,
+            health_rest_min: 60,
+            health_away_min: 5,
+            health_rest_style: RestStyle::default(),
+            health_water: true,
+            health_water_min: 45,
+            health_water_style: WaterStyle::default(),
         }
     }
 }
@@ -1024,6 +1068,15 @@ impl Settings {
         let (w, h) = self.compact_size;
         if !(w >= 360.0 && h >= 400.0) {
             return fail("精简面板尺寸不能小于 360 × 400");
+        }
+        if !matches!(self.health_rest_min, 30 | 45 | 60 | 90 | 120) {
+            return fail("休息间隔只能是 30、45、60、90 或 120 分钟");
+        }
+        if !matches!(self.health_away_min, 3 | 5 | 10) {
+            return fail("离开时长只能是 3、5 或 10 分钟");
+        }
+        if !matches!(self.health_water_min, 30 | 45 | 60 | 90) {
+            return fail("喝水间隔只能是 30、45、60 或 90 分钟");
         }
         Ok(())
     }
@@ -1865,6 +1918,92 @@ mod tests {
         assert_eq!((s.rec_quality, s.rec_fps), (RecQuality::Small, 60));
         let s: Settings = serde_json::from_str(r#"{"recQuality":"high"}"#).unwrap();
         assert_eq!(s.rec_quality, RecQuality::High);
+    }
+
+    #[test]
+    fn health_defaults() {
+        let d = Settings::default();
+        assert!(!d.health_enabled);
+        assert!(d.health_rest && d.health_water);
+        assert_eq!(
+            (d.health_rest_min, d.health_away_min, d.health_water_min),
+            (60, 5, 45)
+        );
+        assert_eq!(
+            (d.health_rest_style, d.health_water_style),
+            (RestStyle::Tide, WaterStyle::Sprout)
+        );
+    }
+
+    #[test]
+    fn validate_health_minutes() {
+        for m in [30, 45, 60, 90, 120] {
+            assert!(
+                Settings {
+                    health_rest_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 10, 61, 180] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_rest_min: m,
+                    ..Default::default()
+                }),
+                "休息间隔只能是 30、45、60、90 或 120 分钟"
+            );
+        }
+        for m in [3, 5, 10] {
+            assert!(
+                Settings {
+                    health_away_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 1, 4, 15] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_away_min: m,
+                    ..Default::default()
+                }),
+                "离开时长只能是 3、5 或 10 分钟"
+            );
+        }
+        for m in [30, 45, 60, 90] {
+            assert!(
+                Settings {
+                    health_water_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 20, 120] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_water_min: m,
+                    ..Default::default()
+                }),
+                "喝水间隔只能是 30、45、60 或 90 分钟"
+            );
+        }
+    }
+
+    #[test]
+    fn health_style_tolerates_unknown() {
+        let s: Settings =
+            serde_json::from_str(r#"{"healthRestStyle":"sun","healthWaterStyle":7}"#).unwrap();
+        assert_eq!(
+            (s.health_rest_style, s.health_water_style),
+            (RestStyle::Tide, WaterStyle::Sprout)
+        );
     }
 
     #[test]

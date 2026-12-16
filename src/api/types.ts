@@ -6,6 +6,10 @@ export type Kind = 'text' | 'link' | 'code' | 'image' | 'video' | 'file';
 export type Appearance = 'system' | 'light' | 'dark';
 
 /** 录屏清晰度（M24 规则 6） */
+/** 休息提醒样式：涨潮 | 呼吸（M30） */
+export type RestStyle = 'tide' | 'breath';
+/** 喝水提醒样式：芽 | 水珠（M30） */
+export type WaterStyle = 'sprout' | 'drop';
 export type RecQuality = 'high' | 'standard' | 'small';
 
 /** 面板样式（M27 规则 1） */
@@ -110,6 +114,18 @@ export interface Settings {
   snippetHotkey: string;
   /** 允许自动展开片段关键词的总开关，默认关（M25 规则 14） */
   autoExpand: boolean;
+  /** 健康管家总开关，默认关（M30） */
+  healthEnabled: boolean;
+  healthRest: boolean;
+  /** 30 | 45 | 60 | 90 | 120 */
+  healthRestMin: number;
+  /** 离开多久算休息过：3 | 5 | 10 */
+  healthAwayMin: number;
+  healthRestStyle: RestStyle;
+  healthWater: boolean;
+  /** 30 | 45 | 60 | 90 */
+  healthWaterMin: number;
+  healthWaterStyle: WaterStyle;
 }
 
 /** 搅拌机的配方；builtin 是自带配方的键名，自定义的为 null */

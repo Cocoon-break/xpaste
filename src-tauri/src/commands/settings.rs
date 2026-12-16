@@ -213,6 +213,23 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
         ("editMode", old.edit_mode != new.edit_mode),
         ("snippetHotkey", old.snippet_hotkey != new.snippet_hotkey),
         ("autoExpand", old.auto_expand != new.auto_expand),
+        ("healthEnabled", old.health_enabled != new.health_enabled),
+        ("healthRest", old.health_rest != new.health_rest),
+        ("healthRestMin", old.health_rest_min != new.health_rest_min),
+        ("healthAwayMin", old.health_away_min != new.health_away_min),
+        (
+            "healthRestStyle",
+            old.health_rest_style != new.health_rest_style,
+        ),
+        ("healthWater", old.health_water != new.health_water),
+        (
+            "healthWaterMin",
+            old.health_water_min != new.health_water_min,
+        ),
+        (
+            "healthWaterStyle",
+            old.health_water_style != new.health_water_style,
+        ),
         (
             "beltBackHotkey",
             old.belt_back_hotkey != new.belt_back_hotkey,
