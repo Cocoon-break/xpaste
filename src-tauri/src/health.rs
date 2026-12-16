@@ -11,6 +11,7 @@ use chrono::{Datelike, Local, TimeZone};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 use xpaste_core::health::{Cfg, Health, PauseKind, Saved, View, pause_end};
+use xpaste_core::model::RestStyle;
 
 use crate::events::{HEALTH_VIEW, HealthPayload, emit_to};
 use crate::state::AppState;
@@ -105,6 +106,14 @@ fn mins(s: u64) -> u64 {
     s / 60
 }
 
+/// 呼吸样式到点前什么都不画（M35 规则 6）：水线阶段去掉，免得浮层空着挂 5 分钟、指针线程和前台全屏探测白跑
+fn styled(mut v: View, rest: RestStyle) -> View {
+    if rest == RestStyle::Breath && v.rest.is_some_and(|r| r.over < 0) {
+        v.rest = None;
+    }
+    v
+}
+
 /// 锁里算出来、锁外要做的事
 #[derive(Default)]
 struct Out {
@@ -121,12 +130,15 @@ fn fresh(seq: u64, flushed: u64) -> bool {
 /// 只在 STATE 锁里算：STATE 不能跨窗口操作（主线程）或文件 IO 持有，否则主线程调进来会死锁。
 fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
     let now = Local::now().timestamp();
-    let view = cfg.map_or_else(View::default, |c| st.h.view(&c, now));
     let (rest_style, water_style) = {
         let state = app.state::<AppState>();
         let s = state.settings();
         (s.health_rest_style, s.health_water_style)
     };
+    let view = styled(
+        cfg.map_or_else(View::default, |c| st.h.view(&c, now)),
+        rest_style,
+    );
     let payload = HealthPayload {
         view,
         rest_style,
@@ -138,9 +150,14 @@ fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
     let mut out = Out::default();
     if st.last.as_ref() != Some(&payload) {
         let old = st.last.as_ref().map(|p| &p.view);
-        match (old.and_then(|v| v.rest).is_some(), payload.view.rest) {
-            (false, Some(r)) => log::info!("休息提醒到点：已连续坐 {} 分钟", mins(r.sat)),
-            (true, None) => log::info!("休息提醒收起"),
+        // 到点只在 over 越过 0 时记；水线出现另记一行
+        let was = old.and_then(|v| v.rest).map(|r| r.over);
+        match (was, payload.view.rest) {
+            (w, Some(r)) if r.over >= 0 && w.is_none_or(|o| o < 0) => {
+                log::info!("休息提醒到点：已连续坐 {} 分钟", mins(r.sat));
+            }
+            (None, Some(_)) => log::info!("休息提醒水线出现"),
+            (Some(_), None) => log::info!("休息提醒收起"),
             _ => {}
         }
         match (old.and_then(|v| v.water).is_some(), payload.view.water) {
@@ -250,9 +267,12 @@ fn wake() {
     WAKE.notify_one();
 }
 
-/// 设置保存后调：只叫醒线程。下一轮 `step` 读到新配置：总开关关了就推一个空视图（浮层随即收起，毫秒级），
-/// 从关到开则重新计时
-pub fn reconfigure(_app: &AppHandle) {
+/// 设置保存后调：叫醒线程，开着时顺手预建浮层（只投递，已建好的不再建）。下一轮 `step` 读到新配置：
+/// 总开关关了就推一个空视图（浮层随即收起，毫秒级），从关到开则重新计时
+pub fn reconfigure(app: &AppHandle) {
+    if cfg_of(app).is_some() {
+        crate::health_window::prewarm(app);
+    }
     wake();
 }
 
@@ -332,6 +352,7 @@ pub fn set_sprout_x(app: &AppHandle, x: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xpaste_core::health::RestView;
 
     fn tmp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("xpaste-health-{}-{name}", std::process::id()))
@@ -389,5 +410,34 @@ mod tests {
         on_reconfigure(&mut h, None, Some(cfg));
         h.tick(5001, 0, 1, &cfg);
         assert_eq!(h.view(&cfg, 5001).rest, None);
+        // 总开关开着，只关休息这一项坐够 4000 秒再打开：也从 0 开始（M35 规则 1）
+        let off = Cfg { rest: None, ..cfg };
+        for t in 0..4000 {
+            h.tick(5002 + t, 0, 1, &off);
+        }
+        on_reconfigure(&mut h, Some(off), Some(cfg));
+        h.tick(9002, 0, 1, &cfg);
+        assert_eq!(h.view(&cfg, 9002).rest, None);
+    }
+
+    #[test]
+    fn breath_lead_draws_nothing() {
+        let lead = View {
+            rest: Some(RestView {
+                sat: 3300,
+                over: -300,
+            }),
+            ..View::default()
+        };
+        // 呼吸到点前什么都不画：水线阶段不算有视图，浮层不显示
+        assert_eq!(styled(lead.clone(), RestStyle::Breath).rest, None);
+        // 涨潮到点前画水线
+        assert_eq!(styled(lead.clone(), RestStyle::Tide), lead);
+        // 到点后两种都画
+        let due = View {
+            rest: Some(RestView { sat: 3600, over: 0 }),
+            ..View::default()
+        };
+        assert_eq!(styled(due.clone(), RestStyle::Breath), due);
     }
 }

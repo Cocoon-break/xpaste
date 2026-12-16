@@ -84,13 +84,14 @@ impl Health {
             self.saved.day = today;
             self.saved.cups = 0;
         }
-        if away >= cfg.away {
+        // 关着的那一项不计时（M35 规则 1）：一直停在 0，打开后从 0 开始
+        if cfg.rest.is_none() || away >= cfg.away {
             self.sat = 0;
             self.rest_snooze = None;
         } else {
             self.sat += gap;
         }
-        if away >= WATER_AWAY_SECS {
+        if cfg.water.is_none() || away >= WATER_AWAY_SECS {
             self.since = 0;
             self.water_quiet = 0;
         } else {
@@ -422,7 +423,24 @@ mod tests {
             water: None,
         };
         let v = h.view(&c, t);
-        assert!(v.rest.is_some() && v.water.is_none());
+        assert!(v.rest.is_none() && v.water.is_none());
+    }
+
+    #[test]
+    fn off_item_does_not_count() {
+        // 关着的那一项不计时（M35 规则 1）：关着坐了 5000 秒，打开后从 0 开始
+        let mut h = started();
+        let off = Cfg {
+            rest: None,
+            away: 300,
+            water: None,
+        };
+        let t = run(&mut h, 0, 5000, 100, 0, &off);
+        let on = cfg();
+        let t = run(&mut h, t, t + 60, 60, 0, &on);
+        assert_eq!((h.sat, h.since), (60, 60));
+        let v = h.view(&on, t);
+        assert!(v.rest.is_none() && v.water.is_none());
     }
 
     #[test]

@@ -257,7 +257,7 @@ pub fn refresh_menu(app: &AppHandle) {
         Ok(())
     };
     if let Err(e) = update() {
-        log::warn!("更新托盘“改字”“表情包制作”失败：{e}");
+        log::warn!("更新托盘“改字”“表情包制作”“健康提醒”失败：{e}");
     }
 }
 
