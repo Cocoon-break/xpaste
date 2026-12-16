@@ -618,6 +618,55 @@ pub fn exclude_from_capture(ns_window: *mut c_void) {
     }
 }
 
+/// 让窗口永远成不了 key / main window（健康管家浮层，M35 规则 12）：点它时键盘留在原来的应用，
+/// 不用事后交还（交还要撤下再上屏，会闪一下、打断浇水动画）。鼠标事件照常进 webview（`acceptsFirstMouse`）。
+/// 做法：给窗口当前的类（tauri-nspanel 的 RawNSPanel）派生一个子类，覆写 `canBecomeKeyWindow` /
+/// `canBecomeMainWindow` 返回 NO，再把窗口换成这个子类。子类按父类名建一次，之后复用。主线程调用。
+pub fn never_key(ns_window: *mut c_void) {
+    use objc2::ffi::object_setClass;
+    use objc2::runtime::{Bool, ClassBuilder, Sel};
+    use objc2::sel;
+
+    extern "C-unwind" fn no(_: &AnyObject, _: Sel) -> Bool {
+        Bool::NO
+    }
+
+    if ns_window.is_null() {
+        return;
+    }
+    // SAFETY: 调用方保证指针是存活的 NSWindow 且在主线程；子类只加两个不碰实例变量的方法，换类不改对象布局
+    unsafe {
+        let w = &*(ns_window as *mut AnyObject);
+        let parent = w.class();
+        const PREFIX: &str = "XPasteNeverKey_";
+        let parent_name = parent.name().to_string_lossy();
+        if parent_name.starts_with(PREFIX) {
+            return;
+        }
+        let Ok(name) = std::ffi::CString::new(format!("{PREFIX}{parent_name}")) else {
+            return;
+        };
+        let cls = AnyClass::get(&name).or_else(|| {
+            let mut b = ClassBuilder::new(&name, parent)?;
+            b.add_method(
+                sel!(canBecomeKeyWindow),
+                no as extern "C-unwind" fn(_, _) -> _,
+            );
+            b.add_method(
+                sel!(canBecomeMainWindow),
+                no as extern "C-unwind" fn(_, _) -> _,
+            );
+            Some(b.register())
+        });
+        match cls {
+            Some(c) => {
+                object_setClass(ns_window as *mut AnyObject, c);
+            }
+            None => log::warn!("浮层设为不拿键盘失败：建不了子类"),
+        }
+    }
+}
+
 /// 拖拽剪切板的 `changeCount`：拖文件、拖文字开始时系统往这块剪切板写内容，按下鼠标后它变了才是真在拖东西。
 pub fn drag_count() -> Option<i64> {
     autoreleasepool(|_| {
