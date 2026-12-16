@@ -14,27 +14,27 @@ const run = (p: Pond, b: Bounds, secs: number, each?: () => void) => {
 };
 const count = (p: Pond, kind: 'single' | 'school') => p.fish.filter((f) => f.kind === kind && !f.out).length;
 
-test('fishStage：25% 以下没有鱼，25% 起单条，40% 起鱼群', () => {
+test('fishStage：8% 以下没有鱼，8% 起单条，18% 起鱼群', () => {
   assert.equal(fishStage(0), 0);
-  assert.equal(fishStage(0.249), 0);
-  assert.equal(fishStage(0.25), 1);
-  assert.equal(fishStage(0.399), 1);
-  assert.equal(fishStage(0.4), 2);
+  assert.equal(fishStage(0.079), 0);
+  assert.equal(fishStage(0.08), 1);
+  assert.equal(fishStage(0.179), 1);
+  assert.equal(fishStage(0.18), 2);
   assert.equal(fishStage(0.56), 2);
 });
 
-test('Pond：按潮位放鱼，单条 1–2 条，鱼群 6–9 条，总数不超过 12', () => {
+test('Pond：按潮位放鱼，单条 2–3 条，鱼群 10–14 条，总数不超过 18', () => {
   for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
-    const p = new Pond(seed), b = bounds(0.2);
+    const p = new Pond(seed), b = bounds(0.05);
     run(p, b, 2);
-    assert.equal(p.fish.length, 0, `seed ${seed}: 20% 不该有鱼`);
-    b.level = 0.3; run(p, b, 2);
+    assert.equal(p.fish.length, 0, `seed ${seed}: 5% 不该有鱼`);
+    b.level = 0.12; run(p, b, 2);
     const s = count(p, 'single');
-    assert.ok(s >= 1 && s <= 2, `seed ${seed}: 单条 ${s}`);
+    assert.ok(s >= 2 && s <= 3, `seed ${seed}: 单条 ${s}`);
     assert.equal(count(p, 'school'), 0);
     b.level = 0.5; run(p, b, 2);
     const n = count(p, 'school');
-    assert.ok(n >= 6 && n <= 9, `seed ${seed}: 鱼群 ${n}`);
+    assert.ok(n >= 10 && n <= 14, `seed ${seed}: 鱼群 ${n}`);
     assert.equal(count(p, 'single'), s, '单条不重复放');
     assert.ok(p.fish.length <= MAX_FISH);
   }

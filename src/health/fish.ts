@@ -1,4 +1,4 @@
-// 涨潮里的鱼（M35 规则 5，设计 4.2）：潮位到 25% 游进来 1–2 条大的，到 40% 从一侧游进来一群小的；退潮时往下游、跟着水淡掉。
+// 涨潮里的鱼（M35 规则 5，设计 4.2）：潮位到 8% 游进来 2–3 条大的，到 18% 从一侧游进来一群 10–14 条小的；退潮时往下游、跟着水淡掉。
 // 不用图片，canvas 上逐帧画：纺锤形的身子（背深腹浅、侧线、鳞光）、半透明分叉的尾鳍、背鳍 / 胸鳍 / 腹鳍 / 臀鳍、带虹膜和高光的眼睛。
 // 动作：从头到尾传过去的身体波（不是整条僵着只摆尾巴），速度有快有慢；掉头是绕竖直轴转过去的（头先转、身子跟着弯过来），不会一下子翻面。
 // 镜头略微俯视（BETA）：掉头时头先转过来、身子跟着弯，看着是一条变短、弯成 C 形的鱼；身体左右摆动投到屏上看得出起伏（SWAY）。
@@ -8,8 +8,8 @@ import { clamp, lerp } from './draw.ts';
 
 type Rgb = number[];
 /** 潮位（占窗口高度的比例）到这里放单条、放鱼群 */
-export const SINGLES_AT = 0.25, SCHOOL_AT = 0.4;
-export const MAX_FISH = 12;
+export const SINGLES_AT = 0.08, SCHOOL_AT = 0.18;
+export const MAX_FISH = 18;
 /** 鱼背离水面至少这么远（px） */
 export const MARGIN = 12;
 /** 鱼群里鱼头之间至少隔这么远（px） */
@@ -124,21 +124,21 @@ export class Pond {
   }
 
   private spawnSingles(b: Bounds) {
-    const r = this.r, n = r() < 0.5 ? 1 : 2;
+    const r = this.r, n = r() < 0.5 ? 2 : 3;
     for (let i = 0; i < n; i++) {
       const side = r() < 0.5 ? -1 : 1, len = 70 + 40 * r(), [y0, y1] = this.band(b, len * 0.125);
-      // 第二条晚一点进来
+      // 后面的晚一点进来
       const off = len * (0.2 + i * 2.5 + r());
-      this.fish.push(this.make('single', len, side < 0 ? -off : b.w + off, lerp(y0, y1, 0.3 + 0.6 * r()), -side, 26 + 16 * r()));
+      this.fish.push(this.make('single', len, side < 0 ? -off : b.w + off, lerp(y0, y1, 0.3 + 0.6 * r()), -side, 42 + 24 * r()));
     }
   }
 
   private spawnSchool(b: Bounds) {
-    const r = this.r, n = 6 + Math.floor(r() * 4), side = r() < 0.5 ? -1 : 1, [y0, y1] = this.band(b, 5);
+    const r = this.r, n = 10 + Math.floor(r() * 5), side = r() < 0.5 ? -1 : 1, [y0, y1] = this.band(b, 5);
     const cy = lerp(y0, y1, 0.25 + 0.5 * r());
     for (let i = 0; i < n; i++) {
-      const len = 35 + 15 * r(), dx = 30 + (i % 3) * 26 + r() * 20, dy = (Math.floor(i / 3) - 1) * 24 + (r() - 0.5) * 14;
-      const f = this.make('school', len, side < 0 ? -dx : b.w + dx, clamp(cy + dy, y0, y1), -side, 50 + 8 * r());
+      const len = 35 + 15 * r(), dx = 30 + (i % 4) * 24 + r() * 18, dy = (Math.floor(i / 4) - 1.5) * 20 + (r() - 0.5) * 12;
+      const f = this.make('school', len, side < 0 ? -dx : b.w + dx, clamp(cy + dy, y0, y1), -side, 80 + 14 * r());
       f.turn = 1;
       this.fish.push(f);
     }

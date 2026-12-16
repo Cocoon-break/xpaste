@@ -114,7 +114,7 @@ let vt = 0;
 const bubbles = Array.from({ length: 22 }, () => ({ x: Math.random(), y: Math.random(), s: 0.4 + Math.random() * 0.8, r: 1 + Math.random() * 2.2 }));
 const waveY = (x: number, base: number, amp: number, ph: number) =>
   base + amp * (0.62 * Math.sin(x * 0.0055 + T * 0.8 + ph) + 0.38 * Math.sin(x * 0.0165 - T * 1.5 + ph * 2));
-/** 水里的鱼（M35 规则 5）：潮位到 25%、40% 游进来，退潮时往下游、淡掉；水面就是浪尖那条线 */
+/** 水里的鱼（M35 规则 5）：潮位到 8%、18% 游进来，退潮时往下游、淡掉；水面就是浪尖那条线 */
 const pond = new Pond((Math.random() * 2 ** 31) | 0);
 let tideAmp = 0;
 const tideB: Bounds = { w: 0, h: 0, level: 0, leaving: false, surface: (x) => waveY(x, H * (1 - vt), tideAmp, 0) };
