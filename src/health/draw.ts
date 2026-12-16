@@ -22,10 +22,10 @@ export const breathRound = (over: number, repeat: number): number => (over < 0 ?
 /** 挂着的水珠半径：`span` 秒里从 2.5 长到 13。到点时页面本地凝 3 秒；掉过之后下一颗在 repeat 里重新长（M35 规则 8） */
 export const dropRadius = (e: number, span: number): number => lerp(2.5, 13, clamp(e / span, 0, 1));
 
-/** 已经掉下去几颗：`over` = 这次出现了多久。出来一颗，之后每 repeat 一颗，最多 5 颗；“10 分钟后”后再来也从一颗起 */
+/** 已经掉下去几颗：`over` = 这次出现被看到了多久（没被看到时停着，水珠也不长不掉）。出来一颗，之后每 repeat 一颗，最多 5 颗；“10 分钟后”后再来也从一颗起 */
 export const puddleDrops = (over: number, repeat: number): number => (over < 0 ? 0 : Math.min(5, 1 + Math.floor(over / repeat)));
 
-/** 芽蔫了多少 0..1：`over` = 这次出现了多久。出来时还精神，没人理到 linger（自动收起那一刻）完全蔫倒（M35 规则 7） */
+/** 芽蔫了多少 0..1：`over` = 这次出现被看到了多久。出来时还精神，没人理到 linger（自动收起那一刻）完全蔫倒（M35 规则 7） */
 export const droop = (over: number, linger: number): number => easeOut(clamp(over / linger, 0, 1));
 
 export const leaves = (cups: number): number => Math.min(2 + cups, 12);

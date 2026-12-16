@@ -27,7 +27,7 @@ test('dropRadius：span 秒里从 2.5 长到 13', () => {
   assert.equal(dropRadius(99, 3), 13);
   assert.equal(dropRadius(-1, 3), 2.5);
 });
-// over = 这次出现了多久：“10 分钟后”后再来的那次也从 0 起，只掉一颗、芽不蔫
+// over = 这次出现被看到了多久：“10 分钟后”后再来的那次也从 0 起，只掉一颗、芽不蔫
 test('puddleDrops：这次出现一颗，之后每 repeat 一颗，最多 5 颗', () => {
   assert.equal(puddleDrops(0, 600), 1);
   assert.equal(puddleDrops(599, 600), 1);
