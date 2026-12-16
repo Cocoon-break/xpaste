@@ -413,11 +413,11 @@ export type ImportReport = { imported: number; skipped: number; invalid: number;
 export type AlfredGroup = { name: string; count: number; autoCount: number; prefix: string; suffix: string };
 export type AlfredScan = { path: string; groups: AlfredGroup[] };
 
-/** 健康管家视图（M35 规则 4），与 xpaste_core::health::View 对应。提醒只在到点时有；
- * linger = 没人理多久自动收起，repeat = “10 分钟后”的间隔（开发构建可能更短），都是秒 */
+/** 健康管家视图（M35 规则 4），与 xpaste_core::health::View 对应。提醒只在到点时有；over = 这次出现了多久（从 0 起，
+ * “10 分钟后”后再来也重新算），sat / since 只给牌子上的字；linger = 没人理多久自动收起，repeat = “10 分钟后”的间隔（开发构建可能更短），都是秒 */
 export type HealthView = {
   rest: { sat: number; over: number; linger: number; repeat: number } | null;
-  water: { since: number; interval: number; pill: boolean; linger: number; repeat: number } | null;
+  water: { since: number; over: number; pill: boolean; linger: number; repeat: number } | null;
   cups: number;
 };
 /** `health-view` 事件载荷 */

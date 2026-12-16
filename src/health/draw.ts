@@ -22,12 +22,11 @@ export const breathRound = (over: number, repeat: number): number => (over < 0 ?
 /** 挂着的水珠半径：`span` 秒里从 2.5 长到 13。到点时页面本地凝 3 秒；掉过之后下一颗在 repeat 里重新长（M35 规则 8） */
 export const dropRadius = (e: number, span: number): number => lerp(2.5, 13, clamp(e / span, 0, 1));
 
-/** 已经掉下去几颗：到点一颗，之后每 repeat 一颗，最多 5 颗 */
-export const puddleDrops = (since: number, interval: number, repeat: number): number =>
-  since < interval ? 0 : Math.min(5, 1 + Math.floor((since - interval) / repeat));
+/** 已经掉下去几颗：`over` = 这次出现了多久。出来一颗，之后每 repeat 一颗，最多 5 颗；“10 分钟后”后再来也从一颗起 */
+export const puddleDrops = (over: number, repeat: number): number => (over < 0 ? 0 : Math.min(5, 1 + Math.floor(over / repeat)));
 
-/** 芽蔫了多少 0..1：到点时还精神，没人理到 linger（自动收起那一刻）完全蔫倒（M35 规则 7） */
-export const droop = (since: number, interval: number, linger: number): number => easeOut(clamp((since - interval) / linger, 0, 1));
+/** 芽蔫了多少 0..1：`over` = 这次出现了多久。出来时还精神，没人理到 linger（自动收起那一刻）完全蔫倒（M35 规则 7） */
+export const droop = (over: number, linger: number): number => easeOut(clamp(over / linger, 0, 1));
 
 export const leaves = (cups: number): number => Math.min(2 + cups, 12);
 export const blooms = (cups: number): boolean => cups >= 8;
@@ -62,16 +61,12 @@ export const dropRange = (sproutX: number, width: number): [number, number] =>
 
 /** 预览（设计 4.7）：从到点演起，约 10 秒演到快自动收起；满 15 秒收 */
 export const PREVIEW_RUN = 10, PREVIEW_MAX = 15;
-/** 预览演到第 `t` 秒的视图，linger、repeat 都按 10 分钟压缩着演。休息：over 从 0 到 590（潮水快涨满，停在第 0 轮，600 会再带一轮呼吸）；
- * 喝水：按 45 分钟间隔，since 从到点到之后 10 分钟（掉两颗水珠、芽蔫透）。杯数用真实的，芽的叶子照旧 */
+/** 预览演到第 `t` 秒的视图，linger、repeat 都按 10 分钟压缩着演，over 从 0 到 590：潮水快涨满、芽快蔫透，
+ * 呼吸停在第 0 轮、水珠只掉一颗（600 会再带一轮、再掉一颗）。喝水按 45 分钟间隔算牌子上的分钟数。杯数用真实的，芽的叶子照旧 */
 export function previewView(kind: 'rest' | 'water', t: number, cups: number): HealthView {
-  const k = clamp(t / PREVIEW_RUN, 0, 1), interval = 2700, linger = REPEAT, repeat = REPEAT;
-  if (kind === 'rest') {
-    const over = Math.round(lerp(0, 590, k));
-    return { rest: { sat: 3600 + over, over, linger, repeat }, water: null, cups };
-  }
-  const since = Math.round(lerp(interval, interval + REPEAT, k));
-  return { rest: null, water: { since, interval, pill: true, linger, repeat }, cups };
+  const over = Math.round(lerp(0, 590, clamp(t / PREVIEW_RUN, 0, 1))), linger = REPEAT, repeat = REPEAT;
+  if (kind === 'rest') return { rest: { sat: 3600 + over, over, linger, repeat }, water: null, cups };
+  return { rest: null, water: { since: 2700 + over, over, pill: true, linger, repeat }, cups };
 }
 
 /** 本页点了“喝了”后的杯数和时刻（毫秒） */

@@ -49,8 +49,8 @@ let cups = 0;
 /** 本页点“喝了”后的杯数和时刻：杯数比它少的视图是点之前就排着的旧视图，整个跳过，免得把水珠、牌子摆回来、
  * 后端跟上时再演一遍“+1”；3 秒还没跟上就认（跨天杯数清零） */
 let pending: Pending = null;
-/** 最近一次喝水计时；视图没了也留着，芽缩回去时照着画 */
-const water = { since: 0, interval: 2700, linger: 180, repeat: 600 };
+/** 最近一次喝水提醒出现了多久（over，从这次出现算）；视图没了也留着，芽缩回去时照着画 */
+const water = { over: 0, linger: 180, repeat: 600 };
 
 export const current = () => view;
 
@@ -72,8 +72,8 @@ export function apply(p: HealthPayload) {
   // 喝水
   if (v.water) {
     const appeared = !view.water;
-    Object.assign(water, { since: v.water.since, interval: v.water.interval, linger: v.water.linger, repeat: v.water.repeat });
-    const n = puddleDrops(v.water.since, v.water.interval, v.water.repeat);
+    Object.assign(water, { over: v.water.over, linger: v.water.linger, repeat: v.water.repeat });
+    const n = puddleDrops(v.water.over, v.water.repeat);
     if (waterStyle === 'drop' && !env.reduce) {
       if (first || styleChanged) {
         // 页面刚起来就已经积了水：直接摆出水洼，不补演凝结和掉落
@@ -225,8 +225,7 @@ function hangR() {
   const c = T - D.c0;
   if (c < CONDENSE) return dropRadius(c, CONDENSE);
   if (fallen < drops || fallen >= 5) return 13;
-  const { since, interval, repeat } = water;
-  return dropRadius((since - interval) % repeat, repeat);
+  return dropRadius(water.over % water.repeat, water.repeat);
 }
 function dropPath(x: number, top: number, r: number, sy: number) {
   const cy = top + r * 1.3 * sy;
@@ -270,7 +269,7 @@ export function drink(x: number, y: number) {
   for (const p of puddles) p.gone = true;
   D.phase = 'grow'; D.x = dropX(); fallen = 0;
   if (waterStyle === 'sprout') { watering = { t0: T }; leafGrow = 0; wateredAt = T; }
-  water.since = 0; drops = 0;
+  water.over = 0; drops = 0;
   view = { ...view, water: null, cups };
 }
 
@@ -352,7 +351,7 @@ export const plant = {
 };
 function drawSprout(dt: number) {
   const el = $('waterPill'), hp = $('hitPlant');
-  const tg = droop(water.since, water.interval, water.linger);
+  const tg = droop(water.over, water.linger);
   // 弹簧：浇水后挺起来有一点回弹；分小步积分，10 fps 时也稳
   if (env.reduce) { pd = tg; pv = 0; } else for (let s = dt; s > 0; s -= 1 / 60) {
     const h = Math.min(s, 1 / 60); pv += (90 * (tg - pd) - 11 * pv) * h; pd += pv * h;

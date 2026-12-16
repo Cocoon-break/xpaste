@@ -27,20 +27,19 @@ test('dropRadius：span 秒里从 2.5 长到 13', () => {
   assert.equal(dropRadius(99, 3), 13);
   assert.equal(dropRadius(-1, 3), 2.5);
 });
-test('puddleDrops：到点一颗，之后每 repeat 一颗，最多 5 颗', () => {
-  assert.equal(puddleDrops(2699, 2700, 600), 0);
-  assert.equal(puddleDrops(2700, 2700, 600), 1);
-  assert.equal(puddleDrops(3299, 2700, 600), 1);
-  assert.equal(puddleDrops(3300, 2700, 600), 2);
-  assert.equal(puddleDrops(99999, 2700, 600), 5);
-  assert.equal(puddleDrops(180, 60, 60), 3);
+// over = 这次出现了多久：“10 分钟后”后再来的那次也从 0 起，只掉一颗、芽不蔫
+test('puddleDrops：这次出现一颗，之后每 repeat 一颗，最多 5 颗', () => {
+  assert.equal(puddleDrops(0, 600), 1);
+  assert.equal(puddleDrops(599, 600), 1);
+  assert.equal(puddleDrops(600, 600), 2);
+  assert.equal(puddleDrops(99999, 600), 5);
+  assert.equal(puddleDrops(120, 60), 3);
 });
-test('droop：到点不蔫，到 linger（自动收起）蔫透', () => {
-  assert.equal(droop(2699, 2700, 180), 0);
-  assert.equal(droop(2700, 2700, 180), 0);
-  assert.ok(droop(2790, 2700, 180) > 0.5 && droop(2790, 2700, 180) < 1);
-  assert.equal(droop(2880, 2700, 180), 1);
-  assert.equal(droop(9999, 2700, 180), 1);
+test('droop：出来时不蔫，到 linger（自动收起）蔫透', () => {
+  assert.equal(droop(0, 180), 0);
+  assert.ok(droop(90, 180) > 0.5 && droop(90, 180) < 1);
+  assert.equal(droop(180, 180), 1);
+  assert.equal(droop(9999, 180), 1);
 });
 test('leaves and blooms', () => { assert.equal(leaves(0), 2); assert.equal(leaves(30), 12); assert.equal(blooms(7), false); assert.equal(blooms(8), true); });
 test('frameRate', () => {
@@ -48,7 +47,7 @@ test('frameRate', () => {
   assert.equal(frameRate({ rest: null, water: null, cups: 0 }, false), 10);
   assert.equal(frameRate({ rest: rest(100), water: null, cups: 0 }, false), 30);
   assert.equal(frameRate({ rest: rest(2500), water: null, cups: 0 }, false), 10);
-  assert.equal(frameRate({ rest: null, water: { since: 2700, interval: 2700, pill: true, linger: 180, repeat: 600 }, cups: 0 }, true), 30);
+  assert.equal(frameRate({ rest: null, water: { since: 2700, over: 0, pill: true, linger: 180, repeat: 600 }, cups: 0 }, true), 30);
 });
 test('sprout position', () => {
   assert.equal(sproutPx(null, 1440), 150);
@@ -68,10 +67,10 @@ test('previewView：从到点演起，约 10 秒演到快自动收起，然后�
   // 潮水快涨满、还在第 0 轮（呼吸只带一轮）
   assert.ok(r.over > 500 && tideLevel(r.over, r.linger) > 0.5 && breathRound(r.over, r.repeat) === 0);
   assert.deepEqual(previewView('rest', 99, 0), previewView('rest', 10, 0));
-  assert.deepEqual(previewView('water', 0, 3), { rest: null, water: { since: 2700, interval: 2700, pill: true, linger: 600, repeat: 600 }, cups: 3 });
+  assert.deepEqual(previewView('water', 0, 3), { rest: null, water: { since: 2700, over: 0, pill: true, linger: 600, repeat: 600 }, cups: 3 });
   const w = previewView('water', 10, 0).water!;
-  // 芽蔫透、掉了两颗水珠
-  assert.ok(w.pill && droop(w.since, w.interval, w.linger) === 1 && puddleDrops(w.since, w.interval, w.repeat) === 2);
+  // 芽快蔫透、掉了一颗水珠（停在下一颗掉之前）
+  assert.ok(w.pill && droop(w.over, w.linger) > 0.99 && puddleDrops(w.over, w.repeat) === 1);
   assert.equal(previewView('water', 5, 0).water!.pill, true);
 });
 test('stale：点了“喝了”之后杯数没跟上的旧视图跳过，3 秒后认', () => {
