@@ -91,7 +91,7 @@ body { background: var(--wall); font: 13px/1.45 var(--font-ui); color: var(--fg)
 .toast { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 60; }
 
 /* ---------- 原型控制条（不是产品的一部分） ---------- */
-#hud { position: fixed; left: 16px; top: 38px; z-index: 100; background: var(--glass); border-radius: 14px;
+#hud { position: fixed; left: 16px; top: 76px; z-index: 100; background: var(--glass); border-radius: 14px;
   box-shadow: 0 0 0 .5px var(--line), var(--shadow-pop); padding: 10px 12px; display: grid; gap: 8px; font-size: 12px; transition: opacity .3s, transform .3s var(--ease-enter); }
 #hud.off { opacity: 0; transform: translateY(-10px); pointer-events: none; }
 #hud .row { display: flex; align-items: center; gap: 8px; }
@@ -133,7 +133,7 @@ body { background: var(--wall); font: 13px/1.45 var(--font-ui); color: var(--fg)
   <div class="pill" id="waterPill"><div><div class="t" id="waterT"></div><div class="s" id="waterS"></div></div><div class="acts"><button class="pri" id="waterDone">喝了</button><button id="waterSnooze">10 分钟后</button></div></div>
   <div class="hit" id="hitDrop"></div>
   <div class="hit" id="hitPuddle" style="border-radius:40%"></div>
-  <div class="hit" id="hitPlant" style="border-radius:30%"></div>
+  <div class="hit" id="hitPlant" style="border-radius:30%;cursor:grab;touch-action:none"></div>
 </div>
 
 <div id="hud">
@@ -309,6 +309,8 @@ function drawBreath(dt) {
 /* ================= 喝水 · 水珠 =================
    该喝水前 18 分钟，菜单栏下沿凝出一颗水珠，越来越大；到点抖两下掉下去，在屏幕底边溅开、留下一摊水。
    没理会每 10 分钟再掉一颗，水洼越积越大。点一下水珠或水洼 = 喝了一口。 */
+/* 水珠挂在芽同一侧的顶边：芽在左半边就挂左边，反之挂右边 */
+const dropX = () => (plantX / W < .5 ? .15 : .55) + Math.random() * .3;
 const D = { x: .7, dueAt: WATER, growFrom: WATER - 18, phase: 'grow', t0: 0, y: 0, v: 0 };
 let puddles = [], parts = [], rings = [];
 function dropR() { return lerp(2.5, 13, clamp((S.since - D.growFrom) / (D.dueAt - D.growFrom), 0, 1)); }
@@ -346,7 +348,7 @@ function drink(x, y) {
     for (let i = 0; i < 12; i++) { const a = i / 12 * P * 2; parts.push({ x: D.x * W + Math.cos(a) * r, y: cy + Math.sin(a) * r, vx: Math.cos(a) * 90, vy: Math.sin(a) * 90 - 40, r: 1.5, life: .8 }); }
   }
   for (const p of puddles) p.gone = true;
-  D.phase = 'grow'; D.dueAt = WATER; D.growFrom = WATER - 18; D.x = .56 + Math.random() * .3;
+  D.phase = 'grow'; D.dueAt = WATER; D.growFrom = WATER - 18; D.x = dropX();
   plantWater(x);
 }
 function drawDrop(dt) {
@@ -377,7 +379,7 @@ function drawDrop(dt) {
     ctx.save(); ctx.translate(sx, D.y); ctx.scale(.85, 1.35); ctx.beginPath(); ctx.arc(0, 0, 10, 0, P * 2);
     const g = ctx.createRadialGradient(-3, -3, 0, 0, 0, 11); g.addColorStop(0, 'rgba(255,255,255,.7)'); g.addColorStop(1, 'rgba(70,160,195,.5)');
     ctx.fillStyle = g; ctx.fill(); ctx.restore();
-    if (D.y >= H - 10) { splash(sx); D.phase = 'grow'; D.growFrom = S.since; D.dueAt = S.since + REPEAT; D.x = .56 + Math.random() * .3; }
+    if (D.y >= H - 10) { splash(sx); D.phase = 'grow'; D.growFrom = S.since; D.dueAt = S.since + REPEAT; D.x = dropX(); }
   }
   // 水洼
   const pc = dark() ? [120, 200, 225] : [40, 140, 175];
@@ -418,6 +420,7 @@ $('hitPuddle').onclick = (e) => drink(e.clientX, e.clientY);
    平时不在屏幕上。到喝水间隔的 6 成，左下角从屏幕底边探出一株小芽，离上次喝水越久越蔫、越低头、颜色发黄；
    点它浇一下，它挺起来、多长一片叶子，停 6 秒让你看一眼，再缩回屏幕下面。
    一天喝够 8 杯开一朵花，第二天从两片叶子重新长。 */
+let plantX = 150;                                   // 芽的位置：沿底边左右拖，松手记住（正式版存成工作区宽度的比例）
 let pd = 0, pv = 0, leafGrow = 1, watering = null, plantBox = null, rise = 0, wateredAt = -99;
 function plantWater(x) { if (S.water !== 'sprout') return; watering = { t0: T }; leafGrow = 0; wateredAt = T; }
 function drawSprout(dt) {
@@ -431,7 +434,7 @@ function drawSprout(dt) {
   rise = S.reduce ? (show ? 1 : 0) : clamp(rise + (show ? 1 : -1) * dt * .7, 0, 1);
   if (rise <= 0) { el.classList.remove('on'); return; }
   const n = Math.min(2 + S.drinks, 12), h = 52 + n * 11;
-  const bx = 150, by = H + (1 - ease(rise)) * (h + 50);
+  const bx = clamp(plantX, 60, W - 60), by = H + (1 - ease(rise)) * (h + 50);
   const sway = S.reduce ? 0 : .045 * Math.sin(T * 1.2) + .02 * Math.sin(T * 2.7);
   const healthy = [111, 195, 160], dry = [196, 168, 98];
   const col = mix(healthy, dry, clamp(pd, 0, 1)), stemC = mix([78, 150, 120], [150, 125, 80], clamp(pd, 0, 1));
@@ -486,10 +489,26 @@ function drawSprout(dt) {
   if (due) {
     $('waterT').textContent = `渴了 · ${dur(S.since)}没喝水`;
     $('waterS').textContent = '它也渴得低下头了';
-    place(el, plantBox[2] + 6, Math.max(TOP + 20, plantBox[1] + 10));
+    const right = plantBox[2] + 6 + el.offsetWidth < W - 20;  // 右边放不下就放到芽左边
+    place(el, right ? plantBox[2] + 6 : plantBox[0] - el.offsetWidth - 6, Math.max(TOP + 20, plantBox[1] + 10));
   }
 }
-$('hitPlant').onclick = (e) => drink(e.clientX, e.clientY);
+/* 点一下 = 喝了；按住拖超过 4 px = 沿底边挪位置（只横向），松手记住 */
+{
+  const hp = $('hitPlant');
+  let down = null;
+  hp.addEventListener('pointerdown', (e) => { down = { x: e.clientX, from: plantX, moved: false }; hp.setPointerCapture(e.pointerId); });
+  hp.addEventListener('pointermove', (e) => {
+    if (!down) return;
+    if (!down.moved && Math.abs(e.clientX - down.x) > 4) { down.moved = true; hp.style.cursor = 'grabbing'; }
+    if (down.moved) plantX = clamp(down.from + e.clientX - down.x, 60, W - 60);
+  });
+  hp.addEventListener('pointerup', (e) => {
+    if (down && !down.moved) drink(e.clientX, e.clientY);
+    down = null; hp.style.cursor = 'grab';
+  });
+  hp.addEventListener('pointercancel', () => { down = null; hp.style.cursor = 'grab'; });
+}
 
 /* 粒子（溅水、蒸发） */
 function drawParts(dt) {
