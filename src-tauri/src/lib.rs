@@ -16,6 +16,8 @@ mod float_hide;
 #[cfg(debug_assertions)]
 mod focus_check;
 mod gen_slots;
+mod health;
+mod health_window;
 mod hotkey;
 mod housekeeping;
 mod imagegen;
@@ -193,6 +195,7 @@ pub fn run() {
             ));
             ocr.schedule_backfill(app.handle(), ocr::BACKFILL_DELAY);
             housekeeping::start(app.handle().clone());
+            health::start(app.handle());
             // 应用内更新只在官方构建里打开（M28 规则 7）：源码构建没有 plugins.updater 配置，注册了会在初始化时报错
             if update::official(app.handle()) {
                 app.handle()
@@ -617,6 +620,9 @@ pub fn run() {
             commands::translate::trcard_blur,
             commands::translate::trcard_focus,
             commands::translate::trcard_resize,
+            commands::health::health_action,
+            commands::health::health_ready,
+            commands::health::health_sprout_x,
             commands::line::line_view,
             commands::line::line_hang_record,
             commands::line::line_hang_from_panel,

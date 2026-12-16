@@ -561,6 +561,9 @@ pub fn save_settings(
             then = Some(crate::line::repin);
         }
     }
+    if changed.iter().any(|k| k.starts_with("health")) {
+        crate::health::reconfigure(&app);
+    }
     // 出现、收起的快慢：检测线程下次采样就按新的；页面的收起时间随下面的视图广播换
     {
         let s = state.settings();

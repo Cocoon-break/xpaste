@@ -5,11 +5,11 @@ export type Kind = 'text' | 'link' | 'code' | 'image' | 'video' | 'file';
 
 export type Appearance = 'system' | 'light' | 'dark';
 
-/** 录屏清晰度（M24 规则 6） */
 /** 休息提醒样式：涨潮 | 呼吸（M30） */
 export type RestStyle = 'tide' | 'breath';
 /** 喝水提醒样式：芽 | 水珠（M30） */
 export type WaterStyle = 'sprout' | 'drop';
+/** 录屏清晰度（M24 规则 6） */
 export type RecQuality = 'high' | 'standard' | 'small';
 
 /** 面板样式（M27 规则 1） */
@@ -410,3 +410,18 @@ export type ImportReport = { imported: number; skipped: number; invalid: number;
 /** 本机 Alfred 的片段分组（M25 规则 16）；`autoCount` 是勾了自动展开的个数 */
 export type AlfredGroup = { name: string; count: number; autoCount: number; prefix: string; suffix: string };
 export type AlfredScan = { path: string; groups: AlfredGroup[] };
+
+/** 健康管家视图（M30），与 xpaste_core::health::View 对应 */
+export type HealthView = {
+  rest: { sat: number; over: number } | null;
+  water: { since: number; interval: number; pill: boolean } | null;
+  cups: number;
+};
+/** `health-view` 事件载荷 */
+export type HealthPayload = {
+  view: HealthView;
+  restStyle: RestStyle;
+  waterStyle: WaterStyle;
+  /** 芽在可用区域宽度上的比例 0..1，null = 默认位置 */
+  sproutX: number | null;
+};
