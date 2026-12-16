@@ -73,6 +73,18 @@ static GEN: AtomicU64 = AtomicU64::new(0);
 static GRACE: AtomicU64 = AtomicU64::new(0);
 /// 正画在哪块屏：显示器左上角（物理像素，认屏用）和它的可用区域（逻辑像素）；收起（没东西画）后为 None，下次跟光标
 static AT: Mutex<Option<((i32, i32), Rect)>> = Mutex::new(None);
+/// 这一次出现（从显示到真正收起、忘掉画在哪块屏）里，到点跟光标换屏做过没有（M35 规则 10）
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Follow {
+    /// 还没到过点
+    #[default]
+    Wait,
+    /// 第一次到点时窗口藏着（前台全屏、截图录屏、预览中）：重新显示时再跟
+    Pending,
+    /// 跟过了：之后再到点（另一种提醒到点、牌子“10 分钟后”后回来）不再换屏
+    Done,
+}
+static FOLLOW: Mutex<Follow> = Mutex::new(Follow::Wait);
 /// 窗口左上角和换成逻辑像素要除的系数，在 `pointer_position` 的坐标空间里（同 mixer_window）
 static FRAME: Mutex<((f64, f64), f64)> = Mutex::new(((0.0, 0.0), 1.0));
 /// 页面报的能点的矩形（窗口内逻辑像素）
@@ -104,7 +116,24 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 选哪块屏：当前那块不在了 → 光标那块；这次刚到点且光标在别的屏 → 光标那块；否则不动（M35 规则 10，设计 4 “只在一块屏上”）
+/// 这次要不要跟光标换屏（`showing`：这次是按真实视图显示，不藏、不在预览）。一次出现里只在第一次到点时跟，
+/// 到点时藏着就留到重新显示时（M35 规则 10：之后不再跟着光标换屏，后出现的跟着先出现的）
+fn follow(state: Follow, due: bool, showing: bool) -> (Follow, bool) {
+    match (state, due || state == Follow::Pending, showing) {
+        (Follow::Done, _, _) => (Follow::Done, false),
+        (_, true, true) => (Follow::Done, true),
+        (_, true, false) => (Follow::Pending, false),
+        (s, false, _) => (s, false),
+    }
+}
+
+/// 收起了（没东西画）：忘掉画在哪块屏，下次出现跟光标，到点跟光标也重新算
+fn forget_screen() {
+    *lock(&AT) = None;
+    *lock(&FOLLOW) = Follow::Wait;
+}
+
+/// 选哪块屏：当前那块不在了 → 光标那块；这次出现第一次到点（`follow`）且光标在别的屏 → 光标那块；否则不动（M35 规则 10，设计 4 “只在一块屏上”）
 pub fn pick_screen(current: Option<usize>, screens: usize, cursor: usize, due_edge: bool) -> usize {
     match current {
         Some(c) if c < screens && !(due_edge && c != cursor) => c,
@@ -417,11 +446,18 @@ fn apply(app: &AppHandle, drawn: bool, due: bool) {
         captured(CAPTURE.load(Ordering::SeqCst), || capturing(app)),
         preview,
     );
-    match hide_how(SHOWN.load(Ordering::SeqCst), drawn, suppressed) {
+    let how = hide_how(SHOWN.load(Ordering::SeqCst), drawn, suppressed);
+    let due = {
+        let mut f = lock(&FOLLOW);
+        let (next, go) = follow(*f, due, how == Hide::No && !preview);
+        *f = next;
+        go
+    };
+    match how {
         Hide::No => {}
         Hide::Now => {
             if !drawn {
-                *lock(&AT) = None;
+                forget_screen();
             }
             return hide(app);
         }
@@ -445,14 +481,14 @@ fn hide_later(app: &AppHandle, g: u64) {
             std::thread::sleep(HIDE_GRACE);
             on_main(&a, move |app| {
                 if grace_due(g, GRACE.load(Ordering::SeqCst)) {
-                    *lock(&AT) = None;
+                    forget_screen();
                     hide(app);
                 }
             });
         });
     if let Err(e) = spawned {
         log::warn!("健康管家延时收起线程启动失败：{e}");
-        *lock(&AT) = None;
+        forget_screen();
         hide(app);
     }
 }
@@ -696,6 +732,26 @@ mod tests {
         assert!(!captured(false, || false));
         // 标志设着就不用现查
         assert!(captured(true, || unreachable!()));
+    }
+    #[test]
+    fn follows_cursor_only_on_first_due() {
+        use Follow::*;
+        // 这次出现里第一次到点：跟光标
+        assert_eq!(follow(Wait, true, true), (Done, true));
+        // 没到点：不动
+        assert_eq!(follow(Wait, false, true), (Wait, false));
+        // 已跟过一次：休息到点后喝水牌子再出来、“10 分钟后”后牌子回来、休息推迟后再到点，都不换屏
+        assert_eq!(follow(Done, true, true), (Done, false));
+        assert_eq!(follow(Done, false, true), (Done, false));
+    }
+    #[test]
+    fn first_due_while_hidden_waits_for_show() {
+        use Follow::*;
+        // 第一次到点时正因全屏、截图藏着（或在预览）：记下，重新显示时再跟光标
+        assert_eq!(follow(Wait, true, false), (Pending, false));
+        assert_eq!(follow(Pending, false, false), (Pending, false));
+        assert_eq!(follow(Pending, false, true), (Done, true));
+        assert_eq!(follow(Pending, true, true), (Done, true));
     }
     #[test]
     fn due_edge_only_on_rise() {
