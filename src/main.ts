@@ -45,7 +45,7 @@ import {
 } from './format';
 import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, isDoubleTap, tapStep, type Tap } from './hotkey';
 import { keyAction } from './keymap';
-import { alfredHead, alfredNote, copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
+import { alfredHead, alfredNote, copyVerb, escHint, keepHelp, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
 import { ocrLabel, ocrProgressLabel, snippetHTML } from './ocr-label';
 import { searchGate } from './search-gate';
 import { autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form';
@@ -3226,6 +3226,7 @@ function openSettings() {
   clearTimeout(closeTimer);
   if (!dlg.open) dlgReturn = document.activeElement as HTMLElement | null;
   clearNote.textContent = keptNote(memeOn());
+  $('#keepHelp').textContent = keepHelp(memeOn());
   logNote.textContent = LOG_NOTE;
   snipNote.textContent = SNIP_NOTE;
   const hasSnip = counts(S.records, favMin()).snip > 0;

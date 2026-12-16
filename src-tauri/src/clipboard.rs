@@ -170,6 +170,9 @@ pub fn record(app: &AppHandle, mut snap: Snapshot) -> Option<(i64, Kind)> {
         }
         Ok(Outcome::Added(id, removed)) => {
             log::info!("记录新增 id={id}");
+            if !removed.is_empty() {
+                log::info!("条数上限清理 {} 条", removed.len());
+            }
             emit_summary(app, RECORD_ADDED, id);
             emit_removed(app, &removed);
             enqueue_followups(app, id, kind, first_path, ocr_files);
