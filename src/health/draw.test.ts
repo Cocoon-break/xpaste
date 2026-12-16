@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  blooms, breathRound, overAt, dropRadius, dropRange, droop, fmtDur, frameRate, keepDrawing, leaves, previewView, puddleDrops, sproutFrac, sproutPx, stale, tideLevel,
+  blooms, breathRound, dirtyRect, overAt, dropRadius, dropRange, droop, fmtDur, frameRate, keepDrawing, leaves, previewView, puddleDrops, sproutFrac, sproutPx, stale, tideLevel, tideTop,
 } from './draw.ts';
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≉ ${b}`);
@@ -96,4 +96,16 @@ test('overAt：两次视图之间按真实时间往前推，最多推 1 秒；�
   assert.equal(overAt(10, true, 3000), 11);
   assert.equal(overAt(10, true, -50), 10);
   assert.equal(overAt(10, false, 500), 10);
+});
+
+test('dirtyRect：外扩、往外取整到整像素、裁到窗口里，裁完没面积是 null', () => {
+  assert.deepEqual(dirtyRect(10.4, 20.6, 30.2, 40.1, 0, 100, 100), [10, 20, 21, 21]);
+  assert.deepEqual(dirtyRect(10, 20, 30, 40, 4, 100, 100), [6, 16, 28, 28]);
+  assert.deepEqual(dirtyRect(-50, 90, 200, 300, 2, 100, 100), [0, 88, 100, 12]);
+  assert.equal(dirtyRect(-50, 0, -10, 10, 4, 100, 100), null);
+  assert.equal(dirtyRect(0, 120, 10, 130, 4, 100, 100), null);
+});
+test('tideTop：比后浪最高处、浪尖线宽、刻度三角都高', () => {
+  // 后浪基线比潮位高 7，浪最多高出 amp；浪尖线宽 1.5、潮位三角上沿在潮位上 5
+  for (const amp of [0, 2, 8]) assert.ok(tideTop(500, amp) <= 500 - 7 - amp - 8);
 });

@@ -78,3 +78,15 @@ export function previewView(kind: 'rest' | 'water', t: number, cups: number): He
 export type Pending = { cups: number; at: number } | null;
 /** 视图的杯数比本页点过的少、且没过 3 秒：是点之前排着的旧视图，跳过；过了 3 秒就认（跨天杯数清零） */
 export const stale = (pend: Pending, viewCups: number, now: number): boolean => !!pend && viewCups < pend.cups && now - pend.at < 3000;
+
+/** 画布上的一块 [x, y, w, h]，逻辑像素 */
+export type Rect = [number, number, number, number];
+/** 一帧里某样东西画到的范围（左上 x0, y0，右下 x1, y1）：外扩 `pad`、往外取整到整像素、裁到窗口里；裁完没面积为 null。
+ * 下一帧先清掉上一帧记下的这些块，只重画会变的地方（设计 5 性能） */
+export function dirtyRect(x0: number, y0: number, x1: number, y1: number, pad: number, w: number, h: number): Rect | null {
+  const l = Math.max(0, Math.floor(x0 - pad)), t = Math.max(0, Math.floor(y0 - pad));
+  const r = Math.min(w, Math.ceil(x1 + pad)), b = Math.min(h, Math.ceil(y1 + pad));
+  return r > l && b > t ? [l, t, r - l, b - t] : null;
+}
+/** 潮水那一带的上沿：潮位 `level`（y）、浪高 `amp`。后浪基线高 7，再往上留 12 给浪尖线宽、刻度三角、气泡和鱼鳍 */
+export const tideTop = (level: number, amp: number): number => level - amp - 7 - 12;

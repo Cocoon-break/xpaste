@@ -6,14 +6,26 @@
 // 杯数变多 → 浇水、飘字；东西没了（处理了、“10 分钟后”、没人理自动收起）→ 退潮、光淡掉、芽缩回、水洼蒸发。
 import type { HealthPayload, HealthView, RestStyle, WaterStyle } from '../api/types.ts';
 import {
-  blooms, breathRound, overAt, type Pending, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, sproutPx, stale, tideLevel,
+  blooms, breathRound, overAt, type Pending, clamp, dirtyRect, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, type Rect, sproutPx, stale,
+  tideLevel, tideTop,
 } from './draw.ts';
 import { type Bounds, Pond } from './fish.ts';
 
 type Rgb = number[];
 const P = Math.PI;
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
-const cv = $('ov') as HTMLCanvasElement, ctx = cv.getContext('2d')!;
+/** 两张画布（设计 5 性能）：wv 按 1 倍（CSS 像素）画柔的东西（潮水的两层浪、呼吸边光的渐变），CSS 拉满整窗；
+ * ov 按 devicePixelRatio 画要清楚的（浪尖、碎光、气泡、刻度、鱼、呼吸贴边的细线、水珠、水洼、芽、粒子）。
+ * 每帧先清掉上一帧记下的块，再画这一帧、边画边记（mark）：画面之外的地方一帧都不碰 */
+type Layer = { cv: HTMLCanvasElement; ctx: CanvasRenderingContext2D; dirty: Rect[] };
+const layer = (id: string): Layer => { const cv = $(id) as HTMLCanvasElement; return { cv, ctx: cv.getContext('2d')!, dirty: [] }; };
+const soft = layer('wv'), sharp = layer('ov');
+const ctx = sharp.ctx, sctx = soft.ctx;
+/** 记下这一帧在 `l` 上画到的范围（左上、右下，逻辑像素）；宁大勿小，小了下一帧清不干净会留下拖影 */
+function mark(l: Layer, x0: number, y0: number, x1: number, y1: number, pad = 4) {
+  const r = dirtyRect(x0, y0, x1, y1, pad, W, H);
+  if (r) l.dirty.push(r);
+}
 /** 窗口铺满可用区域：顶边就是菜单栏下沿，水珠挂在这里 */
 const TOP = 0;
 let W = 0, H = 0;
@@ -35,7 +47,10 @@ function floatText(x: number, y: number, text: string) {
 
 export function resize() {
   const d = devicePixelRatio || 1; W = innerWidth; H = innerHeight;
-  cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  // 改尺寸会清空画布，上一帧记下的块也就不用清了
+  sharp.cv.width = W * d; sharp.cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  soft.cv.width = W; soft.cv.height = H;
+  sharp.dirty = []; soft.dirty = [];
   if (!dragging) plantX = sproutPx(plantFrac, W);
 }
 
@@ -128,13 +143,16 @@ function drawTide(dt: number) {
   const c = dark() ? [64, 168, 200] : [14, 127, 163];
   const crest = dark() ? [150, 215, 235] : [14, 127, 163];
   const level = H * (1 - vt), amp = env.reduce ? 0 : 2 + 6 * Math.min(1, vt / 0.12);
+  // 水面往下这一带：浪在 wv 上（1 倍），其余在 ov 上
+  const top = tideTop(level, amp);
+  mark(soft, 0, top, W, H, 0); mark(sharp, 0, top, W, H, 0);
   // 后浪：更淡，错开相位，给一点纵深
   for (const [ph, a0, a1, off] of [[2.1, 0.05, 0.1, -7], [0, 0.09, 0.26, 0]]) {
-    ctx.beginPath(); ctx.moveTo(0, H);
-    for (let x = 0; x <= W + 8; x += 8) ctx.lineTo(x, waveY(x, level + off, amp, ph));
-    ctx.lineTo(W, H); ctx.closePath();
-    const g = ctx.createLinearGradient(0, level - 12, 0, H);
-    g.addColorStop(0, rgba(c, a0)); g.addColorStop(1, rgba(c, a1)); ctx.fillStyle = g; ctx.fill();
+    sctx.beginPath(); sctx.moveTo(0, H);
+    for (let x = 0; x <= W + 8; x += 8) sctx.lineTo(x, waveY(x, level + off, amp, ph));
+    sctx.lineTo(W, H); sctx.closePath();
+    const g = sctx.createLinearGradient(0, level - 12, 0, H);
+    g.addColorStop(0, rgba(c, a0)); g.addColorStop(1, rgba(c, a1)); sctx.fillStyle = g; sctx.fill();
   }
   // 鱼：在水里、浪尖下面；减少动态效果时没有。潮位往下退（不是两次视图间的小抖动）就算退潮
   if (env.reduce) pond.clear();
@@ -210,13 +228,16 @@ function drawBreath(dt: number) {
   } else b = env.reduce ? 0.2 : 0.14 + 0.1 * Math.sin(T * 0.7); // 等着的时候：很淡、很慢
   const c = dark() ? [96, 196, 222] : [14, 127, 163];
   const d = 26 + 120 * b, a = (0.1 + 0.34 * b) * va;
+  // 边光是软的，画在 wv 上（1 倍）；只占四条边
   const edge = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
-    const g = ctx.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, rgba(c, a)); g.addColorStop(1, rgba(c, 0));
-    ctx.fillStyle = g; ctx.fillRect(rx, ry, rw, rh);
+    const g = sctx.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, rgba(c, a)); g.addColorStop(1, rgba(c, 0));
+    sctx.fillStyle = g; sctx.fillRect(rx, ry, rw, rh); mark(soft, rx, ry, rx + rw, ry + rh, 2);
   };
   edge(0, 0, 0, d, 0, 0, W, d); edge(0, H, 0, H - d, 0, H - d, W, d);
   edge(0, 0, d, 0, 0, 0, d, H); edge(W, 0, W - d, 0, W - d, 0, d, H);
+  // 贴边那圈细线要清楚，画在 ov 上
   ctx.strokeStyle = rgba(c, a * 1.4); ctx.lineWidth = 2; ctx.strokeRect(1, 1, W - 2, H - 2);
+  mark(sharp, 0, 0, W, 2, 1); mark(sharp, 0, H - 2, W, H, 1); mark(sharp, 0, 0, 2, H, 1); mark(sharp, W - 2, 0, W, H, 1);
   if (!guided) return;
   setText('breathT', env.reduce ? '慢慢深呼吸三次' : inhale ? '吸 气' : '呼 气');
   setText('breathN', String(env.reduce ? Math.ceil(total - e) : inhale ? Math.ceil(4 - ph) : Math.ceil(10 - ph)));
@@ -259,6 +280,7 @@ function paintDrop(x: number, top: number, r: number, sy: number) {
   ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1; ctx.stroke();
   ctx.beginPath(); ctx.arc(x, cy, r * 0.78, P * 0.2, P * 0.8); ctx.strokeStyle = 'rgba(0,50,70,.25)'; ctx.lineWidth = 1.2; ctx.stroke();
   ctx.beginPath(); ctx.ellipse(x - r * 0.38, cy - r * 0.38, r * 0.18, r * 0.28, -0.6, 0, P * 2); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+  mark(sharp, x - r, top, x + r, cy + r);
   return cy;
 }
 function splash(x: number) {
@@ -316,6 +338,7 @@ function drawDrop(dt: number) {
     ctx.save(); ctx.translate(sx, D.y); ctx.scale(0.85, 1.35); ctx.beginPath(); ctx.arc(0, 0, 10, 0, P * 2);
     const g = ctx.createRadialGradient(-3, -3, 0, 0, 0, 11); g.addColorStop(0, 'rgba(255,255,255,.7)'); g.addColorStop(1, 'rgba(70,160,195,.5)');
     ctx.fillStyle = g; ctx.fill(); ctx.restore();
+    mark(sharp, sx - 10, D.y - 10 - D.v * 0.05 - 2, sx + 10, D.y + 14);
     if (D.y >= H - 10) { splash(sx); fallen++; D.phase = 'grow'; D.x = dropX(); }
   }
   // 水洼
@@ -332,6 +355,7 @@ function drawDrop(dt: number) {
     g.addColorStop(0, rgba(pc, 0.38)); g.addColorStop(1, rgba(pc, 0.12));
     ctx.beginPath(); ctx.ellipse(p.x, H - 3, p.w, 7 + p.w * 0.03, 0, P, 0); ctx.fillStyle = g; ctx.fill();
     ctx.beginPath(); ctx.ellipse(p.x, H - 3, p.w, 7 + p.w * 0.03, 0, P * 1.15, P * 1.85); ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 1; ctx.stroke();
+    mark(sharp, p.x - p.w - 2, H - 16, p.x + Math.max(p.w, 13), H);
     if (!env.reduce) { const sh = (Math.sin(T * 1.4 + p.x) * 0.5 + 0.5) * p.w * 0.5; ctx.beginPath(); ctx.moveTo(p.x - sh, H - 6); ctx.lineTo(p.x - sh + 12, H - 6); ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.stroke(); }
     if (!p.gone) box = box ? [Math.min(box[0], p.x - p.w), Math.max(box[1], p.x + p.w)] : [p.x - p.w, p.x + p.w];
     return true;
@@ -341,6 +365,7 @@ function drawDrop(dt: number) {
   rings = rings.filter((g) => {
     busy = true;
     g.t += dt; if (g.t < 0) return true; if (g.t > 1) return false;
+    mark(sharp, g.x - 14 - g.t * 80, H - 7 - g.t * 8, g.x + 14 + g.t * 80, H);
     ctx.beginPath(); ctx.ellipse(g.x, H - 4, 14 + g.t * 80, 3 + g.t * 8, 0, P, 0);
     ctx.strokeStyle = rgba(pc, 0.55 * (1 - g.t)); ctx.lineWidth = 1.2; ctx.stroke(); return true;
   });
@@ -395,6 +420,9 @@ function drawSprout(dt: number) {
     const s = i / N, th = sway * s - pd * 1.9 * Math.pow(s, 1.6);
     const [px, py] = pts[i - 1]; pts.push([px + Math.sin(th) * h / N, py - Math.cos(th) * h / N]);
   }
+  { let x0 = bx, x1 = bx, y0 = by; for (const [x, y] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); }
+    // 叶子最长 29、花瓣 11、土 ±38；浇水的水滴从芽顶上 150 落下来
+    mark(sharp, x0 - 40, y0 - 36 - (watering ? 120 : 0), x1 + 40, H); }
   const ang = (i: number) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(N, i + 1)]; return Math.atan2(b[0] - a[0], -(b[1] - a[1])); };
   // 土
   ctx.beginPath(); ctx.ellipse(bx, by, 38, 12, 0, P, 0); ctx.fillStyle = dark() ? 'rgba(120,95,70,.75)' : 'rgba(130,100,72,.7)'; ctx.fill();
@@ -459,7 +487,7 @@ function drawParts(dt: number) {
     if (!p.steam) p.vy += 900 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
     if (p.y > H) return false;
     busy = true;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, P * 2);
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, P * 2); mark(sharp, p.x - p.r, p.y - p.r, p.x + p.r, p.y + p.r, 2);
     ctx.fillStyle = p.steam ? `rgba(220,240,250,${0.4 * p.life})` : `rgba(180,225,242,${0.85 * p.life})`; ctx.fill();
     return true;
   });
@@ -470,7 +498,7 @@ function drawParts(dt: number) {
 let drawn = false, busy = false;
 export function frame(dt: number): { drawn: boolean; busy: boolean } {
   T += dt; drawn = false; busy = false;
-  ctx.clearRect(0, 0, W, H);
+  for (const l of [soft, sharp]) { for (const r of l.dirty) l.ctx.clearRect(...r); l.dirty = []; }
   if (restStyle === 'tide') drawTide(dt); else { vt = 0; pond.clear(); }
   drawBreath(dt); restPill();
   if (waterStyle === 'drop') drawDrop(dt); else { puddles = []; hide($('hitDrop')); hide($('hitPuddle')); }

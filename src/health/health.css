@@ -1,12 +1,12 @@
 @import '../tokens.css';
 
 /* 健康管家浮层（M35 规则 12）：透明、点击穿透的窗口铺满可用区域。canvas 画提醒，只有牌子、水洼、芽、水珠能点
-   （它们的矩形报给后端，其余整块穿透）。牌子、飘字的样子照设计原型；主题跟随窗口的深浅色（tokens.css）。 */
+   （它们的矩形报给后端，其余整块穿透）。wv 按 1 倍画柔的潮水、边光渐变，CSS 拉满整窗；ov 按设备像素画其余的。牌子、飘字的样子照设计原型；主题跟随窗口的深浅色（tokens.css）。 */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
 body { font: 13px/1.45 var(--font-ui); color: var(--fg); -webkit-font-smoothing: antialiased; cursor: default; user-select: none; -webkit-user-select: none; }
-#ov { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#wv, #ov { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #hits { position: fixed; inset: 0; pointer-events: none; }
 #hits > * { position: absolute; pointer-events: auto; }
 .hit { cursor: pointer; border-radius: 50%; }
