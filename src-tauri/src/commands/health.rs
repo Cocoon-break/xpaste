@@ -8,6 +8,7 @@ use crate::health_window::PreviewKind;
 #[tauri::command]
 pub fn health_action(app: AppHandle, action: Action) {
     crate::health::act(&app, action);
+    crate::health_window::hand_back(&app);
 }
 
 /// 页面就绪后要一次当前载荷
@@ -17,10 +18,11 @@ pub fn health_ready(app: AppHandle) {
     crate::health_window::replay_preview(&app);
 }
 
-/// 拖完松手：写进 health.json，不重发载荷
+/// 拖完松手：写进 health.json，不重发载荷。按钮与拖芽之后浮层交还键盘（M35 规则 12）
 #[tauri::command]
 pub fn health_sprout_x(app: AppHandle, x: f64) {
     crate::health::set_sprout_x(&app, x);
+    crate::health_window::hand_back(&app);
 }
 
 /// 页面报能点的地方（牌子、水洼、芽、水珠）：`[x, y, w, h]`，窗口内逻辑像素；变了才报

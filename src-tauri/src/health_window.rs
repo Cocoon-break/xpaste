@@ -8,6 +8,7 @@
 //! 线程约定：`sync` 在 health 的 FLUSH 锁里调，`check` 在计时线程上调，都不能阻塞：窗口操作一律经
 //! `panel::on_main` 投递，不取 health 的 STATE 锁。显隐与摆放只在主线程上做（`apply`），`SHOWN`、`AT` 由它维护。
 //! 设置里的样式预览（`preview` / `preview_end`，设计 4.7）照同样的规矩：只投递，不取 STATE / FLUSH。
+//! 点浮层可能让它成为 key window（macOS 的 NSPanel 能拿键盘）：每次操作做完 `hand_back` 交还，也只投递。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -168,7 +169,72 @@ pub fn preview_end(app: &AppHandle) {
     on_main(app, |app| {
         let drawn = lock(&LAST).drawn;
         apply(app, drawn, false);
+        // 预览时点了浮层：键盘还给设置；预览期间被挡下的面板失焦（点了别的应用）这时补上（M35 规则 15）
+        if give_back(app, true) != KeyBack::Panel {
+            crate::panel::hide_if_unfocused(app);
+        }
     });
+}
+
+/// 正在预览：面板（设置）失焦不收，点浮层、拖芽时设置不关（M35 规则 15，`panel::blur_hides`）
+pub fn previewing() -> bool {
+    lock(&PREVIEW).is_some()
+}
+
+/// 浮层交还键盘去哪
+#[derive(Debug, PartialEq)]
+enum KeyBack {
+    /// 浮层没拿键盘：不动
+    Keep,
+    /// 预览中、设置还在屏上：还给设置
+    Panel,
+    /// 撤下再上屏、不拿键盘，系统把键盘交回原来的应用（同 `mixer_window::keyboard` 的交还）
+    Away,
+}
+
+fn key_back(has_key: bool, preview: bool, panel_up: bool) -> KeyBack {
+    match (has_key, preview && panel_up) {
+        (false, _) => KeyBack::Keep,
+        (true, true) => KeyBack::Panel,
+        (true, false) => KeyBack::Away,
+    }
+}
+
+/// 浮层上的一次操作做完了（点了牌子按钮、点了或拖完芽）：浮层被点成了 key window 的话交还键盘，
+/// 接着打字进原来的应用（M35 规则 12）。预览结束走 `preview_end`。只投递，不等。
+pub fn hand_back(app: &AppHandle) {
+    let preview = previewing();
+    on_main(app, move |app| {
+        give_back(app, preview);
+    });
+}
+
+/// 主线程调用
+fn give_back(app: &AppHandle, preview: bool) -> KeyBack {
+    let Some(w) = app.get_webview_window(LABEL) else {
+        return KeyBack::Keep;
+    };
+    let back = key_back(
+        crate::panel::has_key(&w),
+        preview,
+        crate::panel::visible(app),
+    );
+    match back {
+        KeyBack::Keep => {}
+        KeyBack::Panel => {
+            log::info!("健康管家浮层交还键盘给设置");
+            crate::panel::regain_key(app);
+        }
+        KeyBack::Away => {
+            log::info!("健康管家浮层交还键盘");
+            // nonactivating panel 上 resignKeyWindow 只是通知，不会把键盘交出去；Windows 的浮层不激活（WS_EX_NOACTIVATE），拿不到键盘
+            #[cfg(target_os = "macos")]
+            if let Err(e) = w.hide().and_then(|()| crate::trcard::front(app, &w, false)) {
+                log::warn!("健康管家浮层交还键盘失败：{e}");
+            }
+        }
+    }
+    back
 }
 
 /// 正在截图或录屏。只取截图会话、录屏状态各自的短锁，不等主线程（面板失焦、快捷键处理也在主线程上调它们）
@@ -306,8 +372,12 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
     // 在晾衣绳（2）下面、普通窗口上面；所有空间与全屏应用里都在（to_overlay_panel 已带上）
     #[cfg(target_os = "macos")]
     {
+        use tauri_nspanel::ManagerExt;
         if let Err(e) = crate::shot::to_overlay_panel(&w, 1) {
             log::warn!("健康管家浮层转换 NSPanel 失败：{e}");
+        } else if let Ok(p) = app.get_webview_panel(LABEL) {
+            // 点到的视图不要键盘就不成为 key window（M35 规则 12）；WKWebView 要不要没法在这里确认，拿了由 `hand_back` 交还
+            p.set_becomes_key_only_if_needed(true);
         }
         match w.ns_window() {
             Ok(p) => xpaste_platform::exclude_from_capture(p),
@@ -598,6 +668,17 @@ mod tests {
         assert!(style_ok(PreviewKind::Water, "drop"));
         assert!(!style_ok(PreviewKind::Rest, "sprout"));
         assert!(!style_ok(PreviewKind::Water, "x"));
+    }
+    #[test]
+    fn key_back_targets() {
+        // 浮层没拿键盘：不动
+        assert_eq!(key_back(false, true, true), KeyBack::Keep);
+        assert_eq!(key_back(false, false, false), KeyBack::Keep);
+        // 预览时点了浮层、设置还开着：还给设置，设置不关
+        assert_eq!(key_back(true, true, true), KeyBack::Panel);
+        // 真实提醒（或预览时设置已关）：交回原来的应用
+        assert_eq!(key_back(true, false, true), KeyBack::Away);
+        assert_eq!(key_back(true, true, false), KeyBack::Away);
     }
     #[test]
     fn due_edge_only_on_rise() {
