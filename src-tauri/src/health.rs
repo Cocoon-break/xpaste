@@ -93,8 +93,16 @@ fn mins(s: u64) -> u64 {
     s / 60
 }
 
-/// 算当前视图；变了就发给浮层并通知窗口，顺带记状态变化；`saved` 变了就落盘
-fn refresh(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) {
+/// 锁里算出来、锁外要做的事
+#[derive(Default)]
+struct Out {
+    emit: Option<HealthPayload>,
+    save: Option<Saved>,
+}
+
+/// 算当前视图，记状态变化，更新 `last`/`disk`，返回要发的载荷和要写的存档。
+/// 只在 STATE 锁里算：STATE 不能跨窗口操作（主线程）或文件 IO 持有，否则主线程调进来会死锁。
+fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
     let now = Local::now().timestamp();
     let view = cfg.map_or_else(View::default, |c| st.h.view(&c, now));
     let (rest_style, water_style) = {
@@ -108,6 +116,7 @@ fn refresh(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) {
         water_style,
         sprout_x: st.h.saved.sprout_x,
     };
+    let mut out = Out::default();
     if st.last.as_ref() != Some(&payload) {
         let old = st.last.as_ref().map(|p| &p.view);
         match (old.and_then(|v| v.rest).is_some(), payload.view.rest) {
@@ -120,18 +129,28 @@ fn refresh(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) {
             (true, None) => log::info!("喝水提醒收起"),
             _ => {}
         }
-        crate::health_window::sync(app, &payload.view);
-        emit_to(
-            app,
-            crate::health_window::LABEL,
-            HEALTH_VIEW,
-            payload.clone(),
-        );
-        st.last = Some(payload);
+        st.last = Some(payload.clone());
+        out.emit = Some(payload);
     }
     if st.h.saved != st.disk {
-        match store_saved(&path(app), &st.h.saved) {
-            Ok(()) => st.disk = st.h.saved.clone(),
+        out.save = Some(st.h.saved.clone());
+    }
+    out
+}
+
+/// 锁外：通知窗口、发事件、写存档；写失败就把 `disk` 记回没写成的状态，下次再试
+fn flush(app: &AppHandle, out: Out) {
+    if let Some(p) = out.emit {
+        crate::health_window::sync(app, &p.view);
+        emit_to(app, crate::health_window::LABEL, HEALTH_VIEW, p);
+    }
+    if let Some(saved) = out.save {
+        match store_saved(&path(app), &saved) {
+            Ok(()) => {
+                if let Some(st) = lock(&STATE).as_mut() {
+                    st.disk = saved;
+                }
+            }
             Err(e) => log::warn!("写健康管家存档失败：{e}"),
         }
     }
@@ -174,15 +193,20 @@ fn run(app: &AppHandle) {
 
 fn step(app: &AppHandle) -> Option<Cfg> {
     let cfg = cfg_of(app);
-    let mut g = lock(&STATE);
-    let st = g.as_mut()?;
-    on_reconfigure(&mut st.h, st.was, cfg);
-    st.was = cfg;
-    if let Some(c) = &cfg {
-        let (now, today) = now_ts();
-        st.h.tick(now, xpaste_platform::idle_seconds(), today, c);
-    }
-    refresh(app, st, cfg);
+    // 系统调用放在锁外
+    let idle = cfg.map_or(0, |_| xpaste_platform::idle_seconds());
+    let out = {
+        let mut g = lock(&STATE);
+        let st = g.as_mut()?;
+        on_reconfigure(&mut st.h, st.was, cfg);
+        st.was = cfg;
+        if let Some(c) = &cfg {
+            let (now, today) = now_ts();
+            st.h.tick(now, idle, today, c);
+        }
+        plan(app, st, cfg)
+    };
+    flush(app, out);
     cfg
 }
 
@@ -191,7 +215,8 @@ fn wake() {
     WAKE.notify_one();
 }
 
-/// 设置保存后调：开关变化立即生效（关掉时浮层马上收起），线程被叫醒
+/// 设置保存后调：只叫醒线程。下一轮 `step` 读到新配置：总开关关了就推一个空视图（浮层随即收起，毫秒级），
+/// 从关到开则重新计时
 pub fn reconfigure(_app: &AppHandle) {
     wake();
 }
@@ -199,19 +224,21 @@ pub fn reconfigure(_app: &AppHandle) {
 /// 页面就绪：重发一次当前载荷
 pub fn ready(app: &AppHandle) {
     let cfg = cfg_of(app);
-    if let Some(st) = lock(&STATE).as_mut() {
+    let out = lock(&STATE).as_mut().map(|st| {
         st.last = None;
-        refresh(app, st, cfg);
-    }
+        plan(app, st, cfg)
+    });
+    flush(app, out.unwrap_or_default());
 }
 
 /// 在状态上做点什么，随后立即推一次视图并落盘
 fn with(app: &AppHandle, f: impl FnOnce(&mut Health, i64)) {
     let cfg = cfg_of(app);
-    if let Some(st) = lock(&STATE).as_mut() {
+    let out = lock(&STATE).as_mut().map(|st| {
         f(&mut st.h, Local::now().timestamp());
-        refresh(app, st, cfg);
-    }
+        plan(app, st, cfg)
+    });
+    flush(app, out.unwrap_or_default());
 }
 
 pub fn act(app: &AppHandle, a: Action) {
@@ -251,19 +278,15 @@ pub fn is_paused() -> bool {
 
 /// 拖完松手：记下芽的位置并落盘，不重发载荷（浮层自己已经在那儿了）
 pub fn set_sprout_x(app: &AppHandle, x: f64) {
-    if let Some(st) = lock(&STATE).as_mut() {
+    let save = lock(&STATE).as_mut().and_then(|st| {
         st.h.set_sprout_x(x);
-        if st.h.saved != st.disk {
-            match store_saved(&path(app), &st.h.saved) {
-                Ok(()) => st.disk = st.h.saved.clone(),
-                Err(e) => log::warn!("写健康管家存档失败：{e}"),
-            }
-        }
         // 载荷里的 sprout_x 同步，免得下次比较时被当成变化重发
         if let Some(p) = st.last.as_mut() {
             p.sprout_x = st.h.saved.sprout_x;
         }
-    }
+        (st.h.saved != st.disk).then(|| st.h.saved.clone())
+    });
+    flush(app, Out { emit: None, save });
 }
 
 #[cfg(test)]

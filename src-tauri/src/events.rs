@@ -52,9 +52,9 @@ pub const LINE_POINTER: &str = "line-pointer";
 /// 晾衣绳空白处点穿期间光标在窗口里的位置（逻辑像素）：页面收不到穿透过去的移动，靠它接着算悬停和摆动
 pub const LINE_MOVE: &str = "line-move";
 /// 便签的提醒到了，只发给 `line`：`{ id }`，每张到期的发一次，同时放下绳子（`line-show { how: "remind" }`，经主线程发出，通常比它晚到，先后不保证，页面不依赖顺序）；页面让那张高亮。
+pub const LINE_REMIND: &str = "line-remind";
 /// 健康管家视图（M30），只发给浮层窗口，载荷 `HealthPayload`；没变不发
 pub const HEALTH_VIEW: &str = "health-view";
-pub const LINE_REMIND: &str = "line-remind";
 
 /// 传送带的状态变了，载荷是完整的 `belt::BeltState`（`cause` 说明是哪种变化，页面据此挑动效）。只发给 `belt`：载荷里有授权状态，面板不订阅。
 pub const BELT_CHANGED: &str = "belt-changed";
