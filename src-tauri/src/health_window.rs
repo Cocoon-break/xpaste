@@ -569,6 +569,11 @@ fn show(app: &AppHandle, w: &WebviewWindow, due: bool, preview: bool) -> tauri::
     Ok(())
 }
 
+/// 浮层在屏上：计时线程据此只在提醒真被看到时走“没人理多久收起”（M35 规则 4）。只读原子量，哪个线程都能调
+pub fn is_shown() -> bool {
+    SHOWN.load(Ordering::SeqCst)
+}
+
 /// 主线程调用
 fn hide(app: &AppHandle) {
     if !SHOWN.swap(false, Ordering::SeqCst) {

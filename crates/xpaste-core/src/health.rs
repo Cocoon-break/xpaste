@@ -76,10 +76,10 @@ pub struct Health {
     since: u64,
     /// 喝水“10 分钟后”：since 到这个值之前不出提醒
     water_quiet: u64,
-    /// 这次出现是在 sat / since 为多少时出来的；不在屏上为 None。没人理的时长、页面的动画都从这一刻算，
-    /// “10 分钟后”后再来、改短间隔后马上出来的那一次都从头演（M35 规则 4）
-    rest_shown_at: Option<u64>,
-    water_shown_at: Option<u64>,
+    /// 这次出现真被看到了多少秒；没到点为 None，到点从 0 起。只在浮层在屏上、人在电脑前时走，
+    /// 没人理的时长、页面的动画都按它；“10 分钟后”后再来、改短间隔后马上出来的那一次都从头演（M35 规则 4）
+    rest_seen: Option<u64>,
+    water_seen: Option<u64>,
 }
 
 impl Health {
@@ -90,7 +90,8 @@ impl Health {
         }
     }
 
-    pub fn tick(&mut self, now: i64, idle: u64, today: i32, cfg: &Cfg) {
+    /// seen = 这段时间浮层在屏上（全屏、截图时藏着，睡眠、没有显示器时没画出来都是 false）
+    pub fn tick(&mut self, now: i64, idle: u64, today: i32, cfg: &Cfg, seen: bool) {
         if let Some(until) = self.saved.paused_until {
             if now < until {
                 self.last = Some(now);
@@ -118,25 +119,24 @@ impl Health {
         } else {
             self.since += gap;
         }
-        // 记下这次出现的起点；不在屏上就清掉，下次出来重新记
-        self.rest_shown_at = self
+        // 这次出现被看到了多久：浮层在屏上、没被挂起、人在电脑前才算；没到点就清掉，下次出来从 0 起（M35 规则 4）
+        let add = if seen && gap <= SUSPEND_GAP_SECS && idle < cfg.away {
+            gap
+        } else {
+            0
+        };
+        self.rest_seen = self
             .rest_due(cfg)
-            .then(|| self.rest_shown_at.unwrap_or(self.sat));
-        self.water_shown_at = self
+            .then(|| self.rest_seen.map_or(0, |s| s + add));
+        self.water_seen = self
             .water_due(cfg)
-            .then(|| self.water_shown_at.unwrap_or(self.since));
-        // 出来后没人理满 linger 就自动收起，按“10 分钟后”算下次（M35 规则 4）
-        if self
-            .rest_shown_at
-            .is_some_and(|at| self.sat.saturating_sub(at) >= cfg.linger)
-        {
+            .then(|| self.water_seen.map_or(0, |s| s + add));
+        // 看到后没人理满 linger 就自动收起，按“10 分钟后”算下次（M35 规则 4）
+        if self.rest_seen.is_some_and(|s| s >= cfg.linger) {
             log::info!("休息提醒没人理，自动收起");
             self.rest_snooze(cfg.rest_repeat());
         }
-        if self
-            .water_shown_at
-            .is_some_and(|at| self.since.saturating_sub(at) >= cfg.linger)
-        {
+        if self.water_seen.is_some_and(|s| s >= cfg.linger) {
             log::info!("喝水提醒没人理，自动收起");
             self.water_snooze(cfg.water_repeat());
         }
@@ -157,24 +157,38 @@ impl Health {
     pub fn rest_done(&mut self) {
         self.sat = 0;
         self.rest_snooze = None;
-        self.rest_shown_at = None;
+        self.rest_seen = None;
     }
 
     pub fn rest_snooze(&mut self, repeat: u64) {
         self.rest_snooze = Some(self.sat + repeat);
-        self.rest_shown_at = None;
+        self.rest_seen = None;
     }
 
     pub fn drink(&mut self) {
         self.since = 0;
         self.water_quiet = 0;
-        self.water_shown_at = None;
+        self.water_seen = None;
         self.saved.cups += 1;
     }
 
     pub fn water_snooze(&mut self, repeat: u64) {
         self.water_quiet = self.since + repeat;
-        self.water_shown_at = None;
+        self.water_seen = None;
+    }
+
+    /// 改了休息间隔（或刚打开这一项）：等着的“10 分钟后”作废，按新间隔判断；正在屏上的那次不动（M35 规则 4）
+    pub fn clear_rest_snooze(&mut self) {
+        if self.rest_seen.is_none() {
+            self.rest_snooze = None;
+        }
+    }
+
+    /// 同 `clear_rest_snooze`，喝水那一项
+    pub fn clear_water_snooze(&mut self) {
+        if self.water_seen.is_none() {
+            self.water_quiet = 0;
+        }
     }
 
     pub fn pause(&mut self, until: i64) {
@@ -192,8 +206,8 @@ impl Health {
         self.rest_snooze = None;
         self.since = 0;
         self.water_quiet = 0;
-        self.rest_shown_at = None;
-        self.water_shown_at = None;
+        self.rest_seen = None;
+        self.water_seen = None;
         self.last = None;
     }
 
@@ -215,15 +229,12 @@ impl Health {
         if self.paused(now) {
             return v;
         }
-        // 只在到点那一刻出来，之前什么都不画；over 从这次出现算（M35 规则 4）。
+        // 只在到点那一刻出来，之前什么都不画；over = 这次出现被看到了多久（M35 规则 4）。
         // 还没 tick 过（刚改了间隔）就当这一刻出来
         if self.rest_due(cfg) {
             v.rest = Some(RestView {
                 sat: self.sat,
-                over: self
-                    .sat
-                    .saturating_sub(self.rest_shown_at.unwrap_or(self.sat))
-                    as i64,
+                over: self.rest_seen.unwrap_or(0) as i64,
                 linger: cfg.linger,
                 repeat: cfg.rest_repeat(),
             });
@@ -231,9 +242,7 @@ impl Health {
         if self.water_due(cfg) {
             v.water = Some(WaterView {
                 since: self.since,
-                over: self
-                    .since
-                    .saturating_sub(self.water_shown_at.unwrap_or(self.since)),
+                over: self.water_seen.unwrap_or(0),
                 pill: true,
                 linger: cfg.linger,
                 repeat: cfg.water_repeat(),
@@ -251,7 +260,7 @@ pub struct View {
     pub cups: u32,
 }
 
-/// 到点才有。over = 这次出现了多久（秒，从 0 起）；sat 给牌子上的“已经坐了”。linger、repeat 给页面按它们排动画（M35 规则 5–8）
+/// 到点才有。over = 这次出现被看到了多久（秒，从 0 起，浮层藏着、人走开时不走）；sat 给牌子上的“已经坐了”。linger、repeat 给页面按它们排动画（M35 规则 5–8）
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestView {
@@ -261,7 +270,7 @@ pub struct RestView {
     pub repeat: u64,
 }
 
-/// 到点且不在“10 分钟后”里才有。over = 这次出现了多久（秒，从 0 起），since 给牌子上的“N 分钟没喝水”；
+/// 到点且不在“10 分钟后”里才有。over = 这次出现被看到了多久（秒，从 0 起），since 给牌子上的“N 分钟没喝水”；
 /// pill 有就是 true（牌子随提醒一起出来）
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,19 +340,32 @@ mod tests {
         })
     }
 
-    /// 从 from 走到 to，每 step 秒 tick 一次；返回最后的时刻。
+    /// 从 from 走到 to，每 step 秒 tick 一次，浮层一直在屏上；返回最后的时刻。
     fn run(h: &mut Health, from: i64, to: i64, step: i64, idle: u64, c: &Cfg) -> i64 {
+        run_seen(h, from, to, step, idle, c, true)
+    }
+
+    /// 同 `run`，seen = 浮层这段时间在不在屏上
+    fn run_seen(
+        h: &mut Health,
+        from: i64,
+        to: i64,
+        step: i64,
+        idle: u64,
+        c: &Cfg,
+        seen: bool,
+    ) -> i64 {
         let mut t = from;
         while t < to {
             t += step;
-            h.tick(t, idle, 1, c);
+            h.tick(t, idle, 1, c, seen);
         }
         t
     }
 
     fn started() -> Health {
         let mut h = Health::default();
-        h.tick(0, 0, 1, &cfg());
+        h.tick(0, 0, 1, &cfg(), true);
         h
     }
 
@@ -383,7 +405,7 @@ mod tests {
         let (mut h, c) = (started(), cfg());
         let t = run(&mut h, 0, 4000, 100, 0, &c);
         let since = h.since;
-        h.tick(t + 1, 300, 1, &c);
+        h.tick(t + 1, 300, 1, &c, true);
         assert_eq!(h.sat, 0);
         assert_eq!(h.view(&c, t + 1).rest, None);
         assert_eq!(h.since, since + 1);
@@ -393,7 +415,7 @@ mod tests {
     fn sleep_gap_counts_as_away() {
         let (mut h, c) = (started(), cfg());
         let t = run(&mut h, 0, 1000, 100, 0, &c) + 8 * 3600;
-        h.tick(t, 0, 1, &c);
+        h.tick(t, 0, 1, &c, true);
         assert_eq!((h.sat, h.since), (0, 0));
         let v = h.view(&c, t);
         assert!(v.rest.is_none() && v.water.is_none());
@@ -403,7 +425,7 @@ mod tests {
     fn short_suspend_resets_rest_only() {
         let (mut h, c) = (started(), cfg());
         let t = run(&mut h, 0, 1000, 100, 0, &c);
-        h.tick(t + 600, 0, 1, &c);
+        h.tick(t + 600, 0, 1, &c, true);
         assert_eq!(h.sat, 0);
         assert_eq!(h.since, 1600);
     }
@@ -423,7 +445,7 @@ mod tests {
     #[test]
     fn rest_done_clears() {
         let (mut h, c) = (started(), cfg());
-        let t = run(&mut h, 0, 3720, 60, 0, &c);
+        let t = run(&mut h, 0, 3720, 1, 0, &c);
         assert_eq!(h.view(&c, t).rest.unwrap().over, 120);
         h.rest_done();
         assert_eq!(h.view(&c, t).rest, None);
@@ -569,6 +591,76 @@ mod tests {
     }
 
     #[test]
+    fn unseen_never_dismisses() {
+        // 浮层不在屏上（全屏、截图、睡眠、没有显示器）：没人理的时长不走，不自动收起，over 停在 0（M35 规则 4）
+        let (mut h, c) = (started(), cfg());
+        let t = run_seen(&mut h, 0, 3600 + 2000, 1, 0, &c, false);
+        assert_eq!(h.view(&c, t).rest, rv(5600, 0));
+        assert_eq!(h.view(&c, t).water, wv(5600, 0));
+        // 回来看到了：从这一刻起满 linger 才收起
+        let t = run(&mut h, t, t + 179, 1, 0, &c);
+        assert_eq!(h.view(&c, t).rest, rv(5779, 179));
+        assert_eq!(h.view(&c, t).water, wv(5779, 179));
+        let t = run(&mut h, t, t + 1, 1, 0, &c);
+        let v = h.view(&c, t);
+        assert!(v.rest.is_none() && v.water.is_none());
+    }
+
+    #[test]
+    fn seen_gap_not_counted() {
+        // 在屏上但两次 tick 隔得太久（进程被挂起、睡眠）：这段不算看到
+        let (mut h, c) = (started(), cfg());
+        let t = run(&mut h, 0, 2700, 1, 0, &c);
+        assert_eq!(h.view(&c, t).water, wv(2700, 0));
+        let t = t + 60;
+        h.tick(t, 0, 1, &c, true);
+        assert_eq!(h.view(&c, t).water, wv(2760, 0));
+        let t = run(&mut h, t, t + 179, 1, 0, &c);
+        assert_eq!(h.view(&c, t).water, wv(2939, 179));
+        let t = run(&mut h, t, t + 1, 1, 0, &c);
+        assert_eq!(h.view(&c, t).water, None);
+    }
+
+    #[test]
+    fn away_not_counted() {
+        // 人走开了（空闲满“离开多久算休息过”）：喝水提醒等着人回来，不算看到
+        let (mut h, c) = (started(), cfg());
+        let t = run(&mut h, 0, 2700, 1, 0, &c);
+        let t = run(&mut h, t, t + 1000, 1, 300, &c);
+        assert_eq!(h.view(&c, t).water, wv(3700, 0));
+        let t = run(&mut h, t, t + 179, 1, 0, &c);
+        assert_eq!(h.view(&c, t).water, wv(3879, 179));
+        let t = run(&mut h, t, t + 1, 1, 0, &c);
+        assert_eq!(h.view(&c, t).water, None);
+    }
+
+    #[test]
+    fn clear_snooze_rejudges_now() {
+        // 改了间隔按新间隔判断：等着的“10 分钟后”作废，已经够了就马上再来（M35 规则 4）
+        let (mut h, c) = (started(), cfg());
+        let t = run(&mut h, 0, 2880, 1, 0, &c);
+        assert_eq!(h.view(&c, t).water, None);
+        let short = Cfg {
+            water: Some(60),
+            ..c
+        };
+        h.clear_water_snooze();
+        let t = run(&mut h, t, t + 1, 1, 0, &short);
+        assert_eq!(h.view(&short, t).water, wv(2881, 0));
+        let t = run(&mut h, t, 3780, 1, 0, &c);
+        assert_eq!(h.view(&c, t).rest, None);
+        h.clear_rest_snooze();
+        let t = run(&mut h, t, t + 1, 1, 0, &c);
+        assert_eq!(h.view(&c, t).rest, rv(3781, 0));
+        // 正在屏上的那次不动
+        h.rest_snooze(c.rest_repeat());
+        let t = run(&mut h, t, t + 600, 1, 0, &c);
+        assert_eq!(h.view(&c, t).rest, rv(4381, 0));
+        h.clear_rest_snooze();
+        assert_eq!(h.rest_snooze, Some(4381));
+    }
+
+    #[test]
     fn short_repeat_only_in_dev() {
         // 开发构建：“10 分钟后”缩到不超过间隔（设计 §8）；正式构建一直 10 分钟
         let dev = Cfg {
@@ -609,9 +701,9 @@ mod tests {
     fn day_rollover_resets_cups() {
         let (mut h, c) = (started(), cfg());
         h.saved.cups = 8;
-        h.tick(1, 0, 1, &c);
+        h.tick(1, 0, 1, &c, true);
         assert_eq!(h.saved.cups, 8);
-        h.tick(2, 0, 2, &c);
+        h.tick(2, 0, 2, &c, true);
         assert_eq!((h.saved.cups, h.saved.day), (0, 2));
     }
 
@@ -625,7 +717,7 @@ mod tests {
         assert!(v.rest.is_none() && v.water.is_none());
         run(&mut h, t, t + 3000, 100, 0, &c);
         assert_eq!((h.sat, h.since), (1000, 1000));
-        h.tick(t + 3600, 0, 1, &c);
+        h.tick(t + 3600, 0, 1, &c, true);
         assert_eq!(h.saved.paused_until, None);
         assert_eq!((h.sat, h.since), (0, 0));
         assert!(!h.paused(t + 3600));

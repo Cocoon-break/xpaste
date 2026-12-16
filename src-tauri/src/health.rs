@@ -81,10 +81,20 @@ pub fn store_saved(path: &Path, s: &Saved) -> std::io::Result<()> {
         .inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
-/// 配置变了：总开关从关到开重新计时；开到关不动（关着时线程不 tick，浮层由视图置空收起）
+/// 配置变了：总开关从关到开重新计时；开到关不动（关着时线程不 tick，浮层由视图置空收起）。
+/// 某一项改了间隔（或刚打开）：等着的“10 分钟后”作废，按新间隔判断；正在屏上的那次不动（M35 规则 4）
 fn on_reconfigure(h: &mut Health, was: Option<Cfg>, now: Option<Cfg>) {
-    if was.is_none() && now.is_some() {
-        h.restart();
+    match (was, now) {
+        (None, Some(_)) => h.restart(),
+        (Some(w), Some(n)) => {
+            if w.rest != n.rest {
+                h.clear_rest_snooze();
+            }
+            if w.water != n.water {
+                h.clear_water_snooze();
+            }
+        }
+        _ => {}
     }
 }
 
@@ -235,8 +245,9 @@ fn run(app: &AppHandle) {
 
 fn step(app: &AppHandle) -> Option<Cfg> {
     let cfg = cfg_of(app);
-    // 系统调用放在锁外
+    // 系统调用放在锁外；浮层在不在屏上也在锁外读（原子量，不碰窗口）：不在屏上没人理的时长不走（M35 规则 4）
     let idle = cfg.map_or(0, |_| xpaste_platform::idle_seconds());
+    let seen = crate::health_window::is_shown();
     let out = {
         let mut g = lock(&STATE);
         let st = g.as_mut()?;
@@ -244,7 +255,7 @@ fn step(app: &AppHandle) -> Option<Cfg> {
         st.was = cfg;
         if let Some(c) = &cfg {
             let (now, today) = now_ts();
-            st.h.tick(now, idle, today, c);
+            st.h.tick(now, idle, today, c, seen);
         }
         plan(app, st, cfg)
     };
@@ -404,21 +415,57 @@ mod tests {
         let mut h = Health::new(Saved::default());
         // 到点后 99 秒，还没到自动收起
         for t in 0..3700 {
-            h.tick(1000 + t, 0, 1, &cfg);
+            h.tick(1000 + t, 0, 1, &cfg, true);
         }
         assert!(h.view(&cfg, 4700).rest.is_some());
         on_reconfigure(&mut h, Some(cfg), None);
         on_reconfigure(&mut h, None, Some(cfg));
-        h.tick(5001, 0, 1, &cfg);
+        h.tick(5001, 0, 1, &cfg, true);
         assert_eq!(h.view(&cfg, 5001).rest, None);
         // 总开关开着，只关休息这一项坐够 4000 秒再打开：也从 0 开始（M35 规则 1）
         let off = Cfg { rest: None, ..cfg };
         for t in 0..4000 {
-            h.tick(5002 + t, 0, 1, &off);
+            h.tick(5002 + t, 0, 1, &off, true);
         }
         on_reconfigure(&mut h, Some(off), Some(cfg));
-        h.tick(9002, 0, 1, &cfg);
+        h.tick(9002, 0, 1, &cfg, true);
         assert_eq!(h.view(&cfg, 9002).rest, None);
+    }
+
+    #[test]
+    fn interval_change_clears_snooze() {
+        // 真机：喝水没人理自动收起（下次按 600 秒），随后把间隔改成 1 分钟，要马上再来，不再等 10 分钟（M35 规则 4）
+        let cfg = Cfg {
+            rest: Some(1800),
+            away: 300,
+            water: Some(1800),
+            linger: 180,
+            short: false,
+        };
+        let mut h = Health::new(Saved::default());
+        let mut t = 1000;
+        for _ in 0..1981 {
+            t += 1;
+            h.tick(t, 0, 1, &cfg, true);
+        }
+        let v = h.view(&cfg, t);
+        assert!(v.rest.is_none() && v.water.is_none());
+        // 只改了“没人理多久收起”：间隔没变，等着的“10 分钟后”照旧
+        let lin = Cfg { linger: 300, ..cfg };
+        on_reconfigure(&mut h, Some(cfg), Some(lin));
+        h.tick(t + 1, 0, 1, &lin, true);
+        let v = h.view(&lin, t + 1);
+        assert!(v.rest.is_none() && v.water.is_none());
+        let short = Cfg {
+            rest: Some(60),
+            water: Some(60),
+            ..lin
+        };
+        on_reconfigure(&mut h, Some(lin), Some(short));
+        h.tick(t + 2, 0, 1, &short, true);
+        let v = h.view(&short, t + 2);
+        assert_eq!(v.rest.map(|r| r.over), Some(0));
+        assert_eq!(v.water.map(|w| w.over), Some(0));
     }
 
     #[test]
