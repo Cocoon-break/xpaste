@@ -243,6 +243,13 @@ fn capturing(app: &AppHandle) -> bool {
     crate::shot::active(app) || crate::rec::is_busy(app) || crate::longshot::active()
 }
 
+/// 该不该当截图 / 录屏藏：`CAPTURE` 设着就藏；没设再现查一次（`live`）。截图快捷键的 `hide_now` 先设标志，
+/// 截图会话要稍后才开始，这中间计时线程的 `check` 会把标志清回 false 并投递重新显示；投递到主线程时会话已开始，
+/// 只看标志就会在冻结的画面上又显示出来（M35 规则 11）
+fn captured(flag: bool, live: impl FnOnce() -> bool) -> bool {
+    flag || live()
+}
+
 /// 预览中：窗口一直显示，不管前台全屏（截图 / 录屏照样藏）
 fn with_preview(drawn: bool, fullscreen: bool, capture: bool, preview: bool) -> (bool, bool) {
     (drawn || preview, (fullscreen && !preview) || capture)
@@ -407,7 +414,7 @@ fn apply(app: &AppHandle, drawn: bool, due: bool) {
     let (drawn, suppressed) = with_preview(
         drawn,
         FULLSCREEN.load(Ordering::SeqCst),
-        CAPTURE.load(Ordering::SeqCst),
+        captured(CAPTURE.load(Ordering::SeqCst), || capturing(app)),
         preview,
     );
     match hide_how(SHOWN.load(Ordering::SeqCst), drawn, suppressed) {
@@ -680,6 +687,15 @@ mod tests {
         // 真实提醒（或预览时设置已关）：交回原来的应用
         assert_eq!(key_back(true, false, true), KeyBack::Away);
         assert_eq!(key_back(true, true, false), KeyBack::Away);
+    }
+    #[test]
+    fn capture_flag_cleared_early_still_hides() {
+        // 截图快捷键：hide_now 设上标志，截图会话还没开始时计时线程的 check 把它清回 false 并投递重新显示；
+        // 投递到主线程时会话已开始：现查到在截图，照样藏
+        assert!(captured(false, || true));
+        assert!(!captured(false, || false));
+        // 标志设着就不用现查
+        assert!(captured(true, || unreachable!()));
     }
     #[test]
     fn due_edge_only_on_rise() {
