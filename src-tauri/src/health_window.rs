@@ -22,6 +22,8 @@ pub const LABEL: &str = "health";
 pub const PAGE: &str = "health.html";
 
 const TICK: Duration = Duration::from_millis(50);
+/// 视图变空后窗口再留这么久，让页面播完收起动画（潮水退下、呼吸光淡掉、浇水与“+1”、芽停 6 s 再缩回、水洼蒸发）
+const HIDE_GRACE: Duration = Duration::from_secs(8);
 
 /// 上一次 `sync` 收到的视图里窗口关心的那几样
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -62,6 +64,8 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// 每次显示加一：指针线程发现变了就忘掉上次设下的点击穿透
 static GEN: AtomicU64 = AtomicU64::new(0);
+/// 每次定显隐（`apply`）加一：延时收起到点时看一眼，之后又定过就作废
+static GRACE: AtomicU64 = AtomicU64::new(0);
 /// 正画在哪块屏：显示器左上角（物理像素，认屏用）和它的可用区域（逻辑像素）；收起（没东西画）后为 None，下次跟光标
 static AT: Mutex<Option<((i32, i32), Rect)>> = Mutex::new(None);
 /// 窗口左上角和换成逻辑像素要除的系数，在 `pointer_position` 的坐标空间里（同 mixer_window）
@@ -108,9 +112,28 @@ fn redo(old: (bool, bool), new: (bool, bool), will: bool) -> Option<bool> {
     (old != new).then_some(will)
 }
 
-/// 窗口该不该在屏上
-fn visible(drawn: bool, fullscreen: bool, capture: bool) -> bool {
-    drawn && !fullscreen && !capture
+#[derive(Debug, PartialEq)]
+enum Hide {
+    /// 不藏（该显示）
+    No,
+    Now,
+    /// 过 `HIDE_GRACE` 再藏
+    Later,
+}
+
+/// 怎么藏：该藏（前台全屏、截图录屏）的当场藏；正显示着、视图变空的等收起动画播完；本来就没显示的不用等
+fn hide_how(shown: bool, drawn: bool, suppressed: bool) -> Hide {
+    match (drawn, suppressed) {
+        (_, true) => Hide::Now,
+        (true, false) => Hide::No,
+        (false, false) if shown => Hide::Later,
+        (false, false) => Hide::Now,
+    }
+}
+
+/// 延时收起到点：排下时的 `GRACE` 还是现在的才藏
+fn grace_due(scheduled: u64, now: u64) -> bool {
+    scheduled == now
 }
 
 /// 计时线程每轮调一次，在 health 的锁外（`fullscreen_front` 在 macOS 上要等主线程最多 1 s）：
@@ -212,22 +235,45 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
 
 /// 定显隐、选屏、摆放。主线程调用。
 fn apply(app: &AppHandle, drawn: bool, due: bool) {
-    if !drawn {
-        *lock(&AT) = None;
-    }
-    if !visible(
-        drawn,
-        FULLSCREEN.load(Ordering::SeqCst),
-        CAPTURE.load(Ordering::SeqCst),
-    ) {
-        hide(app);
-        return;
+    let g = GRACE.fetch_add(1, Ordering::SeqCst) + 1;
+    let suppressed = FULLSCREEN.load(Ordering::SeqCst) || CAPTURE.load(Ordering::SeqCst);
+    match hide_how(SHOWN.load(Ordering::SeqCst), drawn, suppressed) {
+        Hide::No => {}
+        Hide::Now => {
+            if !drawn {
+                *lock(&AT) = None;
+            }
+            return hide(app);
+        }
+        Hide::Later => return hide_later(app, g),
     }
     let Some(w) = app.get_webview_window(LABEL).or_else(|| build(app)) else {
         return;
     };
     if let Err(e) = show(app, &w, due) {
         log::warn!("显示健康管家浮层失败：{e}");
+    }
+}
+
+/// 过 `HIDE_GRACE` 再藏（期间点击穿透、指针线程照旧，页面还报着的地方能点）。不在主线程上等：起个线程睡，到点投递。
+/// 期间又定过显隐（新视图、该藏）就作废；藏的时候忘掉画在哪块屏，下次跟光标
+fn hide_later(app: &AppHandle, g: u64) {
+    let a = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("health-grace".into())
+        .spawn(move || {
+            std::thread::sleep(HIDE_GRACE);
+            on_main(&a, move |app| {
+                if grace_due(g, GRACE.load(Ordering::SeqCst)) {
+                    *lock(&AT) = None;
+                    hide(app);
+                }
+            });
+        });
+    if let Err(e) = spawned {
+        log::warn!("健康管家延时收起线程启动失败：{e}");
+        *lock(&AT) = None;
+        hide(app);
     }
 }
 
@@ -391,21 +437,36 @@ mod tests {
     }
     #[test]
     fn suppression_flip_with_empty_view_never_shows() {
-        // 全屏中视图变空：全屏标志随之清掉，重新定显隐要按这一轮的空视图，不能按上一轮的（会在全屏应用上闪一下）
+        // 全屏中视图变空：全屏标志随之清掉，重新定显隐要按这一轮的空视图，不能按上一轮的（会在全屏应用上闪一下）。
+        // 全屏时窗口已藏（shown = false）
         let d = redo((true, false), (false, false), false);
         assert_eq!(d, Some(false));
-        assert!(!visible(d.unwrap(), false, false));
+        assert_eq!(hide_how(false, d.unwrap(), false), Hide::Now);
         // 截图结束的同一轮视图变空
         let d = redo((false, true), (false, false), false);
-        assert!(!visible(d.unwrap(), false, false));
+        assert_eq!(hide_how(false, d.unwrap(), false), Hide::Now);
         // 退出全屏、还有东西画：显示
-        assert!(visible(
-            redo((true, false), (false, false), true).unwrap(),
-            false,
-            false
-        ));
+        let d = redo((true, false), (false, false), true);
+        assert_eq!(hide_how(false, d.unwrap(), false), Hide::No);
         // 标志没变：不重新定
         assert_eq!(redo((false, false), (false, false), true), None);
+    }
+    #[test]
+    fn empty_view_hides_after_grace() {
+        // 正显示着、视图变空：留着播完收起动画
+        assert_eq!(hide_how(true, false, false), Hide::Later);
+        // 该藏（全屏、截图）的一律当场藏
+        assert_eq!(hide_how(true, false, true), Hide::Now);
+        assert_eq!(hide_how(true, true, true), Hide::Now);
+        // 本来就没显示：不用等
+        assert_eq!(hide_how(false, false, false), Hide::Now);
+        assert_eq!(hide_how(true, true, false), Hide::No);
+    }
+    #[test]
+    fn stale_grace_is_noop() {
+        assert!(grace_due(3, 3));
+        // 排下延时收起之后又定过显隐（来了新视图）：这次作废
+        assert!(!grace_due(3, 4));
     }
     #[test]
     fn due_edge_only_on_rise() {
