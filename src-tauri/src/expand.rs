@@ -21,7 +21,7 @@ use crate::state::AppState;
 
 /// 粘贴后等多久再恢复原剪切板（M25 规则 14）。建议值：有应用在恢复之后才读剪切板时调大，见真机验收
 const RESTORE_DELAY_MS: u64 = 300;
-/// 发退格、← 前最多等修饰键松开这么久：按着 Shift 时退格、← 会变成选中
+/// 自动展开发退格、← 前最多等修饰键松开这么久：按着 Shift 时退格、← 会变成选中。等的时候剪切板还是片段内容，不能等太久
 const KEYS_UP_MS: u64 = 300;
 
 struct Runtime {
@@ -223,13 +223,13 @@ impl Drop for Finish<'_> {
     }
 }
 
-/// 最多等 `KEYS_UP_MS` 让修饰键松开，松开了为 true：按着 Shift 时退格、← 会变成选中。
+/// 最多等 `ms` 毫秒让修饰键松开，松开了为 true：按着 Shift 时退格、← 会变成选中。
 /// macOS 只看实体键（刚发的 ⌘V 不算）；Windows 的 `GetAsyncKeyState` 也算注入的按键，
 /// 但我们发的 Ctrl+V 带了 Ctrl 松开，不会留着。
-pub(crate) fn wait_keys_up() -> bool {
+pub(crate) fn wait_keys_up(ms: u64) -> bool {
     let t0 = Instant::now();
     while xpaste_platform::modifiers_down() {
-        if t0.elapsed() >= Duration::from_millis(KEYS_UP_MS) {
+        if t0.elapsed() >= Duration::from_millis(ms) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -312,7 +312,7 @@ fn run_expansion(
         }
         let r = p.paste().and_then(|()| match filled.cursor_back {
             0 => Ok(()),
-            // 按着 Shift（等）发 ← 会变成选中：等不到松开就不移光标
+            // Windows 上按着 Shift（等）发 ← 会变成选中：等不到松开就不移光标
             n if p.keys_up() => p.send_left(n),
             n => {
                 log::info!("expand 修饰键没松开，不移光标 n={n}");
@@ -355,7 +355,7 @@ trait Platform {
     fn typed_meanwhile(&self) -> bool;
     fn paste(&self) -> Result<(), PlatformError>;
     fn send_left(&self, n: usize) -> Result<(), PlatformError>;
-    /// 等修饰键松开（见 `wait_keys_up`）
+    /// 发 ← 前等修饰键松开（见 `wait_keys_up`）；macOS 发的 ← 不带按着的修饰键，直接为 true
     fn keys_up(&self) -> bool;
     fn change_count(&self) -> u64;
     fn sleep(&self, ms: u64);
@@ -418,7 +418,7 @@ impl Platform for Real<'_> {
             .unwrap_or_default()
     }
     fn typed_meanwhile(&self) -> bool {
-        wait_keys_up();
+        wait_keys_up(KEYS_UP_MS);
         INTERRUPTED.load(Ordering::SeqCst)
     }
     fn paste(&self) -> Result<(), PlatformError> {
@@ -428,7 +428,7 @@ impl Platform for Real<'_> {
         self.keys(move || xpaste_platform::send_left(n))
     }
     fn keys_up(&self) -> bool {
-        wait_keys_up()
+        xpaste_platform::PLAIN_KEYS_IGNORE_HELD_MODIFIERS || wait_keys_up(KEYS_UP_MS)
     }
     fn change_count(&self) -> u64 {
         xpaste_platform::change_count()
