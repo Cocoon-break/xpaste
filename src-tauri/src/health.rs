@@ -3,6 +3,7 @@
 //! 总开关关着时线程停着（不空转），`reconfigure` 叫醒。日志只记状态变化和分钟数。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -46,6 +47,8 @@ struct Flushed {
     save: u64,
 }
 static FLUSH: Mutex<Flushed> = Mutex::new(Flushed { emit: 0, save: 0 });
+/// 上一轮 `step` 看到的暂停状态：到点自动恢复时据此刷新托盘
+static WAS_PAUSED: AtomicBool = AtomicBool::new(false);
 static KICK: Mutex<bool> = Mutex::new(false);
 static WAKE: Condvar = Condvar::new();
 
@@ -235,6 +238,10 @@ fn step(app: &AppHandle) -> Option<Cfg> {
     // 截图 / 录屏、前台全屏时浮层藏起来（计时照走）；要等主线程，放在两把锁外
     crate::health_window::check(app, out.emit.as_ref().map(|(_, p)| &p.view));
     flush(app, out);
+    // 暂停到点自动恢复（或从别处变了）：托盘跟着换
+    if WAS_PAUSED.swap(is_paused(), Ordering::Relaxed) != is_paused() {
+        refresh_tray(app);
+    }
     cfg
 }
 
@@ -269,6 +276,11 @@ fn with(app: &AppHandle, f: impl FnOnce(&mut Health, i64)) {
     flush(app, out.unwrap_or_default());
 }
 
+/// 托盘“暂停 / 继续健康提醒”随暂停状态换；菜单只能在主线程改，调用方不能握着 STATE / FLUSH
+fn refresh_tray(app: &AppHandle) {
+    crate::panel::on_main(app, crate::tray::refresh_menu);
+}
+
 pub fn act(app: &AppHandle, a: Action) {
     with(app, |h, _| match a {
         Action::RestDone => h.rest_done(),
@@ -278,7 +290,6 @@ pub fn act(app: &AppHandle, a: Action) {
     });
 }
 
-#[allow(dead_code)] // 托盘菜单（Task 8）调用
 pub fn pause(app: &AppHandle, kind: PauseKind) {
     with(app, |h, now| {
         let until = Local
@@ -288,17 +299,17 @@ pub fn pause(app: &AppHandle, kind: PauseKind) {
         h.pause(until);
         log::info!("健康管家暂停 {} 分钟", mins((until - now).max(0) as u64));
     });
+    refresh_tray(app);
 }
 
-#[allow(dead_code)] // 托盘菜单（Task 8）调用
 pub fn resume(app: &AppHandle) {
     with(app, |h, _| {
         h.resume();
         log::info!("健康管家恢复");
     });
+    refresh_tray(app);
 }
 
-#[allow(dead_code)] // 托盘菜单（Task 8）调用
 pub fn is_paused() -> bool {
     let now = Local::now().timestamp();
     lock(&STATE).as_ref().is_some_and(|st| st.h.paused(now))

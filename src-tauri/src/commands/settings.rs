@@ -287,9 +287,9 @@ fn hotkeys_changed(changed: &[&str]) -> bool {
     .any(|k| changed.contains(k))
 }
 
-/// 改了托盘菜单里的“表情包制作…”（开关、快捷键）或改字那两项（开关）
+/// 改了托盘菜单里的“表情包制作…”（开关、快捷键）、改字那两项（开关）或健康提醒的暂停项（总开关）
 fn tray_changed(changed: &[&str]) -> bool {
-    ["memeEnabled", "memeHotkey", "editEnabled"]
+    ["memeEnabled", "memeHotkey", "editEnabled", "healthEnabled"]
         .iter()
         .any(|k| changed.contains(k))
 }
