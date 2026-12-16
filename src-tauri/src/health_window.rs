@@ -1,4 +1,4 @@
-//! 健康管家浮层窗口（M30）：铺满选中那块屏的可用区域，透明、置顶、不激活、不进截屏；
+//! 健康管家浮层窗口（M30 规则 10、12）：铺满选中那块屏的可用区域，透明、置顶、不激活、不进截屏；
 //! 平时整块点击穿透，只有页面报上来的牌子、水洼、芽、水珠能点。
 //!
 //! ponytail: 点击穿透复用 `line::hit_test` / `line::pass_through` 与 `trcard::click_through`，指针线程照
@@ -60,7 +60,7 @@ static LAST: Mutex<Seen> = Mutex::new(Seen {
     rest_due: false,
     pill: false,
 });
-/// 前台全屏、截图 / 录屏中：有东西要画也先藏（M30）
+/// 前台全屏、截图 / 录屏中：有东西要画也先藏（M30 规则 11）
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static CAPTURE: AtomicBool = AtomicBool::new(false);
 /// 窗口在屏上；指针线程只在这期间跑
@@ -103,7 +103,7 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 选哪块屏：当前那块不在了 → 光标那块；这次刚到点且光标在别的屏 → 光标那块；否则不动（M30，设计 4 “只在一块屏上”）
+/// 选哪块屏：当前那块不在了 → 光标那块；这次刚到点且光标在别的屏 → 光标那块；否则不动（M30 规则 10，设计 4 “只在一块屏上”）
 pub fn pick_screen(current: Option<usize>, screens: usize, cursor: usize, due_edge: bool) -> usize {
     match current {
         Some(c) if c < screens && !(due_edge && c != cursor) => c,
@@ -234,7 +234,7 @@ fn grace_due(scheduled: u64, now: u64) -> bool {
 
 /// 计时线程每轮调一次，在 health 的锁外（`fullscreen_front` 在 macOS 上要等主线程最多 1 s）：
 /// 查截图 / 录屏与前台全屏，变了就按这一轮的视图重新定显隐（`redo`）。`next` 是这一轮要发的新视图（没变为 None）。
-/// 前台全屏只在有东西要画时查：刚要出现时当场查，之后每 2 轮（约 2 s）查一次（M30）。
+/// 前台全屏只在有东西要画时查：刚要出现时当场查，之后每 2 轮（约 2 s）查一次（M30 规则 11）。
 pub fn check(app: &AppHandle, next: Option<&View>) {
     static ROUND: AtomicU32 = AtomicU32::new(0);
     let was = lock(&LAST).drawn;
@@ -424,7 +424,7 @@ fn show(app: &AppHandle, w: &WebviewWindow, due: bool, preview: bool) -> tauri::
     }
     if !shown {
         crate::trcard::click_through(w, true)?;
-        // Windows 只上屏、不提到置顶窗口的最上面（`trcard::front` 会 raise）：要在面板、遮罩、贴图、晾衣绳下面（M30 层级）；
+        // Windows 只上屏、不提到置顶窗口的最上面（`trcard::front` 会 raise）：要在面板、遮罩、贴图、晾衣绳下面（M30 规则 12 层级）；
         // macOS 的 orderFrontRegardless 只在同层里往前，层级 1 本来就在晾衣绳（2）和贴图（3）下面
         #[cfg(windows)]
         xpaste_platform::show_no_activate(w.hwnd()?.0 as isize);

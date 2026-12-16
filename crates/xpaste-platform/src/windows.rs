@@ -2583,7 +2583,7 @@ fn idle_from_ticks(now: u32, last: u32) -> u64 {
     (now.wrapping_sub(last) / 1000) as u64
 }
 
-/// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M30）
+/// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M30 规则 2）
 pub fn idle_seconds() -> u64 {
     let mut info = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
@@ -2596,7 +2596,7 @@ pub fn idle_seconds() -> u64 {
     idle_from_ticks(unsafe { GetTickCount() }, info.dwTime)
 }
 
-/// 窗口不进截图、录屏、屏幕共享（尽力而为）；失败只记日志（M30）
+/// 窗口不进截图、录屏、屏幕共享（尽力而为）；失败只记日志（M30 规则 11）
 pub fn exclude_from_capture(hwnd: isize) {
     // SAFETY: HWND 只是句柄值，无效时系统返回错误
     if let Err(e) =

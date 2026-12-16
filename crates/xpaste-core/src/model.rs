@@ -64,7 +64,7 @@ pub enum RecQuality {
     Small,
 }
 
-/// 休息提醒的样式（M30）：涨潮（默认）| 呼吸。
+/// 休息提醒的样式（M30 规则 5、6）：涨潮（默认）| 呼吸。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RestStyle {
@@ -73,7 +73,7 @@ pub enum RestStyle {
     Breath,
 }
 
-/// 喝水提醒的样式（M30）：芽（默认）| 水珠。
+/// 喝水提醒的样式（M30 规则 7、8）：芽（默认）| 水珠。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WaterStyle {
@@ -247,22 +247,22 @@ pub struct Settings {
     pub snippet_hotkey: String,
     /// 允许自动展开片段关键词的总开关，默认关（M25 规则 14）
     pub auto_expand: bool,
-    /// 健康管家总开关，默认关（M30）
+    /// 健康管家总开关，默认关（M30 规则 1）
     pub health_enabled: bool,
-    /// 休息提醒开关，默认开（M30）
+    /// 休息提醒开关，默认开（M30 规则 1）
     pub health_rest: bool,
-    /// 休息间隔分钟，30 | 45 | 60 | 90 | 120（M30）
+    /// 休息间隔分钟，30 | 45 | 60 | 90 | 120（M30 规则 4）
     pub health_rest_min: u32,
-    /// 离开多久算休息过，分钟，3 | 5 | 10（M30）
+    /// 离开多久算休息过，分钟，3 | 5 | 10（M30 规则 2）
     pub health_away_min: u32,
-    /// 休息提醒样式（M30）
+    /// 休息提醒样式（M30 规则 5、6）
     #[serde(deserialize_with = "tolerant_default")]
     pub health_rest_style: RestStyle,
-    /// 喝水提醒开关，默认开（M30）
+    /// 喝水提醒开关，默认开（M30 规则 1）
     pub health_water: bool,
-    /// 喝水间隔分钟，30 | 45 | 60 | 90（M30）
+    /// 喝水间隔分钟，30 | 45 | 60 | 90（M30 规则 4）
     pub health_water_min: u32,
-    /// 喝水提醒样式（M30）
+    /// 喝水提醒样式（M30 规则 7、8）
     #[serde(deserialize_with = "tolerant_default")]
     pub health_water_style: WaterStyle,
 }

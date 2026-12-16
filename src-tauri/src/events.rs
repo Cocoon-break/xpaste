@@ -53,9 +53,9 @@ pub const LINE_POINTER: &str = "line-pointer";
 pub const LINE_MOVE: &str = "line-move";
 /// 便签的提醒到了，只发给 `line`：`{ id }`，每张到期的发一次，同时放下绳子（`line-show { how: "remind" }`，经主线程发出，通常比它晚到，先后不保证，页面不依赖顺序）；页面让那张高亮。
 pub const LINE_REMIND: &str = "line-remind";
-/// 健康管家视图（M30），只发给浮层窗口，载荷 `HealthPayload`；没变不发
+/// 健康管家视图（M30 规则 4），只发给浮层窗口，载荷 `HealthPayload`；没变不发
 pub const HEALTH_VIEW: &str = "health-view";
-/// 健康管家样式预览（M30，设计 4.7），只发给浮层窗口：`{ kind: "rest" | "water", style }`；页面就绪时还在预览就补发一次
+/// 健康管家样式预览（M30 规则 15，设计 4.7），只发给浮层窗口：`{ kind: "rest" | "water", style }`；页面就绪时还在预览就补发一次
 pub const HEALTH_PREVIEW: &str = "health-preview";
 
 /// 传送带的状态变了，载荷是完整的 `belt::BeltState`（`cause` 说明是哪种变化，页面据此挑动效）。只发给 `belt`：载荷里有授权状态，面板不订阅。

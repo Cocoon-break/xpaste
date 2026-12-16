@@ -411,7 +411,7 @@ pub fn screen_capture_pane(macos_major: Option<u32>) -> &'static str {
 
 /// 快捷键入口。主线程调用。
 pub fn begin(app: &AppHandle, mode: Mode) {
-    // 健康管家的浮层先藏起来，不进冻结的画面（M30）
+    // 健康管家的浮层先藏起来，不进冻结的画面（M30 规则 11）
     crate::health_window::hide_now(app);
     // 长截图进行中：截图（录屏）快捷键等同回车，完成长截图（M23 规则 13）
     if crate::longshot::active() {

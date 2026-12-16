@@ -1,6 +1,6 @@
 @import '../tokens.css';
 
-/* 健康管家浮层（M30）：透明、点击穿透的窗口铺满可用区域。canvas 画提醒，只有牌子、水洼、芽、水珠能点
+/* 健康管家浮层（M30 规则 12）：透明、点击穿透的窗口铺满可用区域。canvas 画提醒，只有牌子、水洼、芽、水珠能点
    （它们的矩形报给后端，其余整块穿透）。牌子、飘字的样子照设计原型；主题跟随窗口的深浅色（tokens.css）。 */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }

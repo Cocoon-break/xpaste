@@ -1,4 +1,4 @@
-// 健康管家浮层（M30），对接 src-tauri/src/commands/health.rs 与 src-tauri/src/health.rs、health_window.rs。
+// 健康管家浮层（M30 规则 15），对接 src-tauri/src/commands/health.rs 与 src-tauri/src/health.rs、health_window.rs。
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
