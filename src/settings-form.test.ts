@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Settings } from './api/types';
+import type { SettingsForm } from './settings-form.ts';
 import {
   editApiState, imageApiReady, editClearAsk, editRecentText, memeCaptionState, memeStatsText, MEME_PRESETS, memePreset, providerAfterEdit, addIgnored, baseUrlError, formToSettings, optionFromRetention, parseFrequent, parseIgnored, parseLimit, pickerOptions, removeIgnored, retentionFromOption,
 } from './settings-form.ts';
@@ -45,37 +46,40 @@ test('retention 选项往返', () => {
   assert.equal(optionFromRetention(null), 'forever');
 });
 
+const base: Settings = {
+  hotkey: 'CommandOrControl+Shift+V', retentionDays: 30, maxRecords: 500, ignoredApps: ['1Password'], skipSensitive: true,
+  moveToTop: true, launchAtLogin: true, updateCheck: true, appearance: 'system', panelSize: [880, 600], lastFilter: 'code', spectrumCollapsed: true,
+  panelStyle: 'full', compactSize: [400, 520],
+  frequentMinUses: 3, ocrEnabled: true, ocrBackfill: true, searchFileText: false,
+  shotHotkey: 'Alt+Shift+A', shotDir: '', shotSaveCopy: true, longAutoScroll: false,
+  recHotkey: 'Alt+Shift+R', recDir: '', recSystemAudio: false, recMicrophone: false, recCopy: true,
+  recQuality: 'standard', recFps: 30,
+  translateEngine: '', translateBaseUrl: 'https://api.openai.com/v1', translateApiKey: '', translateModel: '', translateLang: 'zh-Hans',
+  translateHotkey: 'Alt+Shift+T', pinsHotkey: '', restorePins: true, lineHotkey: 'Alt+Shift+N',
+  lineStyle: { rope: 'jute', thick: 'mid', peg: 'plastic', paper: 'parch', edge: 'auto' },
+  lineEnabled: true,
+  lineSide: 'top',
+  linePinned: false, lineAppear: 'normal', lineLeave: 'normal',
+  beltEnabled: true, beltAuto: false, beltHotkey: 'Alt+Shift+B', beltBackHotkey: 'Alt+Shift+Z',
+  mixerEnabled: true, mixerHotkey: 'Alt+Shift+M', mixerRecipes: [],
+  memeEnabled: true, memeHotkey: 'Alt+Shift+E', editEnabled: true, editHotkey: 'Alt+Shift+G', editMode: 'ai', memeImageProvider: 'openai', memeImageFormat: 'openai',
+  memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false, snippetHotkey: '', autoExpand: false,
+  healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout',
+};
+const form: SettingsForm = {
+  hotkey: 'CommandOrControl+Alt+C', retain: 'forever', limit: 1000, ignored: ['a', 'b'], skipSensitive: false, moveToTop: false,
+  launchAtLogin: false, updateCheck: false, frequent: 5, ocrEnabled: false, ocrBackfill: false, searchFileText: true,
+  shotHotkey: 'Alt+Shift+S', shotDir: '/x', shotSaveCopy: false, longAutoScroll: true,
+  recHotkey: 'Alt+Shift+T', recDir: '/y', recSystemAudio: true, recMicrophone: true, recCopy: false,
+  recQuality: 'small', recFps: '60', panelStyle: 'compact', lineHotkey: 'Alt+Shift+L',
+  beltEnabled: false, beltAuto: true, beltHotkey: 'Alt+Shift+J', beltBackHotkey: 'Alt+Shift+K',
+  mixerEnabled: false, mixerHotkey: 'Alt+Shift+H', mixerRecipes: [{ name: 'a', prompt: 'p', show: true, builtin: null }],
+  healthEnabled: false, healthRest: true, healthRestMin: '60', healthAwayMin: '5', healthRestStyle: 'tide', healthWater: true, healthWaterMin: '45', healthWaterStyle: 'sprout',
+};
+
 test('formToSettings 只改表单字段，其余（含外观：点选即保存，不经表单）沿用 base', () => {
-  const base: Settings = {
-    hotkey: 'CommandOrControl+Shift+V', retentionDays: 30, maxRecords: 500, ignoredApps: ['1Password'], skipSensitive: true,
-    moveToTop: true, launchAtLogin: true, updateCheck: true, appearance: 'system', panelSize: [880, 600], lastFilter: 'code', spectrumCollapsed: true,
-    panelStyle: 'full', compactSize: [400, 520],
-    frequentMinUses: 3, ocrEnabled: true, ocrBackfill: true, searchFileText: false,
-    shotHotkey: 'Alt+Shift+A', shotDir: '', shotSaveCopy: true, longAutoScroll: false,
-    recHotkey: 'Alt+Shift+R', recDir: '', recSystemAudio: false, recMicrophone: false, recCopy: true,
-    recQuality: 'standard', recFps: 30,
-    translateEngine: '', translateBaseUrl: 'https://api.openai.com/v1', translateApiKey: '', translateModel: '', translateLang: 'zh-Hans',
-    translateHotkey: 'Alt+Shift+T', pinsHotkey: '', restorePins: true, lineHotkey: 'Alt+Shift+N',
-    lineStyle: { rope: 'jute', thick: 'mid', peg: 'plastic', paper: 'parch', edge: 'auto' },
-    lineEnabled: true,
-    lineSide: 'top',
-    linePinned: false, lineAppear: 'normal', lineLeave: 'normal',
-    beltEnabled: true, beltAuto: false, beltHotkey: 'Alt+Shift+B', beltBackHotkey: 'Alt+Shift+Z',
-    mixerEnabled: true, mixerHotkey: 'Alt+Shift+M', mixerRecipes: [],
-    memeEnabled: true, memeHotkey: 'Alt+Shift+E', editEnabled: true, editHotkey: 'Alt+Shift+G', editMode: 'ai', memeImageProvider: 'openai', memeImageFormat: 'openai',
-    memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false, snippetHotkey: '', autoExpand: false,
-    healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout',
-  };
   assert.deepEqual(
-    formToSettings(base, {
-      hotkey: 'CommandOrControl+Alt+C', retain: 'forever', limit: 1000, ignored: ['a', 'b'], skipSensitive: false, moveToTop: false,
-      launchAtLogin: false, updateCheck: false, frequent: 5, ocrEnabled: false, ocrBackfill: false, searchFileText: true,
-      shotHotkey: 'Alt+Shift+S', shotDir: '/x', shotSaveCopy: false, longAutoScroll: true,
-      recHotkey: 'Alt+Shift+T', recDir: '/y', recSystemAudio: true, recMicrophone: true, recCopy: false,
-      recQuality: 'small', recFps: '60', panelStyle: 'compact', lineHotkey: 'Alt+Shift+L',
-      beltEnabled: false, beltAuto: true, beltHotkey: 'Alt+Shift+J', beltBackHotkey: 'Alt+Shift+K',
-      mixerEnabled: false, mixerHotkey: 'Alt+Shift+H', mixerRecipes: [{ name: 'a', prompt: 'p', show: true, builtin: null }],
-    }),
+    formToSettings(base, form),
     {
       hotkey: 'CommandOrControl+Alt+C', retentionDays: null, maxRecords: 1000, ignoredApps: ['a', 'b'], skipSensitive: false,
       moveToTop: false, launchAtLogin: false, updateCheck: false, appearance: 'system', panelSize: [880, 600], lastFilter: 'code', spectrumCollapsed: true,
@@ -96,6 +100,14 @@ test('formToSettings 只改表单字段，其余（含外观：点选即保存�
       memeImageBaseUrl: 'https://api.openai.com/v1', memeImageApiKey: '', memeImageModel: 'gpt-image-2', memeStylesUsed: [], memeStylesCustom: [], memeLastStyle: 'q', memeLastTextStyle: 'stroke', memeLastTextPos: 'bottom', memeMoreOpen: false, snippetHotkey: '', autoExpand: false,
       healthEnabled: false, healthRest: true, healthRestMin: 60, healthAwayMin: 5, healthRestStyle: 'tide', healthWater: true, healthWaterMin: 45, healthWaterStyle: 'sprout',
     },
+  );
+});
+
+test('formToSettings health', () => {
+  const s = formToSettings(base, { ...form, healthEnabled: true, healthRest: false, healthRestMin: '90', healthAwayMin: '3', healthRestStyle: 'breath', healthWater: true, healthWaterMin: '30', healthWaterStyle: 'drop' });
+  assert.deepEqual(
+    [s.healthEnabled, s.healthRest, s.healthRestMin, s.healthAwayMin, s.healthRestStyle, s.healthWater, s.healthWaterMin, s.healthWaterStyle],
+    [true, false, 90, 3, 'breath', true, 30, 'drop'],
   );
 });
 

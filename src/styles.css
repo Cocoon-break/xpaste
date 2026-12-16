@@ -761,6 +761,11 @@ dialog > form { display: contents; }
 /* 设置里带小标题的一组（“截图”标签的截图 / 长截图，“翻译”标签的两种方式）：上面一道分隔线；标签内第一组不画，免得和标签栏的分隔线叠成两道 */
 .st-group { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
 .st-panes .dlg-body > .st-group:first-child { padding-top: 0; border-top: 0; }
+/* 设置“健康”：每组顶上一道分隔线就够，组里的开关不再画上下线；样式选择和“预览”按钮垂直居中 */
+#st-health .switches { border-top: 0; }
+#st-health .switch { border-bottom: 0; }
+#st-health .st-group .switch { padding: 0; }
+#st-health .btns { align-items: center; }
 /* 设置“Pro”：概览（授权卡片 + 功能清单）和各功能的子页；进子页从右边滑进，返回从左边滑进，减少动态效果时只淡入 */
 .pro-page { display: grid; gap: 16px; align-content: start; min-width: 0; }
 .pro-page[hidden] { display: none; }

@@ -1,5 +1,5 @@
 // 设置表单 ⇄ Settings：校验与解析。纯函数。
-import type { PanelStyle, Recipe, RecQuality, Settings } from './api/types';
+import type { PanelStyle, Recipe, RecQuality, RestStyle, Settings, WaterStyle } from './api/types';
 import { fmtBytes } from './format.ts';
 
 /** 原型 submit 的校验：非空、50–5000、50 的整数倍。 */
@@ -74,6 +74,15 @@ export type SettingsForm = {
   mixerEnabled: boolean;
   mixerHotkey: string;
   mixerRecipes: Recipe[];
+  healthEnabled: boolean;
+  healthRest: boolean;
+  /** 三个下拉的值（分钟） */
+  healthRestMin: string;
+  healthAwayMin: string;
+  healthRestStyle: RestStyle;
+  healthWater: boolean;
+  healthWaterMin: string;
+  healthWaterStyle: WaterStyle;
 };
 
 export const formToSettings = (base: Settings, f: SettingsForm): Settings => ({
@@ -110,6 +119,14 @@ export const formToSettings = (base: Settings, f: SettingsForm): Settings => ({
   mixerEnabled: f.mixerEnabled,
   mixerHotkey: f.mixerHotkey,
   mixerRecipes: f.mixerRecipes,
+  healthEnabled: f.healthEnabled,
+  healthRest: f.healthRest,
+  healthRestMin: Number(f.healthRestMin),
+  healthAwayMin: Number(f.healthAwayMin),
+  healthRestStyle: f.healthRestStyle,
+  healthWater: f.healthWater,
+  healthWaterMin: Number(f.healthWaterMin),
+  healthWaterStyle: f.healthWaterStyle,
 });
 
 /** 翻译接口地址（M26 规则 6）：空视为未填；否则必须以 http:// 或 https:// 开头。 */

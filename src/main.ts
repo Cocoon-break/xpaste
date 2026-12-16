@@ -28,12 +28,13 @@ import { beltPut, onBeltPutSelected } from './api/belt';
 import { mixerDefaults, mixerPut, onMixerPutSelected } from './api/mixer';
 import { memeLibraryStats, memeOpen, memeOpenScene, memeTaskOpen, memeTasks, memeTestImage, onMemeBack, onMemeReveal, onMemeTasks, type TaskView } from './api/meme';
 import { onTeOff, teOpen, teRecentClear, teRecentStats } from './api/textedit';
+import { healthPreview } from './api/health';
 import { cellClick, cellHTML, foldSets, gridMove, ofSource, previewHTML, restackOnRemove, taskCellHTML, taskTick, type Arrow, type MemeSource } from './meme-grid';
 import { mountRecipes } from './recipes';
 import { deviceLine, proCard, proControls, proLine } from './pro-status';
 import { popSelect } from './select-pop';
 import { installTips } from './tip';
-import type { AlfredScan, AppError, Appearance, BoundDevice, CollageOpts, CopyResult, Engines, FileEntry, ImportReport, LineSide, LineStyle, Pace, PanelStyle, PlatformInfo, Recipe, RecordDetail, RecordSummary, Settings } from './api/types';
+import type { AlfredScan, AppError, Appearance, BoundDevice, CollageOpts, CopyResult, Engines, FileEntry, ImportReport, LineSide, LineStyle, Pace, PanelStyle, PlatformInfo, Recipe, RecordDetail, RecordSummary, RestStyle, Settings, WaterStyle } from './api/types';
 import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
 import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
 import { bulkVerb, COLLAGE_CHOICES, collageMenuHTML, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
@@ -2533,6 +2534,46 @@ for (const seg of paceSegs) {
     seg.querySelector<HTMLElement>(`[data-pace="${draftPace[k]}"]`)!.focus();
   });
 }
+// 设置“健康”（M30，设计 4.7）：总开关关着时下面都置灰；休息、喝水各自关着时它那几行置灰。样式和“预览”一直能点：开之前也能先看
+const healthOnIn = $<HTMLInputElement>('#healthOn'), healthRestIn = $<HTMLInputElement>('#healthRest'), healthWaterIn = $<HTMLInputElement>('#healthWater');
+const healthRestMinIn = popSel($<HTMLSelectElement>('#healthRestMin')), healthAwayMinIn = popSel($<HTMLSelectElement>('#healthAwayMin'));
+const healthWaterMinIn = popSel($<HTMLSelectElement>('#healthWaterMin'));
+const draftHealth: { healthRestStyle: RestStyle; healthWaterStyle: WaterStyle } = { healthRestStyle: 'tide', healthWaterStyle: 'sprout' };
+const healthSegs = [$('#healthRestStyle'), $('#healthWaterStyle')];
+function paintHealth() {
+  const on = healthOnIn.checked;
+  for (const el of document.querySelectorAll<HTMLElement>('#st-health [data-health]')) {
+    const k = el.dataset.health;
+    dimItem(el, !on || (k === 'rest' && !healthRestIn.checked) || (k === 'water' && !healthWaterIn.checked));
+  }
+  for (const seg of healthSegs)
+    for (const b of seg.querySelectorAll<HTMLElement>('[data-v]')) {
+      const sel = b.dataset.v === draftHealth[seg.id as keyof typeof draftHealth];
+      b.setAttribute('aria-checked', String(sel));
+      b.tabIndex = sel ? 0 : -1;
+    }
+}
+for (const el of [healthOnIn, healthRestIn, healthWaterIn]) el.addEventListener('change', paintHealth);
+for (const seg of healthSegs) {
+  const k = seg.id as keyof typeof draftHealth;
+  const pick = (b: HTMLElement | null | undefined) => {
+    if (!b) return;
+    (draftHealth as Record<string, string>)[k] = b.dataset.v!;
+    paintHealth();
+  };
+  seg.addEventListener('click', (e) => pick((e.target as Element).closest<HTMLElement>('[data-v]')));
+  seg.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const bs = [...seg.querySelectorAll<HTMLElement>('[data-v]')];
+    const b = bs[e.key === 'ArrowRight' ? 1 : 0];
+    pick(b);
+    b.focus();
+  });
+}
+$('#healthRestPreview').addEventListener('click', () => void healthPreview('rest', draftHealth.healthRestStyle));
+$('#healthWaterPreview').addEventListener('click', () => void healthPreview('water', draftHealth.healthWaterStyle));
 lineSideEl.addEventListener('change', (e) => {
   draftLineSide = (e.target as HTMLInputElement).value as LineSide;
   paintLineSide();
@@ -3290,6 +3331,15 @@ function openSettings() {
   draftPace.lineAppear = st.lineAppear;
   draftPace.lineLeave = st.lineLeave;
   paintPace();
+  healthOnIn.checked = st.healthEnabled;
+  healthRestIn.checked = st.healthRest;
+  healthWaterIn.checked = st.healthWater;
+  healthRestMinIn.value = String(st.healthRestMin);
+  healthAwayMinIn.value = String(st.healthAwayMin);
+  healthWaterMinIn.value = String(st.healthWaterMin);
+  draftHealth.healthRestStyle = st.healthRestStyle;
+  draftHealth.healthWaterStyle = st.healthWaterStyle;
+  paintHealth();
   if (S.line.available) paintLineSide();
   proGo('proHome', null, false);
   paintProHome();
@@ -3459,6 +3509,8 @@ async function submitSettings() {
     recQuality: recQualityIn.value, recFps: recFpsIn.value, panelStyle: draftStyle, lineHotkey: lineKey.pending,
     beltEnabled: beltOnIn.checked, beltAuto: beltAutoIn.value === 'auto', beltHotkey: beltKey.pending, beltBackHotkey: beltBackKey.pending,
     mixerEnabled: mixerOnIn.checked, mixerHotkey: mixerKey.pending, mixerRecipes: draftRecipes,
+    healthEnabled: healthOnIn.checked, healthRest: healthRestIn.checked, healthRestMin: healthRestMinIn.value, healthAwayMin: healthAwayMinIn.value,
+    healthWater: healthWaterIn.checked, healthWaterMin: healthWaterMinIn.value, ...draftHealth,
   });
   // 翻译字段和晾衣绳的样式、开关、位置不经 SettingsForm；末尾的 / 由后端去掉。engine 没动过就原样写回（可能是空串）
   Object.assign(s, {
