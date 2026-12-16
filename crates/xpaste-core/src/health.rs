@@ -110,12 +110,14 @@ impl Health {
         if cfg.rest.is_none() || away >= cfg.away {
             self.sat = 0;
             self.rest_snooze = None;
+            self.rest_seen = None;
         } else {
             self.sat += gap;
         }
         if cfg.water.is_none() || away >= WATER_AWAY_SECS {
             self.since = 0;
             self.water_quiet = 0;
+            self.water_seen = None;
         } else {
             self.since += gap;
         }
@@ -142,16 +144,18 @@ impl Health {
         }
     }
 
-    /// 休息到点了（或“10 分钟后”后又到点了）；这一项关着为 false
+    /// 休息到点了（或“10 分钟后”后又到点了）；这一项关着为 false。
+    /// 已经在屏上的那次一直算到点，改长间隔也留着，直到处理或自动收起（M35 规则 4）
     fn rest_due(&self, cfg: &Cfg) -> bool {
         cfg.rest
-            .is_some_and(|i| self.sat >= self.rest_snooze.unwrap_or(i))
+            .is_some_and(|i| self.rest_seen.is_some() || self.sat >= self.rest_snooze.unwrap_or(i))
     }
 
-    /// 喝水到点、且不在“10 分钟后”里；这一项关着为 false
+    /// 喝水到点、且不在“10 分钟后”里；这一项关着为 false。已经在屏上的同 `rest_due`
     fn water_due(&self, cfg: &Cfg) -> bool {
-        cfg.water
-            .is_some_and(|i| self.since >= i && self.since >= self.water_quiet)
+        cfg.water.is_some_and(|i| {
+            self.water_seen.is_some() || (self.since >= i && self.since >= self.water_quiet)
+        })
     }
 
     pub fn rest_done(&mut self) {
@@ -460,6 +464,48 @@ mod tests {
         c.rest = Some(1800);
         assert_eq!(h.view(&c, t).rest, rv(2400, 0));
         c.rest = Some(3600);
+        assert_eq!(h.view(&c, t).rest, None);
+    }
+
+    #[test]
+    fn lengthen_interval_keeps_visible() {
+        // 正在屏上的那次，改长间隔也留着，直到处理或自动收起；没出来的按新间隔判断（M35 规则 4）
+        let (mut h, mut c) = (started(), cfg());
+        let t = run(&mut h, 0, 3600, 1, 0, &c);
+        assert_eq!(h.view(&c, t).rest, rv(3600, 0));
+        let t = run(&mut h, t, 2700 + 2700, 1, 0, &c);
+        assert!(h.view(&c, t).water.is_none());
+        h.drink();
+        let t = run(&mut h, t, t + 2700, 1, 0, &c);
+        assert_eq!(h.view(&c, t).water, wv(2700, 0));
+        c.rest = Some(7200);
+        c.water = Some(5400);
+        let t = run(&mut h, t, t + 60, 1, 0, &c);
+        let v = h.view(&c, t);
+        assert_eq!(v.water, wv(2760, 60));
+        assert_eq!(v.rest, None, "休息已经自动收起过，按新间隔还没到");
+        // 正在屏上的休息：改长间隔也留着，满 linger 才收
+        let (mut h, mut c) = (started(), cfg());
+        let t = run(&mut h, 0, 3660, 1, 0, &c);
+        c.rest = Some(7200);
+        let t = run(&mut h, t, t + 60, 1, 0, &c);
+        assert_eq!(h.view(&c, t).rest, rv(3720, 120));
+        let t = run(&mut h, t, t + 60, 1, 0, &c);
+        assert_eq!(h.view(&c, t).rest, None);
+        // 关掉这一项：照样收起
+        let (mut h, c) = (started(), cfg());
+        let t = run(&mut h, 0, 3660, 1, 0, &c);
+        let off = Cfg { rest: None, ..c };
+        let t = run(&mut h, t, t + 1, 1, 0, &off);
+        assert_eq!(h.view(&off, t).rest, None);
+    }
+
+    #[test]
+    fn away_clears_visible_rest() {
+        // 离开满“离开多久算休息过”：屏上的休息提醒收起（M35 规则 2），不因为正在屏上就留着
+        let (mut h, c) = (started(), cfg());
+        let t = run(&mut h, 0, 3660, 1, 0, &c);
+        let t = run(&mut h, t, t + 1, 1, 300, &c);
         assert_eq!(h.view(&c, t).rest, None);
     }
 
