@@ -628,6 +628,8 @@ pub fn run() {
             commands::health::health_ready,
             commands::health::health_sprout_x,
             commands::health::health_hit_rects,
+            commands::health::health_preview,
+            commands::health::health_preview_end,
             commands::line::line_view,
             commands::line::line_hang_record,
             commands::line::line_hang_from_panel,

@@ -7,13 +7,17 @@
 //!
 //! 线程约定：`sync` 在 health 的 FLUSH 锁里调，`check` 在计时线程上调，都不能阻塞：窗口操作一律经
 //! `panel::on_main` 投递，不取 health 的 STATE 锁。显隐与摆放只在主线程上做（`apply`），`SHOWN`、`AT` 由它维护。
+//! 设置里的样式预览（`preview` / `preview_end`，设计 4.7）照同样的规矩：只投递，不取 STATE / FLUSH。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use xpaste_core::health::View;
+
+use crate::events::{HEALTH_PREVIEW, emit_to};
 
 use crate::line::{hit_test, pass_through};
 use crate::panel::{Rect, on_main};
@@ -73,6 +77,28 @@ static FRAME: Mutex<((f64, f64), f64)> = Mutex::new(((0.0, 0.0), 1.0));
 /// 页面报的能点的矩形（窗口内逻辑像素）
 static HITS: Mutex<Vec<Rect>> = Mutex::new(Vec::new());
 
+/// 预览哪一种提醒
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewKind {
+    Rest,
+    Water,
+}
+
+/// `health-preview` 载荷
+#[derive(Clone, Serialize)]
+struct Preview {
+    kind: PreviewKind,
+    style: String,
+}
+
+/// 正在预览：期间不管总开关、真实视图和前台全屏，窗口一直显示在设置所在的屏上（截图 / 录屏照样藏）
+static PREVIEW: Mutex<Option<Preview>> = Mutex::new(None);
+/// 每次开始预览加一：兜底收尾的线程到点看一眼，之后又预览过就作废
+static PREVIEW_SEQ: AtomicU64 = AtomicU64::new(0);
+/// 页面没收尾（出错、没加载出来）时兜底：这么久后按真实视图恢复。页面自己 15 秒收，拖芽时不计
+const PREVIEW_MAX: Duration = Duration::from_secs(60);
+
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -83,6 +109,68 @@ pub fn pick_screen(current: Option<usize>, screens: usize, cursor: usize, due_ed
         Some(c) if c < screens && !(due_edge && c != cursor) => c,
         _ => cursor,
     }
+}
+
+/// 样式与种类对得上才预览：休息 tide / breath，喝水 sprout / drop
+fn style_ok(kind: PreviewKind, style: &str) -> bool {
+    match kind {
+        PreviewKind::Rest => matches!(style, "tide" | "breath"),
+        PreviewKind::Water => matches!(style, "sprout" | "drop"),
+    }
+}
+
+/// 设置里点“预览”（设计 4.7）：显示浮层，发 `health-preview` 给页面，页面本地演一段，不碰真实计时和杯数。
+/// 窗口刚建、页面还没就绪时这次发送会丢，页面就绪后 `replay_preview` 补发。只投递，不等。
+pub fn preview(app: &AppHandle, kind: PreviewKind, style: String) {
+    if !style_ok(kind, &style) {
+        log::warn!("健康管家预览：样式不对，忽略");
+        return;
+    }
+    log::info!("健康管家预览 {kind:?} {style}");
+    let p = Preview { kind, style };
+    *lock(&PREVIEW) = Some(p.clone());
+    let seq = PREVIEW_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    on_main(app, move |app| {
+        apply(app, true, false);
+        emit_to(app, LABEL, HEALTH_PREVIEW, p);
+    });
+    let a = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("health-preview".into())
+        .spawn(move || {
+            std::thread::sleep(PREVIEW_MAX);
+            if PREVIEW_SEQ.load(Ordering::SeqCst) == seq {
+                preview_end(&a);
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("健康管家预览兜底线程启动失败：{e}");
+    }
+}
+
+/// 页面就绪：还在预览就补发一次
+pub fn replay_preview(app: &AppHandle) {
+    let p = lock(&PREVIEW).clone();
+    if let Some(p) = p {
+        emit_to(app, LABEL, HEALTH_PREVIEW, p);
+    }
+}
+
+/// 预览结束：按上一次真实视图重定显隐（没东西画就留 `HIDE_GRACE` 播完收起动画再藏）。只投递，不等。
+pub fn preview_end(app: &AppHandle) {
+    if lock(&PREVIEW).take().is_none() {
+        return;
+    }
+    log::info!("健康管家预览结束");
+    on_main(app, |app| {
+        let drawn = lock(&LAST).drawn;
+        apply(app, drawn, false);
+    });
+}
+
+/// 预览中：窗口一直显示，不管前台全屏（截图 / 录屏照样藏）
+fn with_preview(drawn: bool, fullscreen: bool, capture: bool, preview: bool) -> (bool, bool) {
+    (drawn || preview, (fullscreen && !preview) || capture)
 }
 
 /// 页面报能点的地方：`[x, y, w, h]`，窗口内逻辑像素；非有限值、宽高不是正数的丢掉（同 `line::set_hits`）
@@ -236,7 +324,13 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
 /// 定显隐、选屏、摆放。主线程调用。
 fn apply(app: &AppHandle, drawn: bool, due: bool) {
     let g = GRACE.fetch_add(1, Ordering::SeqCst) + 1;
-    let suppressed = FULLSCREEN.load(Ordering::SeqCst) || CAPTURE.load(Ordering::SeqCst);
+    let preview = lock(&PREVIEW).is_some();
+    let (drawn, suppressed) = with_preview(
+        drawn,
+        FULLSCREEN.load(Ordering::SeqCst),
+        CAPTURE.load(Ordering::SeqCst),
+        preview,
+    );
     match hide_how(SHOWN.load(Ordering::SeqCst), drawn, suppressed) {
         Hide::No => {}
         Hide::Now => {
@@ -250,7 +344,7 @@ fn apply(app: &AppHandle, drawn: bool, due: bool) {
     let Some(w) = app.get_webview_window(LABEL).or_else(|| build(app)) else {
         return;
     };
-    if let Err(e) = show(app, &w, due) {
+    if let Err(e) = show(app, &w, due, preview) {
         log::warn!("显示健康管家浮层失败：{e}");
     }
 }
@@ -289,7 +383,8 @@ fn work_of(m: &Monitor) -> (Rect, f64) {
     (work, if cfg!(target_os = "macos") { 1.0 } else { sf })
 }
 
-fn show(app: &AppHandle, w: &WebviewWindow, due: bool) -> tauri::Result<()> {
+/// `preview`：摆到设置（面板）所在的屏，取不到就光标那块（设计 4.7）
+fn show(app: &AppHandle, w: &WebviewWindow, due: bool, preview: bool) -> tauri::Result<()> {
     let mons = app.available_monitors()?;
     if mons.is_empty() {
         return Ok(());
@@ -302,7 +397,15 @@ fn show(app: &AppHandle, w: &WebviewWindow, due: bool) -> tauri::Result<()> {
     {
         let mut at = lock(&AT);
         let current = at.and_then(|(p, _)| mons.iter().position(|m| pos(m) == p));
-        let m = &mons[pick_screen(current, mons.len(), cursor, due)];
+        let i = if preview {
+            crate::panel::window(app)
+                .and_then(|p| p.current_monitor().ok().flatten())
+                .and_then(|pm| mons.iter().position(|m| pos(m) == pos(&pm)))
+                .unwrap_or(cursor)
+        } else {
+            pick_screen(current, mons.len(), cursor, due)
+        };
+        let m = &mons[i];
         let (work, k) = work_of(m);
         let here = Some((pos(m), work));
         if !shown || *at != here {
@@ -467,6 +570,23 @@ mod tests {
         assert!(grace_due(3, 3));
         // 排下延时收起之后又定过显隐（来了新视图）：这次作废
         assert!(!grace_due(3, 4));
+    }
+    #[test]
+    fn preview_shows_over_fullscreen_but_not_capture() {
+        // 预览中：没有真实视图也显示，前台全屏也显示
+        assert_eq!(with_preview(false, true, false, true), (true, false));
+        // 截图 / 录屏照样藏
+        assert_eq!(with_preview(false, false, true, true), (true, true));
+        // 不在预览：原样
+        assert_eq!(with_preview(false, true, false, false), (false, true));
+        assert_eq!(with_preview(true, false, false, false), (true, false));
+    }
+    #[test]
+    fn preview_style_must_match_kind() {
+        assert!(style_ok(PreviewKind::Rest, "breath"));
+        assert!(style_ok(PreviewKind::Water, "drop"));
+        assert!(!style_ok(PreviewKind::Rest, "sprout"));
+        assert!(!style_ok(PreviewKind::Water, "x"));
     }
     #[test]
     fn due_edge_only_on_rise() {

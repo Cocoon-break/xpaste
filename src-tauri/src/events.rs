@@ -55,6 +55,8 @@ pub const LINE_MOVE: &str = "line-move";
 pub const LINE_REMIND: &str = "line-remind";
 /// 健康管家视图（M30），只发给浮层窗口，载荷 `HealthPayload`；没变不发
 pub const HEALTH_VIEW: &str = "health-view";
+/// 健康管家样式预览（M30，设计 4.7），只发给浮层窗口：`{ kind: "rest" | "water", style }`；页面就绪时还在预览就补发一次
+pub const HEALTH_PREVIEW: &str = "health-preview";
 
 /// 传送带的状态变了，载荷是完整的 `belt::BeltState`（`cause` 说明是哪种变化，页面据此挑动效）。只发给 `belt`：载荷里有授权状态，面板不订阅。
 pub const BELT_CHANGED: &str = "belt-changed";
