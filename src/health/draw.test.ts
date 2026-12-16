@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  blooms, breathRound, dropRadius, dropRange, droop, fmtDur, frameRate, leaves, previewView, puddleDrops, sproutFrac, sproutPx, stale, tideLevel,
+  blooms, breathRound, dropRadius, dropRange, droop, fmtDur, frameRate, keepDrawing, leaves, previewView, puddleDrops, sproutFrac, sproutPx, stale, tideLevel,
 } from './draw.ts';
 
 test('tideLevel', () => {
@@ -50,4 +50,12 @@ test('stale：点了“喝了”之后杯数没跟上的旧视图跳过，3 秒�
   assert.equal(stale(p, 3, 1500), true);
   assert.equal(stale(p, 4, 1500), false);
   assert.equal(stale(p, 0, 4000), false);
+});
+test('keepDrawing', () => {
+  // 窗口在屏上：有东西画或在动就接着画
+  assert.equal(keepDrawing({ drawn: true, busy: false }, true), true);
+  assert.equal(keepDrawing({ drawn: false, busy: true }, true), true);
+  assert.equal(keepDrawing({ drawn: false, busy: false }, true), false);
+  // 前台全屏、截图时窗口藏着：动画没演完也停（M35 规则 16）
+  assert.equal(keepDrawing({ drawn: true, busy: true }, false), false);
 });

@@ -1,10 +1,10 @@
 // 健康管家浮层页面（M35 规则 7、12）：收视图、跑帧、按钮与点击、拖芽、把能点的矩形报给后端。画面在 scene.ts。
-// 没有东西可画、也没有动画在跑时停掉 requestAnimationFrame，下一次视图来了再开；帧率按 draw.ts 的 frameRate 两档节流。
+// 没有东西可画、也没有动画在跑、或窗口藏着（前台全屏、截图）时停掉 requestAnimationFrame，下一次视图来了或重新上屏再开；帧率按 draw.ts 的 frameRate 两档节流。
 import './health.css';
-import { healthAction, healthHitRects, healthPreviewEnd, healthReady, healthSproutX, onHealthPreview, onHealthView, type HealthPreview } from '../api/health';
+import { healthAction, healthHitRects, healthPreviewEnd, healthReady, healthSproutX, onHealthPreview, onHealthShown, onHealthView, type HealthPreview } from '../api/health';
 import type { HealthPayload, RestStyle, WaterStyle } from '../api/types';
 import { error as logError } from '../api/log';
-import { DRAG_PX, frameRate, PREVIEW_MAX, previewView, sproutFrac } from './draw';
+import { DRAG_PX, frameRate, keepDrawing, PREVIEW_MAX, previewView, sproutFrac } from './draw';
 import { apply, current, drink, env, frame, plant, resize, restCleared } from './scene';
 
 addEventListener('error', (e) => void logError(`健康管家浮层页错误：${e.message}`));
@@ -21,7 +21,12 @@ addEventListener('resize', () => { resize(); wake(); });
 
 /* ---------- 帧 ---------- */
 let raf = 0, lastDraw = 0, busy = false;
+/** 窗口在屏上（后端 `health-shown`，就绪前当作在）：前台全屏、截图时藏着就不画，重新上屏接着画（M35 规则 16） */
+let shown = true;
+const onScreen = () => shown && document.visibilityState !== 'hidden';
+document.addEventListener('visibilitychange', () => wake());
 function loop(now: number) {
+  if (!onScreen()) { raf = 0; return; }
   const fps = frameRate(current(), busy);
   // 留 4 ms 余量：60 Hz 屏上 30 fps 隔一帧画一次，不会被抖动挤成 20
   if (now - lastDraw < 1000 / fps - 4) { raf = requestAnimationFrame(loop); return; }
@@ -30,10 +35,10 @@ function loop(now: number) {
   const f = frame(dt);
   busy = f.busy;
   reportHits();
-  raf = f.drawn || f.busy ? requestAnimationFrame(loop) : 0;
+  raf = keepDrawing(f, onScreen()) ? requestAnimationFrame(loop) : 0;
 }
 function wake() {
-  if (raf) return;
+  if (raf || !onScreen()) return;
   lastDraw = performance.now() - 1000 / 30;
   raf = requestAnimationFrame(loop);
 }
@@ -144,4 +149,5 @@ void Promise.all([
     else { apply(p); wake(); }
   }),
   onHealthPreview(startPreview),
+  onHealthShown((s) => { shown = s; wake(); }),
 ]).then(() => healthReady());

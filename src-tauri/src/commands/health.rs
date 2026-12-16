@@ -16,6 +16,7 @@ pub fn health_action(app: AppHandle, action: Action) {
 pub fn health_ready(app: AppHandle) {
     crate::health::ready(&app);
     crate::health_window::replay_preview(&app);
+    crate::health_window::replay_shown(&app);
 }
 
 /// 拖完松手：写进 health.json，不重发载荷。按钮与拖芽之后浮层交还键盘（M35 规则 12）

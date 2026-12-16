@@ -37,6 +37,10 @@ export const blooms = (cups: number): boolean => cups >= 8;
 export const frameRate = (v: HealthView, animating: boolean): 10 | 30 =>
   animating || (v.rest !== null && v.rest.over >= 0 && v.rest.over < TIDE_FULL) ? 30 : 10;
 
+/** 下一帧还画不画：浮层在屏上（`shown`）且这一帧画了东西或有东西在动。前台全屏、截图时窗口藏着，
+ * rAF 可能照样跑（浮层关了后台节流），藏着就停（M35 规则 16） */
+export const keepDrawing = (f: { drawn: boolean; busy: boolean }, shown: boolean): boolean => shown && (f.drawn || f.busy);
+
 /** 4320 → “1 小时 12 分”，2700 → “45 分钟” */
 export const fmtDur = (secs: number): string => {
   const m = Math.floor(secs / 60), h = Math.floor(m / 60), mm = m % 60;

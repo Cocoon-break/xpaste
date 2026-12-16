@@ -57,6 +57,8 @@ pub const LINE_REMIND: &str = "line-remind";
 pub const HEALTH_VIEW: &str = "health-view";
 /// 健康管家样式预览（M35 规则 15，设计 4.7），只发给浮层窗口：`{ kind: "rest" | "water", style }`；页面就绪时还在预览就补发一次
 pub const HEALTH_PREVIEW: &str = "health-preview";
+/// 健康管家浮层上屏 / 藏起（M35 规则 16），只发给浮层窗口：载荷 `bool`；页面藏着时停止绘制。页面就绪时补发一次当前的
+pub const HEALTH_SHOWN: &str = "health-shown";
 
 /// 传送带的状态变了，载荷是完整的 `belt::BeltState`（`cause` 说明是哪种变化，页面据此挑动效）。只发给 `belt`：载荷里有授权状态，面板不订阅。
 pub const BELT_CHANGED: &str = "belt-changed";

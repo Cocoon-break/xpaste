@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use xpaste_core::health::View;
 
-use crate::events::{HEALTH_PREVIEW, emit_to};
+use crate::events::{HEALTH_PREVIEW, HEALTH_SHOWN, emit_to};
 
 use crate::line::{hit_test, pass_through};
 use crate::panel::{Rect, on_main};
@@ -187,6 +187,13 @@ pub fn replay_preview(app: &AppHandle) {
     if let Some(p) = p {
         emit_to(app, LABEL, HEALTH_PREVIEW, p);
     }
+}
+
+/// 页面就绪：补发一次窗口在不在屏上。经主线程发，和 `show` / `hide` 发的排在一起，先后不乱
+pub fn replay_shown(app: &AppHandle) {
+    on_main(app, |app| {
+        emit_to(app, LABEL, HEALTH_SHOWN, SHOWN.load(Ordering::SeqCst));
+    });
 }
 
 /// 预览结束：按上一次真实视图重定显隐（没东西画就留 `HIDE_GRACE` 播完收起动画再藏）。只投递，不等。
@@ -545,6 +552,7 @@ fn show(app: &AppHandle, w: &WebviewWindow, due: bool, preview: bool) -> tauri::
         #[cfg(not(windows))]
         crate::trcard::front(app, w, false)?;
         SHOWN.store(true, Ordering::SeqCst);
+        emit_to(app, LABEL, HEALTH_SHOWN, true);
         GEN.fetch_add(1, Ordering::SeqCst);
         if !RUNNING.swap(true, Ordering::SeqCst) {
             spawn_pointer(app);
@@ -560,6 +568,8 @@ fn hide(app: &AppHandle) {
         return;
     }
     log::info!("健康管家浮层收起");
+    // 页面停止绘制（M35 规则 16）：藏着时 rAF 可能照跑
+    emit_to(app, LABEL, HEALTH_SHOWN, false);
     let Some(w) = app.get_webview_window(LABEL) else {
         return;
     };

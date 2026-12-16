@@ -9,6 +9,9 @@ export type HealthAction = 'restDone' | 'restSnooze' | 'drink' | 'waterSnooze';
 /** 视图变了就发一次；`healthReady` 之后补发当前的。只收发给本窗口的 */
 export const onHealthView = (cb: (p: HealthPayload) => void): Promise<UnlistenFn> =>
   listen<HealthPayload>('health-view', (e) => cb(e.payload), { target: getCurrentWindow().label });
+/** 浮层上屏 / 藏起（前台全屏、截图、收起）；`healthReady` 之后补发当前的。只收发给本窗口的 */
+export const onHealthShown = (cb: (shown: boolean) => void): Promise<UnlistenFn> =>
+  listen<boolean>('health-shown', (e) => cb(e.payload), { target: getCurrentWindow().label });
 /** 页面就绪，要一次当前载荷 */
 export const healthReady = () => invoke<void>('health_ready');
 /** 牌子按钮，点水珠、水洼、芽 = drink */
