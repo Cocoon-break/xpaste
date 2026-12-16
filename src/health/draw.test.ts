@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  blooms, breathRound, dropRadius, dropRange, droop, fmtDur, frameRate, leaves, puddleDrops, sproutFrac, sproutPx, tideLevel,
+  blooms, breathRound, dropRadius, dropRange, droop, fmtDur, frameRate, leaves, previewView, puddleDrops, sproutFrac, sproutPx, stale, tideLevel,
 } from './draw.ts';
 
 test('tideLevel', () => {
@@ -33,3 +33,21 @@ test('sprout position', () => {
   assert.deepEqual(dropRange(1000, 1440), [0.55, 0.85]);
 });
 test('fmtDur', () => { assert.equal(fmtDur(4320), '1 小时 12 分'); assert.equal(fmtDur(3600), '1 小时'); assert.equal(fmtDur(2700), '45 分钟'); });
+test('previewView：约 10 秒演到到点之后，然后停住', () => {
+  assert.deepEqual(previewView('rest', 0, 2), { rest: { sat: 3300, over: -300 }, water: null, cups: 2 });
+  const r = previewView('rest', 10, 0).rest!;
+  // 到点之后、还在第 0 轮（呼吸只带一轮）
+  assert.ok(r.over > 500 && breathRound(r.over) === 0);
+  assert.deepEqual(previewView('rest', 99, 0), previewView('rest', 10, 0));
+  assert.deepEqual(previewView('water', 0, 3), { rest: null, water: { since: 1620, interval: 2700, pill: false }, cups: 3 });
+  const w = previewView('water', 10, 0).water!;
+  assert.ok(w.pill && w.since > 3200);
+  assert.equal(previewView('water', 5, 0).water!.pill, false);
+});
+test('stale：点了“喝了”之后杯数没跟上的旧视图跳过，3 秒后认', () => {
+  const p = { cups: 4, at: 1000 };
+  assert.equal(stale(null, 3, 1500), false);
+  assert.equal(stale(p, 3, 1500), true);
+  assert.equal(stale(p, 4, 1500), false);
+  assert.equal(stale(p, 0, 4000), false);
+});

@@ -5,7 +5,7 @@
 // 东西没了 → 退潮、光淡掉、芽缩回、水洼蒸发。
 import type { HealthPayload, HealthView, RestStyle, WaterStyle } from '../api/types.ts';
 import {
-  blooms, breathRound, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, REPEAT, sproutPx, tideLevel,
+  blooms, breathRound, type Pending, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, REPEAT, sproutPx, stale, tideLevel,
 } from './draw.ts';
 
 type Rgb = number[];
@@ -45,6 +45,9 @@ let first = true;
 let round = -1, drops = 0;
 /** 本地杯数：点“喝了”先加，视图跟上来时不再重复 */
 let cups = 0;
+/** 本页点“喝了”后的杯数和时刻：杯数比它少的视图是点之前就排着的旧视图，整个跳过，免得把水珠、牌子摆回来、
+ * 后端跟上时再演一遍“+1”；3 秒还没跟上就认（跨天杯数清零） */
+let pending: Pending = null;
 /** 最近一次喝水计时；视图没了也留着，芽缩回去时照着画 */
 const water = { since: 0, interval: 2700 };
 
@@ -52,6 +55,8 @@ export const current = () => view;
 
 export function apply(p: HealthPayload) {
   const v = p.view;
+  if (stale(pending, v.cups, performance.now())) return;
+  pending = null;
   const styleChanged = !first && p.waterStyle !== waterStyle;
   if (styleChanged) { pd = 0; pv = 0; puddles = []; D.phase = 'grow'; }
   const restChanged = p.restStyle !== restStyle;
@@ -242,6 +247,7 @@ function splash(x: number) {
 /** 喝了一口（点水珠、水洼、芽或“喝了”）：本地先演，不等视图 */
 export function drink(x: number, y: number) {
   cups++;
+  pending = { cups, at: performance.now() };
   floatText(x, y - 24, `喝了一口 · 今天第 ${cups} 杯`);
   if (waterStyle === 'drop' && view.water && D.phase !== 'fall') {
     const r = D.phase === 'wobble' ? 13 : hangR(), cy = TOP + r * 1.3, sx = D.x * W;

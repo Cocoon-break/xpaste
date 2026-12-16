@@ -56,3 +56,22 @@ export const sproutFrac = (px: number, width: number): number => clamp(px / widt
 /** 水珠挂在芽同一侧的顶边：在这个宽度比例区间里随机 */
 export const dropRange = (sproutX: number, width: number): [number, number] =>
   sproutX / width < 0.5 ? [0.15, 0.45] : [0.55, 0.85];
+
+/** 预览（设计 4.7）：约 10 秒演到“到点”之后，带牌子；满 15 秒收 */
+export const PREVIEW_RUN = 10, PREVIEW_MAX = 15;
+/** 预览演到第 `t` 秒的视图。休息：over 从 -300 到 590（停在第 0 轮，600 会再带一轮呼吸）；
+ * 喝水：按 45 分钟间隔，since 从 0.6 倍到间隔后 10 分钟（掉两颗水珠、芽蔫透）。杯数用真实的，芽的叶子照旧 */
+export function previewView(kind: 'rest' | 'water', t: number, cups: number): HealthView {
+  const k = clamp(t / PREVIEW_RUN, 0, 1), interval = 2700;
+  if (kind === 'rest') {
+    const over = Math.round(lerp(-300, 590, k));
+    return { rest: { sat: 3600 + over, over }, water: null, cups };
+  }
+  const since = Math.round(lerp(0.6 * interval, interval + REPEAT, k));
+  return { rest: null, water: { since, interval, pill: since >= interval }, cups };
+}
+
+/** 本页点了“喝了”后的杯数和时刻（毫秒） */
+export type Pending = { cups: number; at: number } | null;
+/** 视图的杯数比本页点过的少、且没过 3 秒：是点之前排着的旧视图，跳过；过了 3 秒就认（跨天杯数清零） */
+export const stale = (pend: Pending, viewCups: number, now: number): boolean => !!pend && viewCups < pend.cups && now - pend.at < 3000;

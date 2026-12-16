@@ -1,9 +1,10 @@
 // 健康管家浮层页面（M30）：收视图、跑帧、按钮与点击、拖芽、把能点的矩形报给后端。画面在 scene.ts。
 // 没有东西可画、也没有动画在跑时停掉 requestAnimationFrame，下一次视图来了再开；帧率按 draw.ts 的 frameRate 两档节流。
 import './health.css';
-import { healthAction, healthHitRects, healthReady, healthSproutX, onHealthView } from '../api/health';
+import { healthAction, healthHitRects, healthPreviewEnd, healthReady, healthSproutX, onHealthPreview, onHealthView, type HealthPreview } from '../api/health';
+import type { HealthPayload, RestStyle, WaterStyle } from '../api/types';
 import { error as logError } from '../api/log';
-import { DRAG_PX, frameRate, sproutFrac } from './draw';
+import { DRAG_PX, frameRate, PREVIEW_MAX, previewView, sproutFrac } from './draw';
 import { apply, current, drink, env, frame, plant, resize, restCleared } from './scene';
 
 addEventListener('error', (e) => void logError(`健康管家浮层页错误：${e.message}`));
@@ -56,35 +57,91 @@ function reportHits() {
   void healthHitRects(rects);
 }
 
-/* ---------- 按钮与点击 ---------- */
-function rest(a: 'restDone' | 'restSnooze') { restCleared(); wake(); void healthAction(a); }
-function drinkAt(x: number, y: number) { drink(x, y); wake(); void healthAction('drink'); }
+/* ---------- 样式预览（设计 4.7）：本地演一段，不调 healthAction，不改真实计时和杯数 ---------- */
+/** 最近一次真实载荷：预览期间照收，结束时摆回去 */
+let real: HealthPayload = { view: { rest: null, water: null, cups: 0 }, restStyle: 'tide', waterStyle: 'sprout', sproutX: null };
+/** 正在预览：演了几秒（拖芽时不走） */
+let pv: (HealthPreview & { t: number }) | null = null, pvTimer = 0, pvAt = 0;
+/** 拖芽中：预览的 15 秒不计 */
+let held = false;
+/** 预览盖在真实画面上：只换掉预览的那一种，另一种照真实的画 */
+function previewPayload(p: HealthPreview & { t: number }): HealthPayload {
+  const v = previewView(p.kind, p.t, real.view.cups);
+  return p.kind === 'rest'
+    ? { ...real, view: { ...real.view, rest: v.rest }, restStyle: p.style as RestStyle }
+    : { ...real, view: { ...real.view, water: v.water }, waterStyle: p.style as WaterStyle };
+}
+function previewTick() {
+  if (!pv) return;
+  const now = performance.now();
+  if (!held) pv.t += (now - pvAt) / 1000;
+  pvAt = now;
+  if (pv.t >= PREVIEW_MAX) return endPreview();
+  apply(previewPayload(pv));
+  wake();
+}
+function startPreview(p: HealthPreview) {
+  pv = { ...p, t: 0 };
+  pvAt = performance.now();
+  clearInterval(pvTimer);
+  pvTimer = window.setInterval(previewTick, 100);
+  previewTick();
+}
+/** 点了牌子上任一按钮、点了水珠 / 水洼 / 芽或满 15 秒：摆回真实视图，后端按真实视图定显隐 */
+function endPreview() {
+  if (!pv) return;
+  pv = null;
+  clearInterval(pvTimer);
+  apply(real);
+  wake();
+  void healthPreviewEnd();
+}
+
+/* ---------- 按钮与点击：预览中一律只结束预览 ---------- */
+function rest(a: 'restDone' | 'restSnooze') { if (pv) return endPreview(); restCleared(); wake(); void healthAction(a); }
+function drinkAt(x: number, y: number) { if (pv) return endPreview(); drink(x, y); wake(); void healthAction('drink'); }
 $('restDone').onclick = () => rest('restDone');
 $('restSnooze').onclick = () => rest('restSnooze');
 $('waterDone').onclick = () => { const r = $('waterPill').getBoundingClientRect(); drinkAt(r.left + r.width / 2, r.top); };
-$('waterSnooze').onclick = () => void healthAction('waterSnooze');
+$('waterSnooze').onclick = () => (pv ? endPreview() : void healthAction('waterSnooze'));
 $('hitDrop').onclick = (e) => drinkAt(e.clientX, e.clientY);
 $('hitPuddle').onclick = (e) => drinkAt(e.clientX, e.clientY);
 
-/* 芽：点一下 = 喝了；按住拖超过 DRAG_PX = 沿底边挪（只横向），松手记住。按着键时后端保持这扇窗接收指针，拖出芽外也不断 */
+/* 芽：点一下 = 喝了；按住拖超过 DRAG_PX = 沿底边挪（只横向），松手记住。按着键时后端保持这扇窗接收指针，拖出芽外也不断。
+ * 预览里拖动照样保存（摆位置的主要入口） */
 {
   const hp = $('hitPlant');
   let down: { x: number; from: number; moved: boolean } | null = null;
-  const end = () => { down = null; hp.classList.remove('grabbing'); };
+  const end = () => { down = null; held = false; hp.classList.remove('grabbing'); };
+  const save = () => {
+    const x = sproutFrac(plant.drop(), plant.width());
+    real = { ...real, sproutX: x };
+    void healthSproutX(x);
+  };
   hp.addEventListener('pointerdown', (e) => { down = { x: e.clientX, from: plant.x, moved: false }; hp.setPointerCapture(e.pointerId); });
   hp.addEventListener('pointermove', (e) => {
     if (!down) return;
-    if (!down.moved && Math.abs(e.clientX - down.x) > DRAG_PX) { down.moved = true; hp.classList.add('grabbing'); }
+    if (!down.moved && Math.abs(e.clientX - down.x) > DRAG_PX) { down.moved = held = true; hp.classList.add('grabbing'); }
     if (down.moved) { plant.drag(down.from + e.clientX - down.x); wake(); }
   });
   hp.addEventListener('pointerup', (e) => {
-    if (down?.moved) void healthSproutX(sproutFrac(plant.drop(), plant.width()));
+    if (down?.moved) save();
     else if (down) drinkAt(e.clientX, e.clientY);
     end();
   });
-  hp.addEventListener('pointercancel', () => { if (down?.moved) void healthSproutX(sproutFrac(plant.drop(), plant.width())); end(); });
+  // 指针被系统收走（pointercancel），或捕获丢了（lostpointercapture，pointerup 之后也会来一次，那时 down 已清）：拖着的就地放下，别卡在拖动里
+  const cancel = () => { if (down?.moved) save(); end(); };
+  hp.addEventListener('pointercancel', cancel);
+  hp.addEventListener('lostpointercapture', cancel);
 }
 
 resize();
 syncEnv();
-void onHealthView((p) => { apply(p); wake(); }).then(() => healthReady());
+void Promise.all([
+  onHealthView((p) => {
+    real = p;
+    if (pv) previewTick();
+    else { apply(p); wake(); }
+  }),
+  onHealthPreview(startPreview),
+]).then(() => healthReady());

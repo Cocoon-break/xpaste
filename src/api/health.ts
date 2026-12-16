@@ -17,3 +17,14 @@ export const healthAction = (action: HealthAction) => invoke<void>('health_actio
 export const healthHitRects = (rects: [number, number, number, number][]) => invoke<void>('health_hit_rects', { rects });
 /** 拖完芽松手：位置存成可用区域宽度的比例 */
 export const healthSproutX = (x: number) => invoke<void>('health_sprout_x', { x });
+
+/* ---------- 样式预览（设计 4.7）：设置里点“预览”，浮层本地演一段，不改真实计时和杯数 ---------- */
+export type HealthPreviewKind = 'rest' | 'water';
+export type HealthPreview = { kind: HealthPreviewKind; style: string };
+/** 设置（面板窗口）调：在设置所在的屏上演这个样式 */
+export const healthPreview = (kind: HealthPreviewKind, style: string) => invoke<void>('health_preview', { kind, style });
+/** 浮层收到预览；页面就绪时还在预览会补发一次。只收发给本窗口的 */
+export const onHealthPreview = (cb: (p: HealthPreview) => void): Promise<UnlistenFn> =>
+  listen<HealthPreview>('health-preview', (e) => cb(e.payload), { target: getCurrentWindow().label });
+/** 浮层演完（点了牌子按钮或满 15 秒）：后端按真实视图显示或收起 */
+export const healthPreviewEnd = () => invoke<void>('health_preview_end');
