@@ -114,6 +114,18 @@ fn styled(mut v: View, rest: RestStyle) -> View {
     v
 }
 
+/// 这一轮的视图；总开关关着时什么都不画，但杯数照带：设置里预览芽按它长叶子，
+/// 重新打开时页面看到的杯数不会从 0 涨上来，被当成刚喝了一口（M35 规则 7、15）
+fn view_of(h: &Health, cfg: Option<Cfg>, now: i64) -> View {
+    cfg.map_or_else(
+        || View {
+            cups: h.saved.cups,
+            ..View::default()
+        },
+        |c| h.view(&c, now),
+    )
+}
+
 /// 锁里算出来、锁外要做的事
 #[derive(Default)]
 struct Out {
@@ -135,10 +147,7 @@ fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
         let s = state.settings();
         (s.health_rest_style, s.health_water_style)
     };
-    let view = styled(
-        cfg.map_or_else(View::default, |c| st.h.view(&c, now)),
-        rest_style,
-    );
+    let view = styled(view_of(&st.h, cfg, now), rest_style);
     let payload = HealthPayload {
         view,
         rest_style,
@@ -418,6 +427,29 @@ mod tests {
         on_reconfigure(&mut h, Some(off), Some(cfg));
         h.tick(9002, 0, 1, &cfg);
         assert_eq!(h.view(&cfg, 9002).rest, None);
+    }
+
+    #[test]
+    fn off_view_keeps_cups() {
+        let mut h = Health::new(Saved {
+            cups: 9,
+            ..Saved::default()
+        });
+        // 总开关关着：不画，但杯数照带，预览的芽叶子数对，重新打开时页面不把杯数从 0 涨回来当成刚喝了一口
+        assert_eq!(
+            view_of(&h, None, 0),
+            View {
+                cups: 9,
+                ..View::default()
+            }
+        );
+        h.saved.cups = 3;
+        let cfg = Cfg {
+            rest: Some(3600),
+            away: 300,
+            water: None,
+        };
+        assert_eq!(view_of(&h, Some(cfg), 0).cups, 3);
     }
 
     #[test]
