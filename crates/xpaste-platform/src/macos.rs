@@ -97,6 +97,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
     fn CGEventSourceFlagsState(state_id: i32) -> u64;
+    fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
 }
 
 /// 回调：`code` 0 成功（`out` 为译文），1 缺语言包（`out` 为源语言代码），2 不支持，3 其他失败。
@@ -582,6 +583,32 @@ pub fn mouse_button_down() -> bool {
     // kCGEventSourceStateCombinedSessionState = 0，kCGMouseButtonLeft = 0
     // SAFETY: 纯查询，无指针参数
     unsafe { CGEventSourceButtonState(0, 0) != 0 }
+}
+
+/// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M30）
+pub fn idle_seconds() -> u64 {
+    // kCGEventSourceStateCombinedSessionState = 0，kCGAnyInputEventType = ~0
+    // SAFETY: 纯查询，无指针参数
+    let s = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    // 负数、NaN 一律当 0；f64 转 u64 向下取整
+    if s.is_finite() && s > 0.0 {
+        s as u64
+    } else {
+        0
+    }
+}
+
+/// 窗口不进截图、录屏、屏幕共享（尽力而为）：`sharingType = NSWindowSharingNone`（M30）。
+/// `ns_window` 是 NSWindow 指针，空指针什么都不做。必须在主线程调用（AppKit 窗口属性）。
+pub fn exclude_from_capture(ns_window: *mut c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    // SAFETY: 调用方保证指针是存活的 NSWindow 且在主线程；NSWindowSharingNone = 0
+    unsafe {
+        let w = &*(ns_window as *mut AnyObject);
+        let _: () = msg_send![w, setSharingType: 0usize];
+    }
 }
 
 /// 拖拽剪切板的 `changeCount`：拖文件、拖文字开始时系统往这块剪切板写内容，按下鼠标后它变了才是真在拖东西。
@@ -2048,6 +2075,11 @@ pub fn set_window_rect(_hwnd: isize, _x: i32, _y: i32, _cx: i32, _cy: i32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_seconds_is_sane() {
+        assert!(idle_seconds() < 365 * 24 * 3600);
+    }
 
     #[test]
     fn hardware_id_is_stable_uuid() {
