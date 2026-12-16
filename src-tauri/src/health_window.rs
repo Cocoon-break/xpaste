@@ -8,7 +8,8 @@
 //! 线程约定：`sync` 在 health 的 FLUSH 锁里调，`check` 在计时线程上调，都不能阻塞：窗口操作一律经
 //! `panel::on_main` 投递，不取 health 的 STATE 锁。显隐与摆放只在主线程上做（`apply`），`SHOWN`、`AT` 由它维护。
 //! 设置里的样式预览（`preview` / `preview_end`，设计 4.7）照同样的规矩：只投递，不取 STATE / FLUSH。
-//! 点浮层可能让它成为 key window（macOS 的 NSPanel 能拿键盘）：每次操作做完 `hand_back` 交还，也只投递。
+//! macOS 上浮层建好就改成永远成不了 key window（`never_key`，只在主线程上、`build` 里做）：点它键盘不动。
+//! `hand_back` 留着兜底（正常情况下浮层没拿键盘，交还什么都不做），也只投递。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -30,36 +31,35 @@ const TICK: Duration = Duration::from_millis(50);
 /// 视图变空后窗口再留这么久，让页面播完收起动画（潮水退下、呼吸光淡掉、浇水与“+1”、芽停 6 s 再缩回、水洼蒸发）
 const HIDE_GRACE: Duration = Duration::from_secs(8);
 
-/// 上一次 `sync` 收到的视图里窗口关心的那几样
+/// 上一次 `sync` 收到的视图里窗口关心的那几样。提醒只在到点时出来（M35 规则 4），有就是到点了
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Seen {
-    /// 有东西要画
-    drawn: bool,
-    /// 休息到点（over ≥ 0）
-    rest_due: bool,
-    /// 喝水牌子出来了
-    pill: bool,
+    rest: bool,
+    water: bool,
 }
 
 impl Seen {
     fn of(v: &View) -> Self {
         Seen {
-            drawn: v.rest.is_some() || v.water.is_some(),
-            rest_due: v.rest.is_some_and(|r| r.over >= 0),
-            pill: v.water.is_some_and(|w| w.pill),
+            rest: v.rest.is_some(),
+            water: v.water.is_some(),
         }
+    }
+
+    /// 有东西要画
+    fn drawn(self) -> bool {
+        self.rest || self.water
     }
 }
 
-/// 这次刚到点：休息 over 从 <0 变 ≥0，或喝水牌子从无到有
+/// 这次刚到点：休息或喝水从无到有
 fn due_edge(old: Seen, new: Seen) -> bool {
-    (new.rest_due && !old.rest_due) || (new.pill && !old.pill)
+    (new.rest && !old.rest) || (new.water && !old.water)
 }
 
 static LAST: Mutex<Seen> = Mutex::new(Seen {
-    drawn: false,
-    rest_due: false,
-    pill: false,
+    rest: false,
+    water: false,
 });
 /// 前台全屏、截图 / 录屏中：有东西要画也先藏（M35 规则 11）
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
@@ -203,7 +203,7 @@ pub fn preview_end(app: &AppHandle) {
     }
     log::info!("健康管家预览结束");
     on_main(app, |app| {
-        let drawn = lock(&LAST).drawn;
+        let drawn = lock(&LAST).drawn();
         apply(app, drawn, false);
         // 预览时点了浮层：键盘还给设置；预览期间被挡下的面板失焦（点了别的应用）这时补上（M35 规则 15）
         if give_back(app, true) != KeyBack::Panel {
@@ -237,7 +237,7 @@ fn key_back(has_key: bool, preview: bool, panel_up: bool) -> KeyBack {
 }
 
 /// 浮层上的一次操作做完了（点了牌子按钮、点了或拖完芽）：浮层被点成了 key window 的话交还键盘，
-/// 接着打字进原来的应用（M35 规则 12）。预览结束走 `preview_end`。只投递，不等。
+/// 接着打字进原来的应用（M35 规则 12）。macOS 上浮层已 `never_key`，这里只是兜底。预览结束走 `preview_end`。只投递，不等。
 pub fn hand_back(app: &AppHandle) {
     let preview = previewing();
     on_main(app, move |app| {
@@ -307,7 +307,7 @@ pub fn sync(app: &AppHandle, view: &View) {
         let new = Seen::of(view);
         let due = due_edge(*last, new);
         *last = new;
-        (new.drawn, due)
+        (new.drawn(), due)
     };
     on_main(app, move |app| apply(app, drawn, due));
 }
@@ -347,8 +347,8 @@ fn grace_due(scheduled: u64, now: u64) -> bool {
 /// 前台全屏只在有东西要画时查：刚要出现时当场查，之后每 2 轮（约 2 s）查一次（M35 规则 11）。
 pub fn check(app: &AppHandle, next: Option<&View>) {
     static ROUND: AtomicU32 = AtomicU32::new(0);
-    let was = lock(&LAST).drawn;
-    let will = next.map_or(was, |v| Seen::of(v).drawn);
+    let was = lock(&LAST).drawn();
+    let will = next.map_or(was, |v| Seen::of(v).drawn());
     let fs = if !will {
         false
     } else if !was || ROUND.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
@@ -417,14 +417,21 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
     #[cfg(target_os = "macos")]
     {
         use tauri_nspanel::ManagerExt;
-        if let Err(e) = crate::shot::to_overlay_panel(&w, 1) {
+        let panel = crate::shot::to_overlay_panel(&w, 1);
+        if let Err(e) = &panel {
             log::warn!("健康管家浮层转换 NSPanel 失败：{e}");
         } else if let Ok(p) = app.get_webview_panel(LABEL) {
-            // 点到的视图不要键盘就不成为 key window（M35 规则 12）；WKWebView 要不要没法在这里确认，拿了由 `hand_back` 交还
             p.set_becomes_key_only_if_needed(true);
         }
         match w.ns_window() {
-            Ok(p) => xpaste_platform::exclude_from_capture(p),
+            Ok(p) => {
+                xpaste_platform::exclude_from_capture(p);
+                // 点浮层不拿键盘（M35 规则 12）：becomesKeyOnlyIfNeeded 挡不住 WKWebView 要键盘，每点一次都成了 key，
+                // `give_back` 撤下再上屏就闪一下、打断浇水动画。要在转成 NSPanel 之后做（子类派生自它的类）
+                if panel.is_ok() {
+                    xpaste_platform::never_key(p);
+                }
+            }
             Err(e) => log::warn!("健康管家浮层取不到窗口：{e}"),
         }
     }
@@ -765,14 +772,17 @@ mod tests {
     }
     #[test]
     fn due_edge_only_on_rise() {
-        let due = Seen {
-            drawn: true,
-            rest_due: true,
-            pill: false,
+        let rest = Seen {
+            rest: true,
+            water: false,
         };
-        assert!(due_edge(Seen::default(), due));
-        assert!(!due_edge(due, due));
-        let pill = Seen { pill: true, ..due };
-        assert!(due_edge(due, pill));
+        assert!(due_edge(Seen::default(), rest));
+        assert!(!due_edge(rest, rest));
+        let both = Seen {
+            water: true,
+            ..rest
+        };
+        assert!(due_edge(rest, both));
+        assert!(!due_edge(both, rest));
     }
 }

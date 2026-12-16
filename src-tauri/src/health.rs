@@ -10,8 +10,7 @@ use std::time::Duration;
 use chrono::{Datelike, Local, TimeZone};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
-use xpaste_core::health::{Cfg, Health, PauseKind, Saved, View, pause_end};
-use xpaste_core::model::RestStyle;
+use xpaste_core::health::{Cfg, Health, PauseKind, REPEAT_SECS, Saved, View, pause_end};
 
 use crate::events::{HEALTH_VIEW, HealthPayload, emit_to};
 use crate::state::AppState;
@@ -106,14 +105,6 @@ fn mins(s: u64) -> u64 {
     s / 60
 }
 
-/// 呼吸样式到点前什么都不画（M35 规则 6）：水线阶段去掉，免得浮层空着挂 5 分钟、指针线程和前台全屏探测白跑
-fn styled(mut v: View, rest: RestStyle) -> View {
-    if rest == RestStyle::Breath && v.rest.is_some_and(|r| r.over < 0) {
-        v.rest = None;
-    }
-    v
-}
-
 /// 这一轮的视图；总开关关着时什么都不画，但杯数照带：设置里预览芽按它长叶子，
 /// 重新打开时页面看到的杯数不会从 0 涨上来，被当成刚喝了一口（M35 规则 7、15）
 fn view_of(h: &Health, cfg: Option<Cfg>, now: i64) -> View {
@@ -147,7 +138,7 @@ fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
         let s = state.settings();
         (s.health_rest_style, s.health_water_style)
     };
-    let view = styled(view_of(&st.h, cfg, now), rest_style);
+    let view = view_of(&st.h, cfg, now);
     let payload = HealthPayload {
         view,
         rest_style,
@@ -159,18 +150,14 @@ fn plan(app: &AppHandle, st: &mut State, cfg: Option<Cfg>) -> Out {
     let mut out = Out::default();
     if st.last.as_ref() != Some(&payload) {
         let old = st.last.as_ref().map(|p| &p.view);
-        // 到点只在 over 越过 0 时记；水线出现另记一行
-        let was = old.and_then(|v| v.rest).map(|r| r.over);
-        match (was, payload.view.rest) {
-            (w, Some(r)) if r.over >= 0 && w.is_none_or(|o| o < 0) => {
-                log::info!("休息提醒到点：已连续坐 {} 分钟", mins(r.sat));
-            }
-            (None, Some(_)) => log::info!("休息提醒水线出现"),
-            (Some(_), None) => log::info!("休息提醒收起"),
+        // 提醒只在到点时出来（M35 规则 4）：出现就是到点
+        match (old.and_then(|v| v.rest).is_some(), payload.view.rest) {
+            (false, Some(r)) => log::info!("休息提醒到点：已连续坐 {} 分钟", mins(r.sat)),
+            (true, None) => log::info!("休息提醒收起"),
             _ => {}
         }
         match (old.and_then(|v| v.water).is_some(), payload.view.water) {
-            (false, Some(w)) => log::info!("喝水提醒出现：距上次 {} 分钟", mins(w.since)),
+            (false, Some(w)) => log::info!("喝水提醒到点：距上次 {} 分钟", mins(w.since)),
             (true, None) => log::info!("喝水提醒收起"),
             _ => {}
         }
@@ -311,11 +298,14 @@ fn refresh_tray(app: &AppHandle) {
 }
 
 pub fn act(app: &AppHandle, a: Action) {
+    // 总开关关着时浮层上没有按钮可点；真来了也按正式的 10 分钟算
+    let c = cfg_of(app);
+    let repeat = |f: fn(&Cfg) -> u64| c.as_ref().map_or(REPEAT_SECS, f);
     with(app, |h, _| match a {
         Action::RestDone => h.rest_done(),
-        Action::RestSnooze => h.rest_snooze(),
+        Action::RestSnooze => h.rest_snooze(repeat(Cfg::rest_repeat)),
         Action::Drink => h.drink(),
-        Action::WaterSnooze => h.water_snooze(),
+        Action::WaterSnooze => h.water_snooze(repeat(Cfg::water_repeat)),
     });
 }
 
@@ -361,7 +351,6 @@ pub fn set_sprout_x(app: &AppHandle, x: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xpaste_core::health::RestView;
 
     fn tmp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("xpaste-health-{}-{name}", std::process::id()))
@@ -409,12 +398,15 @@ mod tests {
             rest: Some(3600),
             away: 300,
             water: None,
+            linger: 180,
+            short: false,
         };
         let mut h = Health::new(Saved::default());
-        for t in 0..4000 {
+        // 到点后 99 秒，还没到自动收起
+        for t in 0..3700 {
             h.tick(1000 + t, 0, 1, &cfg);
         }
-        assert!(h.view(&cfg, 5000).rest.is_some());
+        assert!(h.view(&cfg, 4700).rest.is_some());
         on_reconfigure(&mut h, Some(cfg), None);
         on_reconfigure(&mut h, None, Some(cfg));
         h.tick(5001, 0, 1, &cfg);
@@ -448,28 +440,9 @@ mod tests {
             rest: Some(3600),
             away: 300,
             water: None,
+            linger: 180,
+            short: false,
         };
         assert_eq!(view_of(&h, Some(cfg), 0).cups, 3);
-    }
-
-    #[test]
-    fn breath_lead_draws_nothing() {
-        let lead = View {
-            rest: Some(RestView {
-                sat: 3300,
-                over: -300,
-            }),
-            ..View::default()
-        };
-        // 呼吸到点前什么都不画：水线阶段不算有视图，浮层不显示
-        assert_eq!(styled(lead.clone(), RestStyle::Breath).rest, None);
-        // 涨潮到点前画水线
-        assert_eq!(styled(lead.clone(), RestStyle::Tide), lead);
-        // 到点后两种都画
-        let due = View {
-            rest: Some(RestView { sat: 3600, over: 0 }),
-            ..View::default()
-        };
-        assert_eq!(styled(due.clone(), RestStyle::Breath), due);
     }
 }

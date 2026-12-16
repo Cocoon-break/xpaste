@@ -265,6 +265,8 @@ pub struct Settings {
     /// 喝水提醒样式（M35 规则 7、8）
     #[serde(deserialize_with = "tolerant_default")]
     pub health_water_style: WaterStyle,
+    /// 提醒出来后没人理多久自动收起，分钟，1 | 3 | 5 | 10，默认 3（M35 规则 4）
+    pub health_linger_min: u32,
 }
 
 /// 搅拌机的配方：名字、提示词、是否在杯口显示；`builtin` 是自带配方的键名，自定义的为空
@@ -510,6 +512,7 @@ impl Default for Settings {
             health_water: true,
             health_water_min: 45,
             health_water_style: WaterStyle::default(),
+            health_linger_min: 3,
         }
     }
 }
@@ -1069,18 +1072,50 @@ impl Settings {
         if !(w >= 360.0 && h >= 400.0) {
             return fail("精简面板尺寸不能小于 360 × 400");
         }
-        if !matches!(self.health_rest_min, 30 | 45 | 60 | 90 | 120) {
+        // 开发构建多几个短间隔（设计 §8），报错文案只说正式的
+        let dev = cfg!(debug_assertions);
+        if !health_rest_minutes(dev).contains(&self.health_rest_min) {
             return fail("休息间隔只能是 30、45、60、90 或 120 分钟");
         }
-        if !matches!(self.health_away_min, 3 | 5 | 10) {
+        if !health_away_minutes(dev).contains(&self.health_away_min) {
             return fail("离开时长只能是 3、5 或 10 分钟");
         }
-        if !matches!(self.health_water_min, 30 | 45 | 60 | 90) {
+        if !health_water_minutes(dev).contains(&self.health_water_min) {
             return fail("喝水间隔只能是 30、45、60 或 90 分钟");
+        }
+        if !HEALTH_LINGER_MINUTES.contains(&self.health_linger_min) {
+            return fail("提醒停留时长只能是 1、3、5 或 10 分钟");
         }
         Ok(())
     }
 }
+
+/// 休息间隔可选的分钟数（M35 规则 4）；`dev` = 开发构建，多 1 / 2 / 5 分钟方便测（设计 §8）。
+/// 设置页的选项在 src/settings-form.ts 的 `healthMinutes`，两边一起改
+pub fn health_rest_minutes(dev: bool) -> &'static [u32] {
+    if dev {
+        &[1, 2, 5, 30, 45, 60, 90, 120]
+    } else {
+        &[30, 45, 60, 90, 120]
+    }
+}
+
+/// 离开多久算休息过（M35 规则 2）；开发构建多 1 分钟
+pub fn health_away_minutes(dev: bool) -> &'static [u32] {
+    if dev { &[1, 3, 5, 10] } else { &[3, 5, 10] }
+}
+
+/// 喝水间隔（M35 规则 4）；开发构建多 1 / 2 / 5 分钟
+pub fn health_water_minutes(dev: bool) -> &'static [u32] {
+    if dev {
+        &[1, 2, 5, 30, 45, 60, 90]
+    } else {
+        &[30, 45, 60, 90]
+    }
+}
+
+/// 没人理多久收起（M35 规则 4）
+pub const HEALTH_LINGER_MINUTES: [u32; 4] = [1, 3, 5, 10];
 
 /// 剪切板里一个 item 的一种格式的原始数据。
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1929,6 +1964,7 @@ mod tests {
             (d.health_rest_min, d.health_away_min, d.health_water_min),
             (60, 5, 45)
         );
+        assert_eq!(d.health_linger_min, 3);
         assert_eq!(
             (d.health_rest_style, d.health_water_style),
             (RestStyle::Tide, WaterStyle::Sprout)
@@ -1966,7 +2002,7 @@ mod tests {
                 .is_ok()
             );
         }
-        for m in [0, 1, 4, 15] {
+        for m in [0, 2, 4, 15] {
             assert_eq!(
                 invalid(&Settings {
                     health_away_min: m,
@@ -1994,6 +2030,53 @@ mod tests {
                 "喝水间隔只能是 30、45、60 或 90 分钟"
             );
         }
+    }
+
+    #[test]
+    fn validate_health_linger() {
+        for m in [1, 3, 5, 10] {
+            assert!(
+                Settings {
+                    health_linger_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 2, 4, 15] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_linger_min: m,
+                    ..Default::default()
+                }),
+                "提醒停留时长只能是 1、3、5 或 10 分钟"
+            );
+        }
+    }
+
+    /// 可选分钟数：开发构建多几个短的（设计 §8）；和 src/settings-form.test.ts 的 healthMinutes 对照着改
+    #[test]
+    fn health_minute_sets() {
+        assert_eq!(health_rest_minutes(false), [30, 45, 60, 90, 120]);
+        assert_eq!(health_rest_minutes(true), [1, 2, 5, 30, 45, 60, 90, 120]);
+        assert_eq!(health_away_minutes(false), [3, 5, 10]);
+        assert_eq!(health_away_minutes(true), [1, 3, 5, 10]);
+        assert_eq!(health_water_minutes(false), [30, 45, 60, 90]);
+        assert_eq!(health_water_minutes(true), [1, 2, 5, 30, 45, 60, 90]);
+        assert_eq!(HEALTH_LINGER_MINUTES, [1, 3, 5, 10]);
+    }
+
+    /// 短间隔只在开发构建里放行（测试就是开发构建）
+    #[test]
+    fn validate_dev_short_minutes() {
+        let s = Settings {
+            health_rest_min: 1,
+            health_away_min: 1,
+            health_water_min: 2,
+            ..Default::default()
+        };
+        assert_eq!(s.validate().is_ok(), cfg!(debug_assertions));
     }
 
     #[test]

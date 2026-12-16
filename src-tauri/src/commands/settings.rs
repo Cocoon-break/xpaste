@@ -231,6 +231,10 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
             old.health_water_style != new.health_water_style,
         ),
         (
+            "healthLingerMin",
+            old.health_linger_min != new.health_linger_min,
+        ),
+        (
             "beltBackHotkey",
             old.belt_back_hotkey != new.belt_back_hotkey,
         ),
@@ -884,6 +888,10 @@ mod tests {
         let mut pin = old.clone();
         pin.line_pinned = true;
         assert_eq!(changed_fields(&old, &pin), ["linePinned"]);
+        // 改“没人理多久收起”要叫醒健康管家线程（以 health 开头）
+        let mut linger = old.clone();
+        linger.health_linger_min = 10;
+        assert_eq!(changed_fields(&old, &linger), ["healthLingerMin"]);
         let new = Settings {
             hotkey: "Alt+Space".into(),
             update_check: false,
