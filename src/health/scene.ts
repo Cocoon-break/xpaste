@@ -8,6 +8,7 @@ import type { HealthPayload, HealthView, RestStyle, WaterStyle } from '../api/ty
 import {
   blooms, breathRound, overAt, type Pending, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, sproutPx, stale, tideLevel,
 } from './draw.ts';
+import { type Bounds, Pond } from './fish.ts';
 
 type Rgb = number[];
 const P = Math.PI;
@@ -113,12 +114,16 @@ let vt = 0;
 const bubbles = Array.from({ length: 22 }, () => ({ x: Math.random(), y: Math.random(), s: 0.4 + Math.random() * 0.8, r: 1 + Math.random() * 2.2 }));
 const waveY = (x: number, base: number, amp: number, ph: number) =>
   base + amp * (0.62 * Math.sin(x * 0.0055 + T * 0.8 + ph) + 0.38 * Math.sin(x * 0.0165 - T * 1.5 + ph * 2));
+/** 水里的鱼（M35 规则 5）：潮位到 25%、40% 游进来，退潮时往下游、淡掉；水面就是浪尖那条线 */
+const pond = new Pond((Math.random() * 2 ** 31) | 0);
+let tideAmp = 0;
+const tideB: Bounds = { w: 0, h: 0, level: 0, leaving: false, surface: (x) => waveY(x, H * (1 - vt), tideAmp, 0) };
 function drawTide(dt: number) {
   const now = performance.now();
   const tg = view.rest ? tideLevel(overAt(view.rest.over, tick.rest.ticking, now - tick.rest.at), view.rest.linger) : 0;
   vt = tg > vt ? Math.min(tg, vt + dt * 0.08) : Math.max(tg, vt - dt * 0.16);
   if (vt !== tg) busy = true;
-  if (vt < 0.0008) return;
+  if (vt < 0.0008) { pond.clear(); return; }
   drawn = true;
   const c = dark() ? [64, 168, 200] : [14, 127, 163];
   const crest = dark() ? [150, 215, 235] : [14, 127, 163];
@@ -130,6 +135,12 @@ function drawTide(dt: number) {
     ctx.lineTo(W, H); ctx.closePath();
     const g = ctx.createLinearGradient(0, level - 12, 0, H);
     g.addColorStop(0, rgba(c, a0)); g.addColorStop(1, rgba(c, a1)); ctx.fillStyle = g; ctx.fill();
+  }
+  // 鱼：在水里、浪尖下面；减少动态效果时没有。潮位往下退（不是两次视图间的小抖动）就算退潮
+  if (env.reduce) pond.clear();
+  else {
+    Object.assign(tideB, { w: W, h: H, level: vt, leaving: tg < vt - 0.01 }); tideAmp = amp;
+    pond.update(dt, tideB); pond.draw(ctx, tideB, dark(), c);
   }
   // 浪尖一条亮线
   ctx.beginPath();
@@ -460,7 +471,7 @@ let drawn = false, busy = false;
 export function frame(dt: number): { drawn: boolean; busy: boolean } {
   T += dt; drawn = false; busy = false;
   ctx.clearRect(0, 0, W, H);
-  if (restStyle === 'tide') drawTide(dt); else vt = 0;
+  if (restStyle === 'tide') drawTide(dt); else { vt = 0; pond.clear(); }
   drawBreath(dt); restPill();
   if (waterStyle === 'drop') drawDrop(dt); else { puddles = []; hide($('hitDrop')); hide($('hitPuddle')); }
   if (waterStyle === 'sprout') drawSprout(dt); else { rise = 0; hide($('hitPlant')); }
