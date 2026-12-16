@@ -16,6 +16,11 @@ const TIDE_FULL = 2400;
 export const tideLevel = (over: number, linger: number): number =>
   over < 0 ? 0 : 0.012 + 0.55 * Math.min(1, over / linger);
 
+/** 两次视图之间（后端每秒发一次）按真实时间往前推这次出现被看到的秒数，最多推 1 秒，免得潮水、芽一秒一跳。
+ * `ticking`：上一次视图里它确实在走（比再上一次大）；人走开、屏幕睡着时它停着，就不推（M35 规则 5、7） */
+export const overAt = (over: number, ticking: boolean, msSince: number): number =>
+  ticking ? over + Math.min(1, Math.max(0, msSince) / 1000) : over;
+
 /** 第几轮呼吸引导：到点算第 0 轮，之后每 repeat 一轮；没到点为 -1（M35 规则 6） */
 export const breathRound = (over: number, repeat: number): number => (over < 0 ? -1 : Math.floor(over / repeat));
 

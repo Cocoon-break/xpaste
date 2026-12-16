@@ -6,7 +6,7 @@
 // 杯数变多 → 浇水、飘字；东西没了（处理了、“10 分钟后”、没人理自动收起）→ 退潮、光淡掉、芽缩回、水洼蒸发。
 import type { HealthPayload, HealthView, RestStyle, WaterStyle } from '../api/types.ts';
 import {
-  blooms, breathRound, type Pending, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, sproutPx, stale, tideLevel,
+  blooms, breathRound, overAt, type Pending, clamp, droop, dropRadius, dropRange, ease, easeOut, fmtDur, leaves, lerp, puddleDrops, sproutPx, stale, tideLevel,
 } from './draw.ts';
 
 type Rgb = number[];
@@ -51,13 +51,18 @@ let cups = 0;
 let pending: Pending = null;
 /** 最近一次喝水提醒被看到了多久（over，从这次出现算）；视图没了也留着，芽缩回去时照着画 */
 const water = { over: 0, linger: 180, repeat: 600 };
+/** 收到 over 的时刻、它是不是在走：画的时候用 `overAt` 在两次视图之间连续往前推 */
+const tick = { rest: { at: 0, ticking: false }, water: { at: 0, ticking: false } };
 
 export const current = () => view;
 
 export function apply(p: HealthPayload) {
   const v = p.view;
-  if (stale(pending, v.cups, performance.now())) return;
+  const now = performance.now();
+  if (stale(pending, v.cups, now)) return;
   pending = null;
+  tick.rest = { at: now, ticking: !!v.rest && !!view.rest && v.rest.over > view.rest.over };
+  tick.water = { at: now, ticking: !!v.water && !!view.water && v.water.over > view.water.over };
   const styleChanged = !first && p.waterStyle !== waterStyle;
   if (styleChanged) { pd = 0; pv = 0; puddles = []; D.phase = 'grow'; }
   const restChanged = p.restStyle !== restStyle;
@@ -109,7 +114,8 @@ const bubbles = Array.from({ length: 22 }, () => ({ x: Math.random(), y: Math.ra
 const waveY = (x: number, base: number, amp: number, ph: number) =>
   base + amp * (0.62 * Math.sin(x * 0.0055 + T * 0.8 + ph) + 0.38 * Math.sin(x * 0.0165 - T * 1.5 + ph * 2));
 function drawTide(dt: number) {
-  const tg = view.rest ? tideLevel(view.rest.over, view.rest.linger) : 0;
+  const now = performance.now();
+  const tg = view.rest ? tideLevel(overAt(view.rest.over, tick.rest.ticking, now - tick.rest.at), view.rest.linger) : 0;
   vt = tg > vt ? Math.min(tg, vt + dt * 0.08) : Math.max(tg, vt - dt * 0.16);
   if (vt !== tg) busy = true;
   if (vt < 0.0008) return;
@@ -351,7 +357,7 @@ export const plant = {
 };
 function drawSprout(dt: number) {
   const el = $('waterPill'), hp = $('hitPlant');
-  const tg = droop(water.over, water.linger);
+  const tg = droop(overAt(water.over, !!view.water && tick.water.ticking, performance.now() - tick.water.at), water.linger);
   // 弹簧：浇水后挺起来有一点回弹；分小步积分，10 fps 时也稳
   if (env.reduce) { pd = tg; pv = 0; } else for (let s = dt; s > 0; s -= 1 / 60) {
     const h = Math.min(s, 1 / 60); pv += (90 * (tg - pd) - 11 * pv) * h; pd += pv * h;
