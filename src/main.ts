@@ -45,7 +45,7 @@ import {
 } from './format';
 import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, isDoubleTap, tapStep, type Tap } from './hotkey';
 import { keyAction } from './keymap';
-import { alfredHead, alfredNote, copyVerb, escHint, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
+import { alfredHead, alfredNote, copyVerb, escHint, keepHelp, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
 import { ocrLabel, ocrProgressLabel, snippetHTML } from './ocr-label';
 import { searchGate } from './search-gate';
 import { autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form';
@@ -3226,6 +3226,7 @@ function openSettings() {
   clearTimeout(closeTimer);
   if (!dlg.open) dlgReturn = document.activeElement as HTMLElement | null;
   clearNote.textContent = keptNote(memeOn());
+  $('#keepHelp').textContent = keepHelp(memeOn());
   logNote.textContent = LOG_NOTE;
   snipNote.textContent = SNIP_NOTE;
   const hasSnip = counts(S.records, favMin()).snip > 0;
@@ -3560,7 +3561,8 @@ function syncSnipKw() {
   snipAutoNote.className = note.warn ? 'warn2' : '';
   snipAutoNote.innerHTML = note.html;
 }
-async function openSnippet(mode: SnipMode, id?: number) {
+// via：从哪儿打开的，只记日志（排查“片段消失”）
+async function openSnippet(mode: SnipMode, id?: number, via = '?') {
   if (snipDlg.classList.contains('is-shown')) return;
   const r = id === undefined ? undefined : S.records.get(id);
   if (mode !== 'new' && (!r || S.removing.has(r.id) || isMeme(r) || isSnip(r) !== (mode === 'edit'))) return;
@@ -3613,6 +3615,7 @@ async function openSnippet(mode: SnipMode, id?: number) {
   snipDlg.classList.add('is-shown');
   snipNameIn.focus();
   snipNameIn.select();
+  void info(`片段对话框 打开 mode=${mode} id=${r?.id ?? '-'} via=${via}`);
 }
 function closeSnippet() {
   snipDlg.classList.remove('is-shown');
@@ -3723,7 +3726,7 @@ async function submitSnippet() {
     toast(mode === 'edit' ? '片段已更新' : `${mode === 'new' ? '已新建' : '已存为'}片段“${name}”，${find}`, { icon: 'snip' });
   }
 }
-$('#stNewSnip').addEventListener('click', () => void openSnippet('new'));
+$('#stNewSnip').addEventListener('click', () => void openSnippet('new', undefined, 'settings'));
 // 片段备份（M25 规则 11）：系统的保存 / 打开窗口会抢走面板的焦点，期间失焦不隐藏（同选文件夹）；结果写在这一行里
 const snipIoNote = $('#snipIoNote'), snipExportBtn = $<HTMLButtonElement>('#snipExportBtn');
 const SNIP_IO_NOTE = snipIoNote.textContent!;
@@ -4010,6 +4013,8 @@ const shown = (t0: number | null, trigger?: PanelShown['trigger']) => {
   // 空查询同步完成，runSearch 里已按当前宽度与时刻重绘频谱；这里只让光束直接落位、不滑
   runSearch('');
   paintSpectrumSel(false);
+  // 排查“片段消失”：与后端每小时记的“片段 库里 N 个”对照，少了就是面板这边丢了
+  if (trigger === 'snippets') void info(`片段 面板里 ${counts(S.records, favMin()).snip} 个`);
   // 引导没结束就被隐藏过：从当前步继续
   openOnboard();
   if (t0 !== null) {
@@ -4151,14 +4156,14 @@ document.addEventListener('keydown', (e) => {
     case 'hide': return hide();
     case 'settings': return openSettings();
     // 片段（M25 规则 5、6）
-    case 'saveSnippet': return void (sel !== null && openSnippet('save', sel));
-    case 'editSnippet': return void (sel !== null && openSnippet('edit', sel));
+    case 'saveSnippet': return void (sel !== null && openSnippet('save', sel, 'key'));
+    case 'editSnippet': return void (sel !== null && openSnippet('edit', sel, 'key'));
     case 'makeMeme': return makeMeme(sel);
     case 'editMeme': return void (sel !== null && editMeme(sel));
     case 'editText': return void (sel !== null && editText(sel));
     case 'editNone': return toast('这条改不了字');
     case 'cell': return memeStep(a.d > 0 ? 'ArrowRight' : 'ArrowLeft');
-    case 'newSnippet': return void openSnippet('new');
+    case 'newSnippet': return void openSnippet('new', undefined, 'key');
     case 'translate': return void (sel !== null && doTranslate(sel));
     // 精简模式（M27 规则 7–9）
     case 'peek': return setPeek(win.dataset.peek !== 'true');
@@ -4536,7 +4541,7 @@ list.addEventListener('click', (e) => {
     q.focus();
     return;
   }
-  if (t.closest('[data-act="new"]')) return void openSnippet('new');
+  if (t.closest('[data-act="new"]')) return void openSnippet('new', undefined, 'list');
   const id = itemOf(e);
   if (id === null) return;
   const qa = t.closest<HTMLElement>('[data-qa]')?.dataset.qa;
@@ -4554,7 +4559,7 @@ list.addEventListener('click', (e) => {
   if (compact() && e.detail < 2) copyRecord(id);
   if (qa === 'copy') copyRecord(id);
   if (qa === 'pin') togglePin(id, true);
-  if (qa === 'edit') void openSnippet('edit', id);
+  if (qa === 'edit') void openSnippet('edit', id, 'row');
   if (qa === 'hang') hangRecord(id);
   if (qa === 'belt') putOnBelt(id, group);
   if (qa === 'mixer') putInMixer(id, group);
@@ -4562,7 +4567,7 @@ list.addEventListener('click', (e) => {
   if (qa === 'editText') editText(id);
 });
 // 吸顶栏在列表外，上面的列表委托收不到它的点击（空列表里的同名按钮仍走上面）
-$('#newSnipBtn').addEventListener('click', () => openSnippet('new'));
+$('#newSnipBtn').addEventListener('click', () => openSnippet('new', undefined, 'bar'));
 list.addEventListener('dblclick', (e) => {
   const id = itemOf(e);
   if (id !== null && !compact() && !(e.target as Element).closest('[data-qa]')) copyRecord(id);
@@ -4847,8 +4852,8 @@ $('#logBtn').addEventListener('click', () => void exportLogs().then(
   (e) => (logNote.textContent = `导出失败：${(e as AppError).message}`),
 ));
 delBtn.addEventListener('click', () => (S.multi.size >= 2 ? remove([...S.multi]) : S.sel !== null && remove([S.sel])));
-saveSnipBtn.addEventListener('click', () => S.sel !== null && void openSnippet('save', S.sel));
-editSnipBtn.addEventListener('click', () => S.sel !== null && void openSnippet('edit', S.sel));
+saveSnipBtn.addEventListener('click', () => S.sel !== null && void openSnippet('save', S.sel, 'preview'));
+editSnipBtn.addEventListener('click', () => S.sel !== null && void openSnippet('edit', S.sel, 'preview'));
 menu.addEventListener('click', (e) => {
   if (!menuOpen()) return;
   const m = (e.target as Element).closest<HTMLElement>('[data-m]')?.dataset.m;
@@ -4860,8 +4865,8 @@ menu.addEventListener('click', (e) => {
   if (m === 'peek') setPeek(true);
   if (m === 'pin') togglePin(id, mouse);
   if (m === 'open') openFromMenu(id);
-  if (m === 'saveSnippet') void openSnippet('save', id);
-  if (m === 'editSnippet') void openSnippet('edit', id);
+  if (m === 'saveSnippet') void openSnippet('save', id, 'menu');
+  if (m === 'editSnippet') void openSnippet('edit', id, 'menu');
   if (m === 'translate') doTranslate(id);
   if (m === 'editText') editText(id);
   if (m === 'pinScreen') pinScreen(id);

@@ -190,11 +190,12 @@ pub fn import_snippets(
     let file = parse_file(&bytes)?;
     let r = create_planned(&app, &state, &file.snippets)?;
     log::info!(
-        "导入片段 {} 个，跳过 {} 个已有，{} 个不合规，{} 个关键词被清空",
+        "导入片段 {} 个，跳过 {} 个已有，{} 个不合规，{} 个关键词被清空（其中不合规 {} 个，其余重名）",
         r.imported,
         r.skipped,
         r.invalid,
-        r.cleared.len()
+        r.cleared.len(),
+        r.invalid_keywords
     );
     Ok(r)
 }
@@ -315,10 +316,11 @@ pub fn alfred_import(
     };
     let r = create_planned(&app, &state, &items)?;
     log::info!(
-        "alfred 导入 imported={} skipped={} cleared={} invalid={}",
+        "alfred 导入 imported={} skipped={} cleared={} invalid_keywords={} invalid={}",
         r.imported,
         r.skipped,
         r.cleared.len(),
+        r.invalid_keywords,
         r.invalid
     );
     Ok(r)

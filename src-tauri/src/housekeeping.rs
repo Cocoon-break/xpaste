@@ -53,6 +53,11 @@ fn prune(app: &AppHandle) {
         }
         Err(e) => log::warn!("保留时长清理失败：{e}"),
     }
+    // 排查“片段消失”：库里的片段数随时间应只因用户新建、删除而变
+    match state.store().count_snippets() {
+        Ok(n) => log::info!("片段 库里 {n} 个"),
+        Err(e) => log::warn!("片段计数失败：{e}"),
+    }
 }
 
 /// 起不来时只记日志，返回起来了没有
