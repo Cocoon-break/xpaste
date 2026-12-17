@@ -45,8 +45,16 @@ function floatText(x: number, y: number, text: string) {
   place(f, x, y); $('hits').appendChild(f); setTimeout(() => f.remove(), 1900);
 }
 
+/** 窗口尺寸、DPR 变了（也包括浮层跟光标换到别的屏，M35 规则 10）：潮位本来就按比例、芽按 sproutX 比例重摆，
+ * 鱼、水洼、涟漪按比例挪进新范围；能点的矩形由下一帧报 */
 export function resize() {
-  const d = devicePixelRatio || 1; W = innerWidth; H = innerHeight;
+  const d = devicePixelRatio || 1, kx = W ? innerWidth / W : 1, ky = H ? innerHeight / H : 1;
+  W = innerWidth; H = innerHeight;
+  if (kx !== 1 || ky !== 1) {
+    pond.fit(kx, ky);
+    for (const p of puddles) p.x *= kx;
+    for (const g of rings) g.x *= kx;
+  }
   // 改尺寸会清空画布，上一帧记下的块也就不用清了
   sharp.cv.width = W * d; sharp.cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
   soft.cv.width = W; soft.cv.height = H;

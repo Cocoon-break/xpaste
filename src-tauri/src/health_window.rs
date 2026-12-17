@@ -6,14 +6,14 @@
 //! 再改这几份指针循环里的任一处（或加第五个）时把它们合并成一个。
 //!
 //! 线程约定：`sync` 在 health 的 FLUSH 锁里调，`check` 在计时线程上调，都不能阻塞：窗口操作一律经
-//! `panel::on_main` 投递，不取 health 的 STATE 锁。显隐与摆放只在主线程上做（`apply`），`SHOWN`、`AT` 由它维护。
+//! `panel::on_main` 投递，不取 health 的 STATE 锁。显隐与摆放只在主线程上做（`apply`），`SHOWN`、`AT`、`AWAY` 由它维护；显示着时跟光标换屏（M35 规则 10）也在这里，靠视图每秒变一次带着走，不另起线程。
 //! 设置里的样式预览（`preview` / `preview_end`，设计 4.7）照同样的规矩：只投递，不取 STATE / FLUSH。
 //! macOS 上浮层建好就改成永远成不了 key window（`never_key`，只在主线程上、`build` 里做）：点它键盘不动。
 //! `hand_back` 留着兜底（正常情况下浮层没拿键盘，交还什么都不做），也只投递。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -31,36 +31,13 @@ const TICK: Duration = Duration::from_millis(50);
 /// 视图变空后窗口再留这么久，让页面播完收起动画（潮水退下、呼吸光淡掉、浇水与“+1”、芽停 6 s 再缩回、水洼蒸发）
 const HIDE_GRACE: Duration = Duration::from_secs(8);
 
-/// 上一次 `sync` 收到的视图里窗口关心的那几样。提醒只在到点时出来（M35 规则 4），有就是到点了
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Seen {
-    rest: bool,
-    water: bool,
+/// 视图里有东西要画。提醒只在到点时出来（M35 规则 4），有就是到点了
+fn drawn(v: &View) -> bool {
+    v.rest.is_some() || v.water.is_some()
 }
 
-impl Seen {
-    fn of(v: &View) -> Self {
-        Seen {
-            rest: v.rest.is_some(),
-            water: v.water.is_some(),
-        }
-    }
-
-    /// 有东西要画
-    fn drawn(self) -> bool {
-        self.rest || self.water
-    }
-}
-
-/// 这次刚到点：休息或喝水从无到有
-fn due_edge(old: Seen, new: Seen) -> bool {
-    (new.rest && !old.rest) || (new.water && !old.water)
-}
-
-static LAST: Mutex<Seen> = Mutex::new(Seen {
-    rest: false,
-    water: false,
-});
+/// 上一次 `sync` 收到的视图有没有东西要画
+static DRAWN: AtomicBool = AtomicBool::new(false);
 /// 前台全屏、截图 / 录屏中：有东西要画也先藏（M35 规则 11）
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static CAPTURE: AtomicBool = AtomicBool::new(false);
@@ -71,20 +48,10 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static GEN: AtomicU64 = AtomicU64::new(0);
 /// 每次定显隐（`apply`）加一：延时收起到点时看一眼，之后又定过就作废
 static GRACE: AtomicU64 = AtomicU64::new(0);
-/// 正画在哪块屏：显示器左上角（物理像素，认屏用）和它的可用区域（逻辑像素）；收起（没东西画）后为 None，下次跟光标
+/// 正画在哪块屏：显示器左上角（物理像素，认屏用）和它的可用区域（逻辑像素）；只在显示着时有意义，重新显示时跟光标
 static AT: Mutex<Option<((i32, i32), Rect)>> = Mutex::new(None);
-/// 这一次出现（从显示到真正收起、忘掉画在哪块屏）里，到点跟光标换屏做过没有（M35 规则 10）
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Follow {
-    /// 还没到过点
-    #[default]
-    Wait,
-    /// 第一次到点时窗口藏着（前台全屏、截图录屏、预览中）：重新显示时再跟
-    Pending,
-    /// 跟过了：之后再到点（另一种提醒到点、牌子“10 分钟后”后回来）不再换屏
-    Done,
-}
-static FOLLOW: Mutex<Follow> = Mutex::new(Follow::Wait);
+/// 显示着时光标从什么时候起待在别的哪块屏上（显示器左上角，物理像素），没有为 None（M35 规则 10，`pick_screen`）
+static AWAY: Mutex<Option<((i32, i32), Instant)>> = Mutex::new(None);
 /// 窗口左上角和换成逻辑像素要除的系数，在 `pointer_position` 的坐标空间里（同 mixer_window）
 static FRAME: Mutex<((f64, f64), f64)> = Mutex::new(((0.0, 0.0), 1.0));
 /// 页面报的能点的矩形（窗口内逻辑像素）
@@ -116,28 +83,39 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 这次要不要跟光标换屏（`showing`：这次是按真实视图显示，不藏、不在预览）。一次出现里只在第一次到点时跟，
-/// 到点时藏着就留到重新显示时（M35 规则 10：之后不再跟着光标换屏，后出现的跟着先出现的）
-fn follow(state: Follow, due: bool, showing: bool) -> (Follow, bool) {
-    match (state, due || state == Follow::Pending, showing) {
-        (Follow::Done, _, _) => (Follow::Done, false),
-        (_, true, true) => (Follow::Done, true),
-        (_, true, false) => (Follow::Pending, false),
-        (s, false, _) => (s, false),
+/// 光标在别的屏上待满这么久才跟过去（M35 规则 10），划过屏幕边缘不来回跳。`apply` 约每秒一次（视图每秒变），实际 1–2 s
+const FOLLOW_AFTER: Duration = Duration::from_secs(1);
+
+/// 选哪块屏（M35 规则 10，设计 4.6、4.7）。`panel`：预览时设置所在那块，摆在那儿不跟光标；
+/// `current`：正画的那块（没在显示为 None）。刚要显示、或正画的那块拔掉了 → 光标那块；
+/// 显示着、光标在别的屏上待满 `FOLLOW_AFTER` → 跟过去；否则不动。
+/// `away`：光标从什么时候起待在哪块别的屏上，返回新的（换了一块、回到正画的那块都从头算）
+pub fn pick_screen(
+    current: Option<usize>,
+    screens: usize,
+    cursor: usize,
+    panel: Option<usize>,
+    away: Option<(usize, Instant)>,
+    now: Instant,
+) -> (usize, Option<(usize, Instant)>) {
+    if let Some(p) = panel {
+        return (p, None);
     }
-}
-
-/// 收起了（没东西画）：忘掉画在哪块屏，下次出现跟光标，到点跟光标也重新算
-fn forget_screen() {
-    *lock(&AT) = None;
-    *lock(&FOLLOW) = Follow::Wait;
-}
-
-/// 选哪块屏：当前那块不在了 → 光标那块；这次出现第一次到点（`follow`）且光标在别的屏 → 光标那块；否则不动（M35 规则 10，设计 4 “只在一块屏上”）
-pub fn pick_screen(current: Option<usize>, screens: usize, cursor: usize, due_edge: bool) -> usize {
-    match current {
-        Some(c) if c < screens && !(due_edge && c != cursor) => c,
-        _ => cursor,
+    let c = match current {
+        Some(c) if c < screens => c,
+        _ => return (cursor, None),
+    };
+    if c == cursor {
+        return (c, None);
+    }
+    let since = match away {
+        Some((s, t)) if s == cursor => t,
+        _ => now,
+    };
+    if now.saturating_duration_since(since) >= FOLLOW_AFTER {
+        (cursor, None)
+    } else {
+        (c, Some((cursor, since)))
     }
 }
 
@@ -164,7 +142,7 @@ pub fn preview(app: &AppHandle, kind: PreviewKind, style: String) {
         // 截图开始时 `hide_now` 把 CAPTURE 设上，平时由计时线程的 `check` 清掉；总开关关着时计时线程停着不跑，
         // 截过一次图后 CAPTURE 一直是 true，预览就永远出不来。这里当场重算一次（两个都只取各自的短锁，主线程上能调）
         CAPTURE.store(capturing(app), Ordering::SeqCst);
-        apply(app, true, false);
+        apply(app, true);
         emit_to(app, LABEL, HEALTH_PREVIEW, p);
     });
     let a = app.clone();
@@ -203,8 +181,8 @@ pub fn preview_end(app: &AppHandle) {
     }
     log::info!("健康管家预览结束");
     on_main(app, |app| {
-        let drawn = lock(&LAST).drawn();
-        apply(app, drawn, false);
+        let drawn = DRAWN.load(Ordering::SeqCst);
+        apply(app, drawn);
         // 预览时点了浮层：键盘还给设置；预览期间被挡下的面板失焦（点了别的应用）这时补上（M35 规则 15）
         if give_back(app, true) != KeyBack::Panel {
             crate::panel::hide_if_unfocused(app);
@@ -302,18 +280,13 @@ pub fn set_hits(rects: Vec<[f64; 4]>) {
 
 /// 视图变了（health 的 FLUSH 锁里调）：有东西要画且不该藏 → 显示；否则隐藏。只投递，不等。
 pub fn sync(app: &AppHandle, view: &View) {
-    let (drawn, due) = {
-        let mut last = lock(&LAST);
-        let new = Seen::of(view);
-        let due = due_edge(*last, new);
-        *last = new;
-        (new.drawn(), due)
-    };
-    on_main(app, move |app| apply(app, drawn, due));
+    let drawn = drawn(view);
+    DRAWN.store(drawn, Ordering::SeqCst);
+    on_main(app, move |app| apply(app, drawn));
 }
 
 /// 该藏的条件（前台全屏, 截图录屏）从 `old` 变成 `new`：要按哪个“有没有东西画”重新定显隐，没变为 None。
-/// 按这一轮要发的视图 `will` 算：`check` 在 flush 之前调，`LAST` 此刻还是上一轮的，按它会在全屏应用上闪一下
+/// 按这一轮要发的视图 `will` 算：`check` 在 flush 之前调，`DRAWN` 此刻还是上一轮的，按它会在全屏应用上闪一下
 fn redo(old: (bool, bool), new: (bool, bool), will: bool) -> Option<bool> {
     (old != new).then_some(will)
 }
@@ -347,8 +320,8 @@ fn grace_due(scheduled: u64, now: u64) -> bool {
 /// 前台全屏只在有东西要画时查：刚要出现时当场查，之后每 2 轮（约 2 s）查一次（M35 规则 11）。
 pub fn check(app: &AppHandle, next: Option<&View>) {
     static ROUND: AtomicU32 = AtomicU32::new(0);
-    let was = lock(&LAST).drawn();
-    let will = next.map_or(was, |v| Seen::of(v).drawn());
+    let was = DRAWN.load(Ordering::SeqCst);
+    let will = next.map_or(was, drawn);
     let fs = if !will {
         false
     } else if !was || ROUND.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
@@ -365,7 +338,7 @@ pub fn check(app: &AppHandle, next: Option<&View>) {
         log::info!("健康管家 前台全屏 {fs}");
     }
     if let Some(drawn) = redo(old, (fs, cap), will) {
-        on_main(app, move |app| apply(app, drawn, false));
+        on_main(app, move |app| apply(app, drawn));
     }
 }
 
@@ -451,7 +424,7 @@ fn build(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 /// 定显隐、选屏、摆放。主线程调用。
-fn apply(app: &AppHandle, drawn: bool, due: bool) {
+fn apply(app: &AppHandle, drawn: bool) {
     let g = GRACE.fetch_add(1, Ordering::SeqCst) + 1;
     let preview = lock(&PREVIEW).is_some();
     let (drawn, suppressed) = with_preview(
@@ -461,32 +434,21 @@ fn apply(app: &AppHandle, drawn: bool, due: bool) {
         preview,
     );
     let how = hide_how(SHOWN.load(Ordering::SeqCst), drawn, suppressed);
-    let due = {
-        let mut f = lock(&FOLLOW);
-        let (next, go) = follow(*f, due, how == Hide::No && !preview);
-        *f = next;
-        go
-    };
     match how {
         Hide::No => {}
-        Hide::Now => {
-            if !drawn {
-                forget_screen();
-            }
-            return hide(app);
-        }
+        Hide::Now => return hide(app),
         Hide::Later => return hide_later(app, g),
     }
     let Some(w) = app.get_webview_window(LABEL).or_else(|| build(app)) else {
         return;
     };
-    if let Err(e) = show(app, &w, due, preview) {
+    if let Err(e) = show(app, &w, preview) {
         log::warn!("显示健康管家浮层失败：{e}");
     }
 }
 
 /// 过 `HIDE_GRACE` 再藏（期间点击穿透、指针线程照旧，页面还报着的地方能点）。不在主线程上等：起个线程睡，到点投递。
-/// 期间又定过显隐（新视图、该藏）就作废；藏的时候忘掉画在哪块屏，下次跟光标
+/// 期间又定过显隐（新视图、该藏）就作废
 fn hide_later(app: &AppHandle, g: u64) {
     let a = app.clone();
     let spawned = std::thread::Builder::new()
@@ -495,14 +457,12 @@ fn hide_later(app: &AppHandle, g: u64) {
             std::thread::sleep(HIDE_GRACE);
             on_main(&a, move |app| {
                 if grace_due(g, GRACE.load(Ordering::SeqCst)) {
-                    forget_screen();
                     hide(app);
                 }
             });
         });
     if let Err(e) = spawned {
         log::warn!("健康管家延时收起线程启动失败：{e}");
-        forget_screen();
         hide(app);
     }
 }
@@ -519,8 +479,9 @@ fn work_of(m: &Monitor) -> (Rect, f64) {
     (work, if cfg!(target_os = "macos") { 1.0 } else { sf })
 }
 
-/// `preview`：摆到设置（面板）所在的屏，取不到就光标那块（设计 4.7）
-fn show(app: &AppHandle, w: &WebviewWindow, due: bool, preview: bool) -> tauri::Result<()> {
+/// 上屏、选屏、摆放（`pick_screen`）。显示着时每次 `apply`（约每秒）都来，光标换屏满 `FOLLOW_AFTER` 就挪过去：
+/// 同一扇窗，页面状态都在，页面按 resize 重排。`preview`：摆到设置（面板）所在的屏，取不到就光标那块（设计 4.7）
+fn show(app: &AppHandle, w: &WebviewWindow, preview: bool) -> tauri::Result<()> {
     let mons = app.available_monitors()?;
     if mons.is_empty() {
         // 合盖、显示器都关了：没处画，标成不在屏上，提醒不算被看到（M35 规则 4）；有屏了下一轮 `apply` 再上屏
@@ -534,15 +495,21 @@ fn show(app: &AppHandle, w: &WebviewWindow, due: bool, preview: bool) -> tauri::
     let shown = SHOWN.load(Ordering::SeqCst);
     {
         let mut at = lock(&AT);
-        let current = at.and_then(|(p, _)| mons.iter().position(|m| pos(m) == p));
-        let i = if preview {
+        let find = |p: (i32, i32)| mons.iter().position(|m| pos(m) == p);
+        let current = at.filter(|_| shown).and_then(|(p, _)| find(p));
+        let panel = preview.then(|| {
             crate::panel::window(app)
                 .and_then(|p| p.current_monitor().ok().flatten())
-                .and_then(|pm| mons.iter().position(|m| pos(m) == pos(&pm)))
+                .and_then(|pm| find(pos(&pm)))
                 .unwrap_or(cursor)
-        } else {
-            pick_screen(current, mons.len(), cursor, due)
-        };
+        });
+        let mut away = lock(&AWAY);
+        let since = away.and_then(|(p, t)| Some((find(p)?, t)));
+        let (i, next) = pick_screen(current, mons.len(), cursor, panel, since, Instant::now());
+        *away = next.map(|(j, t)| (pos(&mons[j]), t));
+        if shown && current.is_some_and(|c| c != i) {
+            log::info!("健康管家浮层跟光标换屏");
+        }
         let m = &mons[i];
         let (work, k) = work_of(m);
         let here = Some((pos(m), work));
@@ -650,20 +617,86 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pick_screen_keeps_current() {
-        assert_eq!(pick_screen(Some(1), 2, 0, false), 1);
+    fn pick_screen_same_screen_stays() {
+        let now = Instant::now();
+        assert_eq!(pick_screen(Some(1), 2, 1, None, None, now), (1, None));
+        // 光标回到正画的那块：计时清掉
+        let t = now - Duration::from_millis(500);
+        assert_eq!(
+            pick_screen(Some(1), 2, 1, None, Some((0, t)), now),
+            (1, None)
+        );
     }
     #[test]
-    fn pick_screen_follows_cursor_on_due() {
-        assert_eq!(pick_screen(Some(1), 2, 0, true), 0);
+    fn pick_screen_other_screen_starts_timer() {
+        let now = Instant::now();
+        // 光标刚到别的屏：不动，开始计时
+        assert_eq!(
+            pick_screen(Some(1), 2, 0, None, None, now),
+            (1, Some((0, now)))
+        );
+        // 还不满 1 s：不动，计时接着走
+        let t = now - Duration::from_millis(900);
+        assert_eq!(
+            pick_screen(Some(1), 2, 0, None, Some((0, t)), now),
+            (1, Some((0, t)))
+        );
     }
     #[test]
-    fn pick_screen_current_gone() {
-        assert_eq!(pick_screen(Some(2), 2, 1, false), 1);
+    fn pick_screen_follows_after_a_second() {
+        let now = Instant::now();
+        let t = now - FOLLOW_AFTER;
+        assert_eq!(
+            pick_screen(Some(1), 2, 0, None, Some((0, t)), now),
+            (0, None)
+        );
     }
     #[test]
-    fn pick_screen_first_time() {
-        assert_eq!(pick_screen(None, 3, 2, false), 2);
+    fn pick_screen_cursor_back_resets_timer() {
+        let now = Instant::now();
+        let t0 = now - Duration::from_millis(1500);
+        // 光标在 0 待了半秒回到 1：清掉
+        let (i, away) = pick_screen(
+            Some(1),
+            3,
+            1,
+            None,
+            Some((0, t0)),
+            now - Duration::from_millis(1000),
+        );
+        assert_eq!((i, away), (1, None));
+        // 再到 0：从头算，不接着上回的
+        assert_eq!(
+            pick_screen(Some(1), 3, 0, None, away, now),
+            (1, Some((0, now)))
+        );
+        // 从 0 挪到 2：换了一块，也从头算
+        assert_eq!(
+            pick_screen(Some(1), 3, 2, None, Some((0, t0)), now),
+            (1, Some((2, now)))
+        );
+    }
+    #[test]
+    fn pick_screen_current_gone_or_first_show() {
+        let now = Instant::now();
+        // 正画的那块拔掉了：当场换到光标那块
+        assert_eq!(pick_screen(Some(2), 2, 1, None, None, now), (1, None));
+        // 刚要显示：光标那块
+        assert_eq!(
+            pick_screen(None, 3, 2, None, Some((0, now)), now),
+            (2, None)
+        );
+    }
+    #[test]
+    fn pick_screen_preview_never_moves() {
+        let now = Instant::now();
+        let long_ago = now - Duration::from_secs(10);
+        // 预览摆在设置那块，光标在别的屏待多久都不跟
+        assert_eq!(
+            pick_screen(Some(1), 2, 0, Some(1), Some((0, long_ago)), now),
+            (1, None)
+        );
+        assert_eq!(pick_screen(None, 2, 0, Some(1), None, now), (1, None));
     }
     #[test]
     fn sampler_keeps_state_while_pressed() {
@@ -756,40 +789,5 @@ mod tests {
         assert!(!captured(false, || false));
         // 标志设着就不用现查
         assert!(captured(true, || unreachable!()));
-    }
-    #[test]
-    fn follows_cursor_only_on_first_due() {
-        use Follow::*;
-        // 这次出现里第一次到点：跟光标
-        assert_eq!(follow(Wait, true, true), (Done, true));
-        // 没到点：不动
-        assert_eq!(follow(Wait, false, true), (Wait, false));
-        // 已跟过一次：休息到点后喝水牌子再出来、“10 分钟后”后牌子回来、休息推迟后再到点，都不换屏
-        assert_eq!(follow(Done, true, true), (Done, false));
-        assert_eq!(follow(Done, false, true), (Done, false));
-    }
-    #[test]
-    fn first_due_while_hidden_waits_for_show() {
-        use Follow::*;
-        // 第一次到点时正因全屏、截图藏着（或在预览）：记下，重新显示时再跟光标
-        assert_eq!(follow(Wait, true, false), (Pending, false));
-        assert_eq!(follow(Pending, false, false), (Pending, false));
-        assert_eq!(follow(Pending, false, true), (Done, true));
-        assert_eq!(follow(Pending, true, true), (Done, true));
-    }
-    #[test]
-    fn due_edge_only_on_rise() {
-        let rest = Seen {
-            rest: true,
-            water: false,
-        };
-        assert!(due_edge(Seen::default(), rest));
-        assert!(!due_edge(rest, rest));
-        let both = Seen {
-            water: true,
-            ..rest
-        };
-        assert!(due_edge(rest, both));
-        assert!(!due_edge(both, rest));
     }
 }

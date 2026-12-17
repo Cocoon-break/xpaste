@@ -108,6 +108,13 @@ export class Pond {
 
   clear() { this.fish.length = 0; }
 
+  /** 窗口尺寸变了（浮层跟光标换到别的屏，M35 规则 10）：鱼、目标点、波纹按比例挪进新范围，贴水面、底边的由 keepIn 下一帧收 */
+  fit(kx: number, ky: number) {
+    for (const f of this.fish) { f.x *= kx; f.y *= ky; f.gx *= kx; f.gy *= ky; }
+    this.goal.x *= kx; this.goal.y *= ky;
+    this.ripple.x *= kx; this.ripple.y *= ky;
+  }
+
   private make(kind: Fish['kind'], len: number, x: number, y: number, facing: number, base: number): Fish {
     const r = this.r, psi = facing > 0 ? 0 : P;
     return {

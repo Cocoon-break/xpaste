@@ -114,3 +114,21 @@ test('鱼群：同一个种子每步都一样；游起来保持间距、不散',
   assert.ok(minD >= 14, `鱼群里最近的两条 ${minD.toFixed(1)} px`);
   assert.ok(maxSpread < 260, `鱼群散得太开 ${maxSpread.toFixed(0)} px`);
 });
+
+test('Pond.fit：浮层换到别的屏（尺寸变了），鱼按比例挪进新范围，接着在新水里游', () => {
+  const p = new Pond(3), b = bounds(0.5);
+  run(p, b, 6);
+  const inside = p.fish.filter((f) => f.x >= 0 && f.x <= W && f.y <= H);
+  assert.ok(inside.length >= 10);
+  const w2 = 800, h2 = 600;
+  p.fit(w2 / W, h2 / H);
+  for (const f of inside) {
+    assert.ok(f.x >= 0 && f.x <= w2, `x ${f.x}`);
+    assert.ok(f.y <= h2, `y ${f.y}`);
+  }
+  const b2: Bounds = { w: w2, h: h2, level: 0.5, leaving: false, surface: () => h2 * 0.5 };
+  for (let i = 0; i < 30; i++) {
+    p.update(1 / 30, b2);
+    for (const f of p.fish) assert.ok(f.y > h2 * 0.5 && f.y <= h2, `换屏后鱼在水外 y=${f.y}`);
+  }
+});

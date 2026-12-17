@@ -18,6 +18,9 @@ const syncEnv = () => { env.dark = darkQ.matches; env.reduce = reduceQ.matches; 
 darkQ.addEventListener('change', syncEnv);
 reduceQ.addEventListener('change', syncEnv);
 addEventListener('resize', () => { resize(); wake(); });
+/** 跟光标换到缩放不同、逻辑尺寸一样的屏（M35 规则 10）不一定有 resize：DPR 变了也重设画布 */
+const watchDpr = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resize(); wake(); watchDpr(); }, { once: true });
+watchDpr();
 
 /* ---------- 帧 ---------- */
 let raf = 0, lastDraw = 0, busy = false;
