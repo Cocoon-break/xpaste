@@ -123,6 +123,9 @@ pub fn prune_to_settings(state: &AppState) -> Vec<i64> {
         Ok(ids) => removed.extend(ids),
         Err(e) => log::warn!("保存设置后条数上限清理失败：{e}"),
     }
+    if !removed.is_empty() {
+        log::info!("保存设置后清理 {} 条", removed.len());
+    }
     removed
 }
 

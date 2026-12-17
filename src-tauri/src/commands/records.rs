@@ -203,16 +203,22 @@ pub fn update_snippet(
 ) -> Result<(), AppError> {
     let name = snippet_name(&name)?;
     let meta = snippet_meta(keyword, auto_expand)?;
-    let kind = {
+    let (old, kind) = {
         let mut store = state.store();
+        let old = store.summary(id)?;
         store.update_snippet(id, &name, text.as_deref(), &meta)?;
-        store.summary(id)?.map(|s| s.kind)
+        (old, store.summary(id)?.map(|s| s.kind))
     };
     emit_summary(&app, RECORD_UPDATED, id);
     crate::expand::refresh(&app);
+    // 排查“片段消失”：内容整个换掉（bytes > 0）同时改名、改关键词，就是把这个片段改成了另一个
     log::info!(
-        "片段 修改 id={id} kind={kind:?} bytes={}",
-        text.as_ref().map_or(0, String::len)
+        "片段 修改 id={id} kind={kind:?} bytes={} 原bytes={} 改名={} 改关键词={}",
+        text.as_ref().map_or(0, String::len),
+        old.as_ref().map_or(0, |o| o.size),
+        old.as_ref().is_some_and(|o| o.title != name),
+        old.as_ref()
+            .is_some_and(|o| o.snippet_keyword != meta.keyword)
     );
     Ok(())
 }
