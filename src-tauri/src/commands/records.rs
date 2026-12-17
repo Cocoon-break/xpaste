@@ -317,11 +317,16 @@ pub async fn copy(
     Ok(r)
 }
 
-/// 粘贴后把光标退回 `n` 个字符（`{cursor}`）：等目标应用吃完粘贴、修饰键松开，再到主线程发 ← 键。
-/// Shift+Enter（粘贴为纯文本）的 Shift 还按着时发 ← 会变成选中，等不到松开就不移。
+/// Windows 上面板粘贴片段后最多等修饰键松开这么久（M25 规则 15）：`Ctrl + 1–9` 选片段时 Ctrl 松得慢一点就超过 300 ms
+const CURSOR_KEYS_UP_MS: u64 = 2000;
+
+/// 粘贴后把光标退回 `n` 个字符（`{cursor}`）：等目标应用吃完粘贴，再到主线程发 ← 键。
+/// macOS 发的 ← 不带按着的修饰键，不用等；Windows 上按着 Shift / Ctrl 发 ← 会变成选中 / 按词跳，要等松开，等不到就不移。
 fn move_cursor_back(app: &AppHandle, n: usize) {
     std::thread::sleep(Duration::from_millis(50));
-    if !crate::expand::wait_keys_up() {
+    if !xpaste_platform::PLAIN_KEYS_IGNORE_HELD_MODIFIERS
+        && !crate::expand::wait_keys_up(CURSOR_KEYS_UP_MS)
+    {
         return log::info!("移动光标 跳过：修饰键没松开 n={n}");
     }
     let (tx, rx) = mpsc::channel();

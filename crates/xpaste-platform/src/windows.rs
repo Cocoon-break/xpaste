@@ -1026,6 +1026,10 @@ pub fn send_backspaces(n: usize) -> Result<(), PlatformError> {
     send_inputs(&inputs)
 }
 
+/// 用户按着修饰键时发 ← 是否照样只是 ←（M25 规则 15）：`SendInput` 注入的键会和按着的 Ctrl、Shift 合起来，
+/// 变成按词跳或选中，所以要等修饰键松开
+pub const PLAIN_KEYS_IGNORE_HELD_MODIFIERS: bool = false;
+
 /// 发 `n` 次左方向键，把光标挪到 `{cursor}` 处（M25 规则 15）。
 pub fn send_left(n: usize) -> Result<(), PlatformError> {
     let inputs: Vec<_> = (0..n)
