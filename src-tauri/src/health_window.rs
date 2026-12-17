@@ -83,18 +83,20 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 光标在别的屏上待满这么久才跟过去（M35 规则 10），划过屏幕边缘不来回跳。`apply` 约每秒一次（视图每秒变），实际 1–2 s
-const FOLLOW_AFTER: Duration = Duration::from_secs(1);
+/// 光标在别的屏上待满这么久才跟过去（M35 规则 10“约 1 秒”），划过屏幕边缘不来回跳。`apply` 约每秒一次
+/// （牌子上的 sat / since 每秒变），实际 1–2 s；取 800 ms 不取 1 s：两次 `apply` 间隔差几毫秒不到 1 s 时，不拖到第三次（约 3 s）
+const FOLLOW_AFTER: Duration = Duration::from_millis(800);
 
 /// 选哪块屏（M35 规则 10，设计 4.6、4.7）。`panel`：预览时设置所在那块，摆在那儿不跟光标；
 /// `current`：正画的那块（没在显示为 None）。刚要显示、或正画的那块拔掉了 → 光标那块；
-/// 显示着、光标在别的屏上待满 `FOLLOW_AFTER` → 跟过去；否则不动。
+/// 显示着、没按着键（`pressed`：拖芽、选文字时不挪，计时清掉）、光标在别的屏上待满 `FOLLOW_AFTER` → 跟过去；否则不动。
 /// `away`：光标从什么时候起待在哪块别的屏上，返回新的（换了一块、回到正画的那块都从头算）
 pub fn pick_screen(
     current: Option<usize>,
     screens: usize,
     cursor: usize,
     panel: Option<usize>,
+    pressed: bool,
     away: Option<(usize, Instant)>,
     now: Instant,
 ) -> (usize, Option<(usize, Instant)>) {
@@ -105,7 +107,7 @@ pub fn pick_screen(
         Some(c) if c < screens => c,
         _ => return (cursor, None),
     };
-    if c == cursor {
+    if c == cursor || pressed {
         return (c, None);
     }
     let since = match away {
@@ -505,9 +507,17 @@ fn show(app: &AppHandle, w: &WebviewWindow, preview: bool) -> tauri::Result<()> 
         });
         let mut away = lock(&AWAY);
         let since = away.and_then(|(p, t)| Some((find(p)?, t)));
-        let (i, next) = pick_screen(current, mons.len(), cursor, panel, since, Instant::now());
+        let (i, next) = pick_screen(
+            current,
+            mons.len(),
+            cursor,
+            panel,
+            xpaste_platform::mouse_button_down(),
+            since,
+            Instant::now(),
+        );
         *away = next.map(|(j, t)| (pos(&mons[j]), t));
-        if shown && current.is_some_and(|c| c != i) {
+        if shown && !preview && current.is_some_and(|c| c != i) {
             log::info!("健康管家浮层跟光标换屏");
         }
         let m = &mons[i];
@@ -619,11 +629,14 @@ mod tests {
     #[test]
     fn pick_screen_same_screen_stays() {
         let now = Instant::now();
-        assert_eq!(pick_screen(Some(1), 2, 1, None, None, now), (1, None));
+        assert_eq!(
+            pick_screen(Some(1), 2, 1, None, false, None, now),
+            (1, None)
+        );
         // 光标回到正画的那块：计时清掉
         let t = now - Duration::from_millis(500);
         assert_eq!(
-            pick_screen(Some(1), 2, 1, None, Some((0, t)), now),
+            pick_screen(Some(1), 2, 1, None, false, Some((0, t)), now),
             (1, None)
         );
     }
@@ -632,22 +645,29 @@ mod tests {
         let now = Instant::now();
         // 光标刚到别的屏：不动，开始计时
         assert_eq!(
-            pick_screen(Some(1), 2, 0, None, None, now),
+            pick_screen(Some(1), 2, 0, None, false, None, now),
             (1, Some((0, now)))
         );
-        // 还不满 1 s：不动，计时接着走
-        let t = now - Duration::from_millis(900);
+        // 还不满 FOLLOW_AFTER：不动，计时接着走
+        let t = now - Duration::from_millis(700);
         assert_eq!(
-            pick_screen(Some(1), 2, 0, None, Some((0, t)), now),
+            pick_screen(Some(1), 2, 0, None, false, Some((0, t)), now),
             (1, Some((0, t)))
         );
     }
     #[test]
-    fn pick_screen_follows_after_a_second() {
+    fn pick_screen_follows_after_debounce() {
         let now = Instant::now();
+        // 800 ms 而不是 1 s：`apply` 约每秒一次，两次之间差几毫秒不到 1 s 也要在第二次就挪（实际 1–2 s，不拖到第三次）
+        assert_eq!(FOLLOW_AFTER, Duration::from_millis(800));
+        let t = now - Duration::from_millis(990);
+        assert_eq!(
+            pick_screen(Some(1), 2, 0, None, false, Some((0, t)), now),
+            (0, None)
+        );
         let t = now - FOLLOW_AFTER;
         assert_eq!(
-            pick_screen(Some(1), 2, 0, None, Some((0, t)), now),
+            pick_screen(Some(1), 2, 0, None, false, Some((0, t)), now),
             (0, None)
         );
     }
@@ -661,18 +681,19 @@ mod tests {
             3,
             1,
             None,
+            false,
             Some((0, t0)),
             now - Duration::from_millis(1000),
         );
         assert_eq!((i, away), (1, None));
         // 再到 0：从头算，不接着上回的
         assert_eq!(
-            pick_screen(Some(1), 3, 0, None, away, now),
+            pick_screen(Some(1), 3, 0, None, false, away, now),
             (1, Some((0, now)))
         );
         // 从 0 挪到 2：换了一块，也从头算
         assert_eq!(
-            pick_screen(Some(1), 3, 2, None, Some((0, t0)), now),
+            pick_screen(Some(1), 3, 2, None, false, Some((0, t0)), now),
             (1, Some((2, now)))
         );
     }
@@ -680,10 +701,13 @@ mod tests {
     fn pick_screen_current_gone_or_first_show() {
         let now = Instant::now();
         // 正画的那块拔掉了：当场换到光标那块
-        assert_eq!(pick_screen(Some(2), 2, 1, None, None, now), (1, None));
+        assert_eq!(
+            pick_screen(Some(2), 2, 1, None, false, None, now),
+            (1, None)
+        );
         // 刚要显示：光标那块
         assert_eq!(
-            pick_screen(None, 3, 2, None, Some((0, now)), now),
+            pick_screen(None, 3, 2, None, false, Some((0, now)), now),
             (2, None)
         );
     }
@@ -693,10 +717,13 @@ mod tests {
         let long_ago = now - Duration::from_secs(10);
         // 预览摆在设置那块，光标在别的屏待多久都不跟
         assert_eq!(
-            pick_screen(Some(1), 2, 0, Some(1), Some((0, long_ago)), now),
+            pick_screen(Some(1), 2, 0, Some(1), false, Some((0, long_ago)), now),
             (1, None)
         );
-        assert_eq!(pick_screen(None, 2, 0, Some(1), None, now), (1, None));
+        assert_eq!(
+            pick_screen(None, 2, 0, Some(1), false, None, now),
+            (1, None)
+        );
     }
     #[test]
     fn sampler_keeps_state_while_pressed() {
@@ -789,5 +816,18 @@ mod tests {
         assert!(!captured(false, || false));
         // 标志设着就不用现查
         assert!(captured(true, || unreachable!()));
+    }
+    #[test]
+    fn pick_screen_pressed_never_moves() {
+        let now = Instant::now();
+        let long_ago = now - Duration::from_secs(10);
+        // 按着键（拖芽、选文字）时光标在别的屏待多久都不跟，计时清掉：松手后再待满才挪
+        assert_eq!(
+            pick_screen(Some(1), 2, 0, None, true, Some((0, long_ago)), now),
+            (1, None)
+        );
+        // 按着键也不挡刚要显示、正画的那块拔掉
+        assert_eq!(pick_screen(None, 2, 0, None, true, None, now), (0, None));
+        assert_eq!(pick_screen(Some(5), 2, 0, None, true, None, now), (0, None));
     }
 }

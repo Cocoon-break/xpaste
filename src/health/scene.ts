@@ -106,7 +106,7 @@ export function apply(p: HealthPayload) {
     if (waterStyle === 'drop' && !env.reduce) {
       if (first || styleChanged) {
         // 页面刚起来就已经积了水：直接摆出水洼，不补演凝结和掉落
-        if (n > 0) { const x = dropX(); puddles.push({ x, w: 0, w2: Math.min(46 + 22 * (n - 1), 150), gone: false }); }
+        if (n > 0) { const x = dropX() * W; puddles.push({ x, w: 0, w2: Math.min(46 + 22 * (n - 1), 150), gone: false }); }
         fallen = n;
       } else if (appeared) {
         // 刚到点：顶边先凝 3 秒，长满了再掉（M35 规则 8）
@@ -262,7 +262,7 @@ const D = { x: 0.3, phase: 'grow' as 'grow' | 'wobble' | 'fall', t0: 0, y: 0, v:
 /** 到点后水珠在顶边凝多久（秒） */
 const CONDENSE = 3;
 let puddles: Puddle[] = [], parts: Part[] = [], rings: { x: number; t: number }[] = [];
-/** 水珠挂在芽同一侧的顶边 */
+/** 水珠挂在芽同一侧的顶边：返回占宽度的比例（D.x 就存比例），要像素的乘 W */
 function dropX() { const [a, b] = dropRange(plantX, W); return a + Math.random() * (b - a); }
 D.x = 0.15 + Math.random() * 0.3;
 /** 挂着的水珠多大：到点后 3 秒凝满；掉过之后下一颗在 repeat 里重新长，积满 5 颗后就挂着不再掉。减少动态效果时一直是满的 */

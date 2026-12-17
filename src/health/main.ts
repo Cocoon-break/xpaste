@@ -17,9 +17,9 @@ const darkQ = matchMedia('(prefers-color-scheme: dark)'), reduceQ = matchMedia('
 const syncEnv = () => { env.dark = darkQ.matches; env.reduce = reduceQ.matches; wake(); };
 darkQ.addEventListener('change', syncEnv);
 reduceQ.addEventListener('change', syncEnv);
-addEventListener('resize', () => { resize(); wake(); });
+addEventListener('resize', () => { resize(); redraw(); });
 /** 跟光标换到缩放不同、逻辑尺寸一样的屏（M35 规则 10）不一定有 resize：DPR 变了也重设画布 */
-const watchDpr = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resize(); wake(); watchDpr(); }, { once: true });
+const watchDpr = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resize(); redraw(); watchDpr(); }, { once: true });
 watchDpr();
 
 /* ---------- 帧 ---------- */
@@ -43,6 +43,11 @@ function wake() {
   if (raf || !shown) return;
   lastDraw = performance.now() - 1000 / 30;
   raf = requestAnimationFrame(loop);
+}
+/** resize 清空了画布：等着的那一帧（rAF 或 frameWait 的定时器，`raf` 是哪种都有可能）作废，当场重画，免得空白近 100 ms */
+function redraw() {
+  clearTimeout(raf); cancelAnimationFrame(raf); raf = 0;
+  wake();
 }
 
 /* ---------- 能点的矩形：变了才报 ---------- */
