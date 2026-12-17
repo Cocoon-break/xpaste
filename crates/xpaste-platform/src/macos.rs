@@ -2039,6 +2039,10 @@ pub fn send_left(n: usize) -> Result<(), PlatformError> {
     send_plain_key(123, n)
 }
 
+/// 用户按着修饰键时发 ← 是否照样只是 ←（M25 规则 15）：`send_plain_key` 把标志显式设成 0，按着的键不叠上。
+/// 2026-12-16 真机：文本编辑里按着 ⌘、Shift 各发一次，光标都只左移（没跳到行首、没选中），所以不用等修饰键松开
+pub const PLAIN_KEYS_IGNORE_HELD_MODIFIERS: bool = true;
+
 /// 安全输入（密码框等）开着没有：开着时不展开（M25 规则 14）。
 pub fn secure_input_on() -> bool {
     // SAFETY: 无参数的只读查询
