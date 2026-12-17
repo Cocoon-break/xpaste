@@ -6,6 +6,7 @@ pub mod collage;
 pub mod detect;
 pub mod error;
 pub mod expand;
+pub mod health;
 pub mod model;
 pub mod orient;
 pub mod pinyin;

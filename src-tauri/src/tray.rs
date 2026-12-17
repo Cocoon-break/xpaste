@@ -4,11 +4,13 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 #[cfg(windows)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Wry, include_image};
+
+use xpaste_core::health::PauseKind;
 
 use crate::events::{CONFIRM_CLEAR, OPEN_SETTINGS, emit};
 use crate::state::AppState;
@@ -29,6 +31,9 @@ struct Handles {
     edit_settings: MenuItem<Wry>,
     /// “新版本 <版本> 可更新…”（官方构建）或“下载新版本 <版本>…”（源码构建）：发现新版本后插在版本号上面（M28 规则 4、7）
     update: MenuItem<Wry>,
+    /// “暂停健康提醒”子菜单 / “继续健康提醒”：紧跟“暂停记录”，总开关开着时二选一显示（健康管家 §4.6）
+    health_pause: Submenu<Wry>,
+    health_resume: MenuItem<Wry>,
 }
 
 static TRAY: OnceLock<Handles> = OnceLock::new();
@@ -194,20 +199,27 @@ pub fn hide_update() {
     }
 }
 
+/// 健康提醒的托盘项显隐：（显示“暂停”子菜单，显示“继续”项）
+pub fn health_menu_state(enabled: bool, paused: bool) -> (bool, bool) {
+    (enabled && !paused, enabled && paused)
+}
+
 /// 改字、表情包开着（含此构建带 Pro）时显示它们的菜单项，关着时移除；表情包的带上快捷键。启动和保存设置后调用。
 pub fn refresh_menu(app: &AppHandle) {
     let Some(h) = TRAY.get() else {
         return;
     };
-    let (edit, meme, key) = {
+    let (edit, meme, key, health) = {
         let state = app.state::<AppState>();
         let s = state.settings();
         (
             hotkey::edit_enabled() && s.edit_enabled,
             crate::meme::enabled() && s.meme_enabled,
             hotkey::label(s.effective_meme_hotkey()),
+            s.health_enabled,
         )
     };
+    let (show_pause, show_resume) = health_menu_state(health, crate::health::is_paused());
     let update = || -> tauri::Result<()> {
         h.meme.set_text(meme_label(&key))?;
         let items = h.menu.items()?;
@@ -222,10 +234,30 @@ pub fn refresh_menu(app: &AppHandle) {
             }
             at += usize::from(on);
         }
+        // 健康提醒：紧跟“暂停记录”
+        let mut at = h
+            .menu
+            .items()?
+            .iter()
+            .position(|i| i.id() == h.pause.id())
+            .map_or(0, |i| i + 1);
+        let pause_sub = &h.health_pause;
+        let resume = &h.health_resume;
+        let rows: [(&dyn tauri::menu::IsMenuItem<Wry>, bool); 2] =
+            [(pause_sub, show_pause), (resume, show_resume)];
+        for (item, on) in rows {
+            let shown = h.menu.get(item.id()).is_some();
+            if on && !shown {
+                h.menu.insert(item, at)?;
+            } else if !on && shown {
+                h.menu.remove(item)?;
+            }
+            at += usize::from(on);
+        }
         Ok(())
     };
     if let Err(e) = update() {
-        log::warn!("更新托盘“改字”“表情包制作”失败：{e}");
+        log::warn!("更新托盘“改字”“表情包制作”“健康提醒”失败：{e}");
     }
 }
 
@@ -284,6 +316,18 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let health_pause = Submenu::with_id_and_items(
+        app,
+        "health-pause",
+        "暂停健康提醒",
+        true,
+        &[
+            &MenuItem::with_id(app, "health-pause-hour", "1 小时", true, None::<&str>)?,
+            &MenuItem::with_id(app, "health-pause-tomorrow", "到明天", true, None::<&str>)?,
+        ],
+    )?;
+    let health_resume =
+        MenuItem::with_id(app, "health-resume", "继续健康提醒", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -323,6 +367,9 @@ pub fn setup(app: &App) -> tauri::Result<()> {
                 let paused = app.state::<AppState>().paused.load(Ordering::SeqCst);
                 crate::commands::settings::set_paused_inner(app, !paused);
             }
+            "health-pause-hour" => crate::health::pause(app, PauseKind::Hour),
+            "health-pause-tomorrow" => crate::health::pause(app, PauseKind::Tomorrow),
+            "health-resume" => crate::health::resume(app),
             "clear" => {
                 panel::show(app, None, panel::Trigger::Tray);
                 emit(app, CONFIRM_CLEAR, ());
@@ -393,6 +440,8 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         meme,
         edit_settings,
         update,
+        health_pause,
+        health_resume,
     });
     refresh_menu(app.handle());
     Ok(())
@@ -401,6 +450,14 @@ pub fn setup(app: &App) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_menu_state_cases() {
+        assert_eq!(health_menu_state(false, false), (false, false));
+        assert_eq!(health_menu_state(false, true), (false, false));
+        assert_eq!(health_menu_state(true, false), (true, false));
+        assert_eq!(health_menu_state(true, true), (false, true));
+    }
 
     #[test]
     fn labels() {

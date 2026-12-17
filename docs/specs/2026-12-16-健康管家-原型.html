@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>健康管家原型</title>
+<style>
+/* 健康管家原型：休息（涨潮 / 呼吸）与喝水（水珠 / 芽）两种意象，默认涨潮 + 芽，覆盖层整块点击穿透。
+   效果层只用透明度叠加（不用 mix-blend-mode / backdrop-filter），和正式版透明窗口叠在别的应用上的效果一致。 */
+:root {
+  color-scheme: dark;
+  --beam: #23809F; --beam-hover: #2B8CAE; --on-beam: #fff;
+  --fg: #ECECEE; --muted: #ABABB2; --faint: #93939A;
+  --glass: rgb(40 40 43 / .80); --pop: rgb(38 38 41 / .94);
+  --line: rgb(255 255 255 / .09); --hover: rgb(255 255 255 / .07);
+  --seg-bg: rgb(0 0 0 / .24); --seg-on: rgb(255 255 255 / .13);
+  --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / .6);
+  --ease-enter: cubic-bezier(.22, 1, .36, 1);
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --wall: radial-gradient(110% 90% at 16% 20%, #3a3d44 0, transparent 60%),
+          radial-gradient(90% 80% at 86% 84%, #2b2e34 0, transparent 60%), #1c1d21;
+  --menubar: rgb(24 24 27 / .6); --win: #232326; --win-bar: #2d2d31; --win-fg: #D9D9DE;
+  --win-line: rgb(255 255 255 / .06); --skel: rgb(255 255 255 / .075);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --beam: #0E7FA3; --beam-hover: #0B6E8E;
+  --fg: #1D1D1F; --muted: #5C5C64; --faint: #6E6E76;
+  --glass: rgb(236 237 241 / .88); --pop: rgb(255 255 255 / .95);
+  --line: rgb(0 0 0 / .08); --hover: rgb(0 0 0 / .05);
+  --seg-bg: rgb(0 0 0 / .05); --seg-on: #fff;
+  --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / .25);
+  --wall: radial-gradient(110% 90% at 16% 20%, #eceef2 0, transparent 60%),
+          radial-gradient(90% 80% at 86% 84%, #c9ccd3 0, transparent 60%), #d8dadf;
+  --menubar: rgb(255 255 255 / .55); --win: #fbfbfc; --win-bar: #ececef; --win-fg: #2a2a2e;
+  --win-line: rgb(0 0 0 / .07); --skel: rgb(0 0 0 / .06);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { background: var(--wall); font: 13px/1.45 var(--font-ui); color: var(--fg); -webkit-font-smoothing: antialiased; }
+
+/* ---------- 假桌面 ---------- */
+.menubar { position: fixed; inset: 0 0 auto 0; height: 26px; background: var(--menubar); display: flex; align-items: center;
+  gap: 18px; padding: 0 14px; font-size: 13px; color: var(--fg); z-index: 1; }
+.menubar b { font-weight: 600; }
+.menubar .sp { flex: 1; }
+.tray { width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid currentColor; opacity: .85; position: relative; }
+.tray::after { content: ""; position: absolute; left: 3px; right: 3px; top: 4px; height: 1.5px; background: currentColor; box-shadow: 0 3px 0 currentColor; }
+.win { position: fixed; background: var(--win); color: var(--win-fg); border-radius: 12px; overflow: hidden;
+  box-shadow: 0 0 0 .5px rgb(0 0 0 / .4), 0 30px 70px -20px rgb(0 0 0 / .55); display: flex; flex-direction: column; }
+.win .bar { height: 34px; background: var(--win-bar); display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--win-line); flex: none; }
+.win .bar i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+.win .bar i:nth-child(1) { background: #ff5f57; } .win .bar i:nth-child(2) { background: #febc2e; } .win .bar i:nth-child(3) { background: #28c840; }
+.win .bar span { flex: 1; text-align: center; font-size: 12.5px; opacity: .7; margin-right: 52px; }
+#w1 { left: 7%; top: 26%; width: 560px; height: 440px; z-index: 3; }
+#w1 textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; color: inherit; padding: 18px 22px; font: 14px/1.75 var(--font-ui); }
+#w2 { right: 8%; top: 16%; width: 520px; height: 400px; z-index: 2; }
+#w2 .page { padding: 22px; display: grid; gap: 12px; }
+#w2 .page div { height: 10px; border-radius: 5px; background: var(--skel); }
+#w2 .page .h { height: 18px; width: 55%; }
+#w2 .page button { justify-self: start; margin-top: 8px; border: 0; border-radius: 7px; padding: 7px 14px; background: var(--beam); color: #fff; font: inherit; cursor: pointer; }
+
+/* ---------- 覆盖层（正式版是一扇透明、置顶、点击穿透的窗口） ---------- */
+#ov { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 50; }
+#hits { position: fixed; inset: 0; pointer-events: none; z-index: 51; }
+#hits > * { position: absolute; pointer-events: auto; }
+.hit { cursor: pointer; border-radius: 50%; }
+
+/* 提醒用的小牌子：只有它能点，其余点穿 */
+.pill { background: var(--pop); color: var(--fg); border-radius: 12px; padding: 9px 12px 9px 14px; box-shadow: 0 0 0 .5px var(--line), var(--shadow-pop);
+  display: flex; align-items: center; gap: 12px; white-space: nowrap; opacity: 0; transform: translateY(6px);
+  transition: opacity .5s var(--ease-enter), transform .5s var(--ease-enter); pointer-events: none !important; }
+.pill.on { opacity: 1; transform: none; pointer-events: auto !important; }
+.pill .t { font-weight: 600; font-size: 13px; }
+.pill .s { color: var(--muted); font-size: 12px; }
+.pill .n { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.pill button { border: 0; border-radius: 7px; padding: 5px 10px; background: var(--hover); color: var(--fg); font: 12px var(--font-ui); cursor: pointer; }
+.pill button:hover { background: var(--seg-on); }
+.pill .acts { display: flex; gap: 6px; }
+.pill button.pri { background: var(--beam); color: var(--on-beam); }
+.pill button.pri:hover { background: var(--beam-hover); }
+#breathPill { flex-direction: column; gap: 6px; padding: 12px 22px; align-items: center; }
+#breathPill .t { font-size: 15px; letter-spacing: .08em; }
+#breathPill .dots { display: flex; gap: 6px; }
+#breathPill .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--line); display: block; }
+#breathPill .dots i.on { background: var(--beam); }
+.float { position: absolute; pointer-events: none !important; font-size: 13px; font-weight: 600; color: var(--fg); background: var(--pop); border-radius: 10px; padding: 5px 10px;
+  box-shadow: 0 0 0 .5px var(--line), var(--shadow-pop); animation: rise 1.8s var(--ease-enter) forwards; white-space: nowrap; }
+@keyframes rise { 0% { opacity: 0; transform: translate(-50%, 0); } 15% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -46px); } }
+.toast { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 60; }
+
+/* ---------- 原型控制条（不是产品的一部分） ---------- */
+#hud { position: fixed; left: 16px; top: 76px; z-index: 100; background: var(--glass); border-radius: 14px;
+  box-shadow: 0 0 0 .5px var(--line), var(--shadow-pop); padding: 10px 12px; display: grid; gap: 8px; font-size: 12px; transition: opacity .3s, transform .3s var(--ease-enter); }
+#hud.off { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+#hud .row { display: flex; align-items: center; gap: 8px; }
+#hud .lab { color: var(--faint); width: 30px; flex: none; }
+#hud .gap { width: 10px; }
+.seg { display: inline-flex; background: var(--seg-bg); border-radius: 8px; padding: 2px; }
+.seg button, .btn { border: 0; background: transparent; color: var(--muted); font: 12px var(--font-ui); padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.seg button.on { background: var(--seg-on); color: var(--fg); box-shadow: 0 0 0 .5px var(--line); }
+.btn { background: var(--hover); color: var(--fg); white-space: nowrap; }
+.btn:hover, .seg button:hover:not(.on) { color: var(--fg); }
+#clock { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+#clock b { color: var(--fg); font-weight: 500; }
+.kbd { font-family: var(--font-mono); background: var(--hover); border-radius: 4px; padding: 0 5px; color: var(--muted); }
+.note { color: var(--faint); }
+</style>
+</head>
+<body>
+
+<div class="menubar"><b>备忘录</b><span>文件</span><span>编辑</span><span>格式</span><span>显示</span><span>窗口</span><span class="sp"></span><span class="tray" title="xPaste"></span><span id="mclock">周三 15:42</span></div>
+
+<div class="win" id="w1"><div class="bar"><i></i><i></i><i></i><span>周报.md</span></div>
+<textarea spellcheck="false">本周进展
+
+1. 剪切板面板的搜索提速，长文本命中从 120 ms 降到 18 ms。
+2. 截图遮罩偶尔 3–4 秒才出来的问题定位到了节流逻辑，已修。
+3. 下周计划：健康管家（休息与喝水提醒），先出原型。
+
+—— 在这里照常打字、选中、拖动滚动条：覆盖层整块点击穿透，不会挡住你。
+</textarea></div>
+
+<div class="win" id="w2"><div class="bar"><i></i><i></i><i></i><span>xPaste 使用说明</span></div>
+<div class="page"><div class="h"></div><div></div><div style="width:92%"></div><div style="width:80%"></div><div style="width:86%"></div><div style="width:60%"></div>
+<button onclick="this.textContent = '点到了 ✓'">点我试试</button></div></div>
+
+<canvas id="ov"></canvas>
+<div id="hits">
+  <div class="pill" id="restPill"><div><div class="t" id="restT"></div><div class="s" id="restS"></div></div><div class="acts"><button class="pri" id="restDone">起来了</button><button id="snooze">10 分钟后</button></div></div>
+  <div class="pill" id="breathPill"><div class="t" id="breathT">吸气</div><div class="s"><span class="n" id="breathN">4</span> 秒</div><div class="dots"><i></i><i></i><i></i></div></div>
+  <div class="pill" id="waterPill"><div><div class="t" id="waterT"></div><div class="s" id="waterS"></div></div><div class="acts"><button class="pri" id="waterDone">喝了</button><button id="waterSnooze">10 分钟后</button></div></div>
+  <div class="hit" id="hitDrop"></div>
+  <div class="hit" id="hitPuddle" style="border-radius:40%"></div>
+  <div class="hit" id="hitPlant" style="border-radius:30%;cursor:grab;touch-action:none"></div>
+</div>
+
+<div id="hud">
+  <div class="row"><span class="lab">休息</span>
+    <span class="seg" data-k="rest"><button data-v="tide">涨潮</button><button data-v="breath">呼吸</button></span>
+    <span class="gap"></span><span class="lab">喝水</span>
+    <span class="seg" data-k="water"><button data-v="drop">水珠</button><button data-v="sprout">芽</button></span>
+    <span class="gap"></span>
+    <span class="seg" data-k="theme"><button data-v="dark">深色</button><button data-v="light">浅色</button></span>
+    <span class="seg" data-k="reduce"><button data-v="0">动效</button><button data-v="1">减少动态</button></span>
+  </div>
+  <div class="row"><span class="lab">时间</span>
+    <span class="seg" data-k="speed"><button data-v="1">实时</button><button data-v="60">1 秒 = 1 分</button><button data-v="300">1 秒 = 5 分</button></span>
+    <button class="btn" id="play">暂停</button>
+    <span id="clock"></span>
+  </div>
+  <div class="row"><span class="lab">模拟</span>
+    <button class="btn" id="toRest">快进到该休息</button>
+    <button class="btn" id="toWater">快进到该喝水</button>
+    <button class="btn" id="away">离开电脑 5 分钟</button>
+    </div>
+  <div class="row"><span class="lab"></span><span class="note">按 <span class="kbd">H</span> 收起控制条 · 休息 60 分钟、喝水 45 分钟提醒一次，没理会每 10 分钟再来</span>
+  </div>
+</div>
+
+<script>
+'use strict';
+const REST = 60, WATER = 45, REPEAT = 10;           // 分钟
+const $ = (id) => document.getElementById(id);
+const cv = $('ov'), ctx = cv.getContext('2d');
+let W = 0, H = 0, TOP = 26;                           // TOP：菜单栏下沿，水珠挂在这里
+function resize() {
+  const d = devicePixelRatio || 1; W = innerWidth; H = innerHeight;
+  cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+const S = {
+  rest: 'tide', water: 'sprout', theme: 'dark', speed: 60, playing: true,
+  reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
+  sit: 56, restAt: REST, nextFire: REST,              // 已连续坐了多久；什么时候该休息；下一次触发（呼吸）
+  since: 24, drinks: 3, waterQuiet: 0,               // 距上次喝水；今天喝了几杯；喝水按了“10 分钟后”，到这之前不出牌子
+};
+let T = 0;                                            // 真实秒，动画用
+
+/* ---------- 小工具 ---------- */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const P = Math.PI;
+const ease = (t) => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+const dur = (m) => { m = Math.floor(m); const h = Math.floor(m / 60), mm = m % 60; return h ? `${h} 小时${mm ? ` ${mm} 分` : ''}` : `${mm} 分钟`; };
+const dark = () => S.theme === 'dark';
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${clamp(a, 0, 1)})`;
+const mix = (a, b, t) => a.map((v, i) => Math.round(lerp(v, b[i], t)));
+function place(el, x, y) { el.style.left = x + 'px'; el.style.top = y + 'px'; }
+function hide(el) { el.style.left = '-999px'; }
+function floatText(x, y, text) {
+  const f = document.createElement('div'); f.className = 'float'; f.textContent = text;
+  place(f, x, y); $('hits').appendChild(f); setTimeout(() => f.remove(), 1900);
+}
+function toast(text) {
+  const f = document.createElement('div'); f.className = 'pill on toast'; f.innerHTML = `<div class="t">${text}</div>`;
+  document.body.appendChild(f); setTimeout(() => { f.classList.remove('on'); setTimeout(() => f.remove(), 600); }, 1800);
+}
+
+/* 休息到点之后过了多少分钟（负数：还没到） */
+const over = () => S.sit - S.restAt;
+
+/* ================= 休息 · 涨潮 =================
+   到点前 5 分钟水面先在屏幕底边亮一条线；到点后坐得越久水越高（40 分钟涨到 55%）。
+   起身离开（键鼠空闲）潮水自己退下去，不用点任何东西。 */
+let vt = 0;
+const bubbles = Array.from({ length: 22 }, () => ({ x: Math.random(), y: Math.random(), s: .4 + Math.random() * .8, r: 1 + Math.random() * 2.2 }));
+function tideTarget() { const o = over(); return o < -5 ? 0 : o < 0 ? .012 * (o + 5) / 5 : .012 + .55 * Math.min(1, o / 40); }
+function waveY(x, base, amp, ph) { return base + amp * (.62 * Math.sin(x * .0055 + T * .8 + ph) + .38 * Math.sin(x * .0165 - T * 1.5 + ph * 2)); }
+function drawTide(dt) {
+  const tg = tideTarget();
+  vt = tg > vt ? Math.min(tg, vt + dt * .08) : Math.max(tg, vt - dt * .16);
+  if (vt < .0008) return;
+  const c = dark() ? [64, 168, 200] : [14, 127, 163];
+  const crest = dark() ? [150, 215, 235] : [14, 127, 163];
+  const level = H * (1 - vt), amp = S.reduce ? 0 : 2 + 6 * Math.min(1, vt / .12);
+  // 后浪：更淡，错开相位，给一点纵深
+  for (const [ph, a0, a1, off] of [[2.1, .05, .10, -7], [0, .09, .26, 0]]) {
+    ctx.beginPath(); ctx.moveTo(0, H);
+    for (let x = 0; x <= W + 8; x += 8) ctx.lineTo(x, waveY(x, level + off, amp, ph));
+    ctx.lineTo(W, H); ctx.closePath();
+    const g = ctx.createLinearGradient(0, level - 12, 0, H);
+    g.addColorStop(0, rgba(c, a0)); g.addColorStop(1, rgba(c, a1)); ctx.fillStyle = g; ctx.fill();
+  }
+  // 浪尖一条亮线
+  ctx.beginPath();
+  for (let x = 0; x <= W + 8; x += 8) { const y = waveY(x, level, amp, 0); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+  ctx.strokeStyle = rgba(crest, dark() ? .7 : .55); ctx.lineWidth = 1.5; ctx.stroke();
+  if (S.reduce) { drawGauge(level, c); return; }
+  // 水面上的碎光
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 18; i++) {
+    const x = ((i * 211.3 + T * (14 + i % 4 * 6) * (i % 2 ? 1 : -1)) % W + W) % W;
+    const y = waveY(x, level, amp, 0) + 5 + (i % 3) * 7;
+    if (y > H) continue;
+    const a = .3 * (.5 + .5 * Math.sin(T * 1.7 + i * 1.3));
+    ctx.beginPath(); ctx.moveTo(x - 6 - i % 3 * 4, y); ctx.lineTo(x + 6 + i % 3 * 4, y);
+    ctx.strokeStyle = rgba(crest, a); ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  // 往上冒的小气泡
+  if (vt > .04) for (const b of bubbles) {
+    b.y -= b.s * .0012 * 60 * dt * 6; if (b.y < 0) { b.y = 1; b.x = Math.random(); }
+    const y = level + (H - level) * b.y, x = b.x * W + Math.sin(T * 2 + b.x * 30) * 4;
+    ctx.beginPath(); ctx.arc(x, y, b.r, 0, Math.PI * 2); ctx.strokeStyle = rgba(crest, .22 * b.y + .06); ctx.lineWidth = 1; ctx.stroke();
+  }
+  drawGauge(level, c);
+}
+/* 右边缘的潮位刻度：只画在水下 */
+function drawGauge(level, c) {
+  const x = W - 16;
+  for (let k = 1, y = H - 24; y > level + 6; k++, y -= 24) {
+    const long = k % 5 === 0;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - (long ? 14 : 7), y);
+    ctx.strokeStyle = rgba(dark() ? [210, 235, 245] : c, long ? .5 : .28); ctx.lineWidth = 1; ctx.stroke();
+  }
+  ctx.beginPath(); ctx.moveTo(x + 2, level); ctx.lineTo(x - 8, level - 5); ctx.lineTo(x - 8, level + 5); ctx.closePath();
+  ctx.fillStyle = rgba(dark() ? [170, 225, 240] : c, .8); ctx.fill();
+}
+
+/* 休息提醒的牌子：四种效果共用，到点后一直留着，直到用户点“起来了”“10 分钟后”，或者离开电脑 */
+const REST_SUB = { tide: '起来走走，潮水就退了', breath: '跟着光深呼吸，再起来走走' };
+function restPill() {
+  const el = $('restPill'), show = over() >= 0;
+  el.classList.toggle('on', show);
+  if (!show) return;
+  $('restT').textContent = `已经坐了 ${dur(S.sit)}`;
+  $('restS').textContent = REST_SUB[S.rest];
+  const w = el.offsetWidth, h = el.offsetHeight;
+  const y = S.rest === 'tide' ? clamp(H * (1 - vt) - h - 18, 40, H - h - 20) : H - h - 28;
+  place(el, W - w - 40, y);
+}
+
+/* ================= 休息 · 呼吸 =================
+   到点（以及之后每 10 分钟）屏幕四周亮起一圈光，按吸 4 秒、呼 6 秒带你做三次深呼吸；
+   做完不消失，留一圈很淡的光慢慢起伏，直到用户点了牌子或离开电脑。 */
+let breath = null, va = 0;
+function drawBreath(dt) {
+  const el = $('breathPill'), due = S.rest === 'breath' && over() >= 0;
+  const e = breath ? T - breath.t0 : 99, total = 30, guided = !!breath && e < total;
+  if (breath && e > total) breath = null;
+  va = clamp(va + (due || guided ? 1 : -1) * dt * 1.2, 0, 1);
+  el.classList.toggle('on', guided);
+  if (va <= 0) return;
+  let b, cyc = 0, ph = 0, inhale = false;
+  if (guided) {
+    cyc = Math.min(2, Math.floor(e / 10)); ph = e % 10; inhale = ph < 4;
+    b = S.reduce ? .6 : inhale ? ease(ph / 4) : 1 - ease(clamp((ph - 4) / 6, 0, 1));
+  } else b = S.reduce ? .2 : .14 + .1 * Math.sin(T * .7);    // 等着的时候：很淡、很慢
+  const c = dark() ? [96, 196, 222] : [14, 127, 163];
+  const d = 26 + 120 * b, a = (.1 + .34 * b) * va;
+  const edge = (x0, y0, x1, y1, rx, ry, rw, rh) => {
+    const g = ctx.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, rgba(c, a)); g.addColorStop(1, rgba(c, 0));
+    ctx.fillStyle = g; ctx.fillRect(rx, ry, rw, rh);
+  };
+  edge(0, 0, 0, d, 0, 0, W, d); edge(0, H, 0, H - d, 0, H - d, W, d);
+  edge(0, 0, d, 0, 0, 0, d, H); edge(W, 0, W - d, 0, W - d, 0, d, H);
+  ctx.strokeStyle = rgba(c, a * 1.4); ctx.lineWidth = 2; ctx.strokeRect(1, 1, W - 2, H - 2);
+  if (!guided) return;
+  $('breathT').textContent = S.reduce ? '慢慢深呼吸三次' : inhale ? '吸 气' : '呼 气';
+  $('breathN').textContent = S.reduce ? Math.ceil(total - e) : inhale ? Math.ceil(4 - ph) : Math.ceil(10 - ph);
+  [...el.querySelectorAll('.dots i')].forEach((d, i) => d.classList.toggle('on', i <= cyc));
+  el.style.transform = `scale(${1 + .05 * b})`;
+  place(el, (W - el.offsetWidth) / 2, H - el.offsetHeight - 56);
+}
+
+/* ================= 喝水 · 水珠 =================
+   该喝水前 18 分钟，菜单栏下沿凝出一颗水珠，越来越大；到点抖两下掉下去，在屏幕底边溅开、留下一摊水。
+   没理会每 10 分钟再掉一颗，水洼越积越大。点一下水珠或水洼 = 喝了一口。 */
+/* 水珠挂在芽同一侧的顶边：芽在左半边就挂左边，反之挂右边 */
+const dropX = () => (plantX / W < .5 ? .15 : .55) + Math.random() * .3;
+const D = { x: .7, dueAt: WATER, growFrom: WATER - 18, phase: 'grow', t0: 0, y: 0, v: 0 };
+let puddles = [], parts = [], rings = [];
+function dropR() { return lerp(2.5, 13, clamp((S.since - D.growFrom) / (D.dueAt - D.growFrom), 0, 1)); }
+function dropPath(x, top, r, sy) {
+  const cy = top + r * 1.3 * sy;
+  ctx.beginPath(); ctx.moveTo(x - r * .3, top);
+  ctx.bezierCurveTo(x - r * .4, top + r * .5 * sy, x - r, cy - r * .5, x - r, cy);
+  ctx.arc(x, cy, r, P, 0, true);
+  ctx.bezierCurveTo(x + r, cy - r * .5, x + r * .4, top + r * .5 * sy, x + r * .3, top);
+  ctx.closePath(); return cy;
+}
+function paintDrop(x, top, r, sy) {
+  const cy = dropPath(x, top, r, sy);
+  const g = ctx.createRadialGradient(x - r * .35, cy - r * .35, 0, x, cy, r * 1.1);
+  g.addColorStop(0, 'rgba(255,255,255,.65)'); g.addColorStop(.35, 'rgba(190,230,245,.28)'); g.addColorStop(1, 'rgba(70,160,195,.5)');
+  ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, cy, r * .78, P * .2, P * .8); ctx.strokeStyle = 'rgba(0,50,70,.25)'; ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(x - r * .38, cy - r * .38, r * .18, r * .28, -.6, 0, P * 2); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+  return cy;
+}
+function splash(x) {
+  for (let i = 0; i < 16; i++) {
+    const a = -P / 2 + (Math.random() - .5) * 2.2, s = 120 + Math.random() * 220;
+    parts.push({ x, y: H - 6, vx: Math.cos(a) * s * .6, vy: Math.sin(a) * s, r: 1.2 + Math.random() * 2, life: 1 });
+  }
+  rings.push({ x, t: 0 }, { x, t: -.18 });
+  const near = puddles.find((p) => Math.abs(p.x - x) < 90);
+  if (near) near.w2 = Math.min(near.w2 + 22, 150); else puddles.push({ x, w: 0, w2: 46, gone: false });
+}
+function drink(x, y) {
+  S.since = 0; S.drinks++; S.waterQuiet = 0;
+  floatText(x, y - 24, `喝了一口 · 今天第 ${S.drinks} 杯`);
+  if (D.phase === 'grow' || D.phase === 'wobble') {
+    const r = dropR(), cy = TOP + r * 1.3;
+    for (let i = 0; i < 12; i++) { const a = i / 12 * P * 2; parts.push({ x: D.x * W + Math.cos(a) * r, y: cy + Math.sin(a) * r, vx: Math.cos(a) * 90, vy: Math.sin(a) * 90 - 40, r: 1.5, life: .8 }); }
+  }
+  for (const p of puddles) p.gone = true;
+  D.phase = 'grow'; D.dueAt = WATER; D.growFrom = WATER - 18; D.x = dropX();
+  plantWater(x);
+}
+function drawDrop(dt) {
+  const hd = $('hitDrop'), hp = $('hitPuddle');
+  const sx = D.x * W;
+  // 掉下来的、溅起的水
+  if (D.phase === 'grow' && S.since >= D.dueAt) {
+    if (S.reduce) D.phase = 'due'; else { D.phase = 'wobble'; D.t0 = T; }
+  }
+  if (D.phase === 'due' && S.since < D.dueAt) D.phase = 'grow';
+  const r = dropR();
+  if (D.phase === 'grow' || D.phase === 'due') {
+    if (S.since >= D.growFrom) {
+      const wob = S.reduce ? 0 : Math.sin(T * 2.2) * .03 * r / 13;
+      paintDrop(sx, TOP, r, 1 + wob);
+      Object.assign(hd.style, { width: '40px', height: '44px' }); place(hd, sx - 20, TOP - 4);
+    } else hide(hd);
+  } else if (D.phase === 'wobble') {
+    const e = T - D.t0, sy = 1 + .18 * Math.sin(e * 20) * Math.exp(-e * 1.5) + e * .35;
+    paintDrop(sx, TOP, 13, sy);
+    Object.assign(hd.style, { width: '40px', height: '50px' }); place(hd, sx - 20, TOP - 4);
+    if (e > 1.3) { D.phase = 'fall'; D.y = TOP + 13 * 1.3 * sy; D.v = 0; }
+  } else if (D.phase === 'fall') {
+    hide(hd);
+    D.v += 2600 * dt; D.y += D.v * dt;
+    ctx.beginPath(); ctx.moveTo(sx, D.y - 10 - D.v * .05); ctx.lineTo(sx, D.y - 10);
+    ctx.strokeStyle = 'rgba(190,230,245,.35)'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.stroke();
+    ctx.save(); ctx.translate(sx, D.y); ctx.scale(.85, 1.35); ctx.beginPath(); ctx.arc(0, 0, 10, 0, P * 2);
+    const g = ctx.createRadialGradient(-3, -3, 0, 0, 0, 11); g.addColorStop(0, 'rgba(255,255,255,.7)'); g.addColorStop(1, 'rgba(70,160,195,.5)');
+    ctx.fillStyle = g; ctx.fill(); ctx.restore();
+    if (D.y >= H - 10) { splash(sx); D.phase = 'grow'; D.growFrom = S.since; D.dueAt = S.since + REPEAT; D.x = dropX(); }
+  }
+  // 水洼
+  const pc = dark() ? [120, 200, 225] : [40, 140, 175];
+  let box = null;
+  puddles = puddles.filter((p) => {
+    p.w += ((p.gone ? 0 : p.w2) - p.w) * Math.min(1, dt * (p.gone ? 2.2 : 3.5));
+    if (p.gone && p.w < 1) return false;
+    if (p.gone && !S.reduce && Math.random() < .5) parts.push({ x: p.x + (Math.random() - .5) * p.w * 1.6, y: H - 6, vx: 0, vy: -60 - Math.random() * 60, r: 1.2, life: .7, steam: true });
+    const g = ctx.createRadialGradient(p.x, H - 3, 0, p.x, H - 3, p.w);
+    g.addColorStop(0, rgba(pc, .38)); g.addColorStop(1, rgba(pc, .12));
+    ctx.beginPath(); ctx.ellipse(p.x, H - 3, p.w, 7 + p.w * .03, 0, P, 0); ctx.fillStyle = g; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(p.x, H - 3, p.w, 7 + p.w * .03, 0, P * 1.15, P * 1.85); ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 1; ctx.stroke();
+    if (!S.reduce) { const sh = (Math.sin(T * 1.4 + p.x) * .5 + .5) * p.w * .5; ctx.beginPath(); ctx.moveTo(p.x - sh, H - 6); ctx.lineTo(p.x - sh + 12, H - 6); ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.stroke(); }
+    if (!p.gone) box = box ? [Math.min(box[0], p.x - p.w), Math.max(box[1], p.x + p.w)] : [p.x - p.w, p.x + p.w];
+    return true;
+  });
+  if (box) { Object.assign(hp.style, { width: box[1] - box[0] + 'px', height: '30px' }); place(hp, box[0], H - 26); } else hide(hp);
+  // 溅开的涟漪
+  rings = rings.filter((g) => {
+    g.t += dt; if (g.t < 0) return true; if (g.t > 1) return false;
+    ctx.beginPath(); ctx.ellipse(g.x, H - 4, 14 + g.t * 80, 3 + g.t * 8, 0, P, 0);
+    ctx.strokeStyle = rgba(pc, .55 * (1 - g.t)); ctx.lineWidth = 1.2; ctx.stroke(); return true;
+  });
+  // 提示牌：到点之后挂在水洼上方
+  const el = $('waterPill'), due = S.since >= WATER && S.since >= S.waterQuiet && (puddles.some((p) => !p.gone) || D.phase === 'due');
+  el.classList.toggle('on', due);
+  if (due) {
+    $('waterT').textContent = `${dur(S.since)}没喝水了`;
+    $('waterS').textContent = '不喝的话，水洼会越积越大';
+    const ax = box ? (box[0] + box[1]) / 2 : sx;
+    place(el, clamp(ax - el.offsetWidth / 2, 20, W - el.offsetWidth - 20), S.reduce ? TOP + 50 : H - el.offsetHeight - 40);
+  }
+}
+$('hitDrop').onclick = (e) => drink(e.clientX, e.clientY);
+$('hitPuddle').onclick = (e) => drink(e.clientX, e.clientY);
+
+/* ================= 喝水 · 芽 =================
+   平时不在屏幕上。到喝水间隔的 6 成，左下角从屏幕底边探出一株小芽，离上次喝水越久越蔫、越低头、颜色发黄；
+   点它浇一下，它挺起来、多长一片叶子，停 6 秒让你看一眼，再缩回屏幕下面。
+   一天喝够 8 杯开一朵花，第二天从两片叶子重新长。 */
+let plantX = 150;                                   // 芽的位置：沿底边左右拖，松手记住（正式版存成工作区宽度的比例）
+let pd = 0, pv = 0, leafGrow = 1, watering = null, plantBox = null, rise = 0, wateredAt = -99;
+function plantWater(x) { if (S.water !== 'sprout') return; watering = { t0: T }; leafGrow = 0; wateredAt = T; }
+function drawSprout(dt) {
+  const el = $('waterPill'), hp = $('hitPlant');
+  const t = S.since / WATER, tg = easeOut(clamp((t - .55) / .75, 0, 1));
+  // 弹簧：浇水后挺起来有一点回弹
+  if (S.reduce) pd = tg; else { pv += (90 * (tg - pd) - 11 * pv) * dt; pd += pv * dt; }
+  leafGrow = Math.min(1, leafGrow + dt * (watering ? .9 : 3));
+  // 探出 / 缩回：快该喝水了才出来；浇完水停 6 秒再缩回去
+  const show = S.since >= WATER * .6 || T - wateredAt < 6;
+  rise = S.reduce ? (show ? 1 : 0) : clamp(rise + (show ? 1 : -1) * dt * .7, 0, 1);
+  if (rise <= 0) { el.classList.remove('on'); return; }
+  const n = Math.min(2 + S.drinks, 12), h = 52 + n * 11;
+  const bx = clamp(plantX, 60, W - 60), by = H + (1 - ease(rise)) * (h + 50);
+  const sway = S.reduce ? 0 : .045 * Math.sin(T * 1.2) + .02 * Math.sin(T * 2.7);
+  const healthy = [111, 195, 160], dry = [196, 168, 98];
+  const col = mix(healthy, dry, clamp(pd, 0, 1)), stemC = mix([78, 150, 120], [150, 125, 80], clamp(pd, 0, 1));
+  // 沿茎积分出一串点：越往上弯得越厉害（蔫了就往左下垂）
+  const pts = [[bx, by - 6]], N = 24;
+  for (let i = 1; i <= N; i++) {
+    const s = i / N, th = sway * s - pd * 1.9 * Math.pow(s, 1.6);
+    const [px, py] = pts[i - 1]; pts.push([px + Math.sin(th) * h / N, py - Math.cos(th) * h / N]);
+  }
+  const ang = (i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(N, i + 1)]; return Math.atan2(b[0] - a[0], -(b[1] - a[1])); };
+  // 土
+  ctx.beginPath(); ctx.ellipse(bx, by, 38, 12, 0, P, 0); ctx.fillStyle = dark() ? 'rgba(120,95,70,.75)' : 'rgba(130,100,72,.7)'; ctx.fill();
+  // 茎
+  ctx.beginPath(); ctx.moveTo(...pts[0]); for (const p of pts) ctx.lineTo(...p);
+  ctx.strokeStyle = rgba(stemC, .95); ctx.lineWidth = 3.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+  // 叶子：交替两侧，蔫了往下耷拉
+  for (let i = 0; i < n; i++) {
+    const s = .22 + .7 * (i / Math.max(1, n - 1)), idx = Math.round(s * N), [lx, ly] = pts[idx];
+    const side = i % 2 ? 1 : -1, base = ang(idx);
+    const a = lerp(base + side * (1.05 - .3 * s), side * (P - .5), pd * .85);
+    const L = (20 + 9 * (1 - s)) * (i === n - 1 ? easeOut(leafGrow) : 1);
+    if (L < .5) continue;
+    ctx.save(); ctx.translate(lx, ly); ctx.rotate(a);
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(L * .55, -L * .5, 0, -L); ctx.quadraticCurveTo(-L * .55, -L * .5, 0, 0);
+    ctx.fillStyle = rgba(mix(col, [255, 255, 255], i === n - 1 ? .12 : 0), .95); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0, -1); ctx.lineTo(0, -L * .8); ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
+  }
+  // 顶上：花苞；今天喝够 8 杯开花
+  const tip = pts[N];
+  if (S.drinks >= 8) {
+    for (let k = 0; k < 5; k++) { const a = k / 5 * P * 2 + T * .1; ctx.beginPath(); ctx.ellipse(tip[0] + Math.cos(a) * 6, tip[1] + Math.sin(a) * 6, 5, 3.5, a, 0, P * 2); ctx.fillStyle = rgba(mix([207, 147, 192], dry, pd * .6), .95); ctx.fill(); }
+    ctx.beginPath(); ctx.arc(...tip, 3.2, 0, P * 2); ctx.fillStyle = '#E8C46A'; ctx.fill();
+  } else { ctx.beginPath(); ctx.ellipse(tip[0], tip[1], 3.5, 5, ang(N), 0, P * 2); ctx.fillStyle = rgba(col, 1); ctx.fill(); }
+  // 浇水：一串水滴落到芽上
+  if (watering) {
+    const e = T - watering.t0;
+    for (let k = 0; k < 9; k++) {
+      const ee = e - k * .07; if (ee < 0 || ee > .7) continue;
+      const y = tip[1] - 150 + ee * ee * 600, x = bx - 20 + k * 6 + Math.sin(k) * 4;
+      if (y > by) continue;
+      ctx.beginPath(); ctx.ellipse(x, y, 2, 3.5, 0, 0, P * 2); ctx.fillStyle = 'rgba(170,220,240,.85)'; ctx.fill();
+    }
+    if (e > 1.2) watering = null;
+  }
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  plantBox = [Math.min(...xs) - 30, Math.min(...ys) - 20, Math.max(...xs) + 30, by];
+  Object.assign(hp.style, { width: plantBox[2] - plantBox[0] + 'px', height: plantBox[3] - plantBox[1] + 'px' }); place(hp, plantBox[0], plantBox[1]);
+  // 渴了：芽旁边一块小牌子
+  const due = S.since >= WATER && S.since >= S.waterQuiet;
+  el.classList.toggle('on', due);
+  if (due) {
+    $('waterT').textContent = `渴了 · ${dur(S.since)}没喝水`;
+    $('waterS').textContent = '它也渴得低下头了';
+    const right = plantBox[2] + 6 + el.offsetWidth < W - 20;  // 右边放不下就放到芽左边
+    place(el, right ? plantBox[2] + 6 : plantBox[0] - el.offsetWidth - 6, Math.max(TOP + 20, plantBox[1] + 10));
+  }
+}
+/* 点一下 = 喝了；按住拖超过 4 px = 沿底边挪位置（只横向），松手记住 */
+{
+  const hp = $('hitPlant');
+  let down = null;
+  hp.addEventListener('pointerdown', (e) => { down = { x: e.clientX, from: plantX, moved: false }; hp.setPointerCapture(e.pointerId); });
+  hp.addEventListener('pointermove', (e) => {
+    if (!down) return;
+    if (!down.moved && Math.abs(e.clientX - down.x) > 4) { down.moved = true; hp.style.cursor = 'grabbing'; }
+    if (down.moved) plantX = clamp(down.from + e.clientX - down.x, 60, W - 60);
+  });
+  hp.addEventListener('pointerup', (e) => {
+    if (down && !down.moved) drink(e.clientX, e.clientY);
+    down = null; hp.style.cursor = 'grab';
+  });
+  hp.addEventListener('pointercancel', () => { down = null; hp.style.cursor = 'grab'; });
+}
+
+/* 粒子（溅水、蒸发） */
+function drawParts(dt) {
+  parts = parts.filter((p) => {
+    p.life -= dt * (p.steam ? 1.2 : 1.6); if (p.life <= 0) return false;
+    if (!p.steam) p.vy += 900 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.y > H) return false;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, P * 2);
+    ctx.fillStyle = p.steam ? `rgba(220,240,250,${.4 * p.life})` : `rgba(180,225,242,${.85 * p.life})`; ctx.fill();
+    return true;
+  });
+}
+
+/* ---------- 触发与计时 ---------- */
+function fireRest() {
+  if (S.rest === 'breath' && !breath) breath = { t0: T };
+}
+function restReset() {
+  S.sit = 0; S.restAt = REST; S.nextFire = REST;
+  breath = null;
+}
+function away() { restReset(); toast('离开了 5 分钟 · 重新计时'); }
+$('restDone').onclick = restReset;
+$('snooze').onclick = () => { S.restAt = S.sit + REPEAT; S.nextFire = S.restAt; breath = null; };
+$('waterDone').onclick = () => { const r = $('waterPill').getBoundingClientRect(); drink(r.left + r.width / 2, r.top); };
+$('waterSnooze').onclick = () => { S.waterQuiet = S.since + REPEAT; };
+$('away').onclick = away;
+$('toRest').onclick = () => { S.sit = S.restAt - 1; S.nextFire = S.restAt; };
+$('toWater').onclick = () => { S.since = Math.max(S.since, WATER - 3); if (S.water === 'drop' && D.phase === 'grow' && D.dueAt !== WATER && S.since < D.growFrom) { D.dueAt = WATER; D.growFrom = WATER - 18; } };
+$('play').onclick = () => { S.playing = !S.playing; $('play').textContent = S.playing ? '暂停' : '继续'; };
+
+/* 控制条 */
+function syncSeg() {
+  document.querySelectorAll('.seg').forEach((seg) => {
+    const k = seg.dataset.k, v = k === 'reduce' ? (S.reduce ? '1' : '0') : String(S[k]);
+    seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+  });
+  document.documentElement.dataset.theme = S.theme;
+}
+document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const k = seg.dataset.k, v = b.dataset.v;
+  if (k === 'reduce') S.reduce = v === '1';
+  else if (k === 'speed') S.speed = +v;
+  else S[k] = v;
+  if (k === 'rest') { breath = null; if (over() >= 0) fireRest(); }
+  if (k === 'water') { pd = 0; pv = 0; puddles = []; }
+  syncSeg();
+}));
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'TEXTAREA') return;
+  if (e.key === 'h' || e.key === 'H') $('hud').classList.toggle('off');
+});
+syncSeg();
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now; T += dt;
+  if (S.playing) { const m = dt * S.speed / 60; S.sit += m; S.since += m; }
+  while (S.sit >= S.nextFire) { fireRest(); S.nextFire += REPEAT; }
+  ctx.clearRect(0, 0, W, H);
+  if (S.rest === 'tide') drawTide(dt); else vt = 0;
+  drawBreath(dt); restPill();
+  hide($('hitDrop')); hide($('hitPuddle')); hide($('hitPlant'));
+  if (S.water === 'drop') drawDrop(dt); else { puddles = []; }
+  if (S.water === 'sprout') drawSprout(dt);
+  drawParts(dt);
+  $('clock').innerHTML = `已坐 <b>${dur(S.sit)}</b> · 上次喝水 <b>${dur(S.since)}</b>前 · 今天 <b>${S.drinks}</b> 杯`;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

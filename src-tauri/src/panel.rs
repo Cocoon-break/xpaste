@@ -596,13 +596,14 @@ pub fn other_took_key(app: &AppHandle) {
 }
 
 /// 晾衣绳撤下前面板拿着键盘（`line::take_down` 查的），撤下后却没了：键盘被系统连带收走，还给面板。
+/// 健康管家预览时点了浮层、键盘被浮层拿走，也用它还给面板（`health_window::preview_end`）。
 pub fn regain_key(app: &AppHandle) {
     later(app, 50, |app| {
         let Some(w) = window(app) else { return };
         if !UP.load(Ordering::SeqCst) || !visible(app) || holds_key(app) {
             return;
         }
-        log::info!("晾衣绳撤下时带走了面板的键盘，还给面板");
+        log::info!("面板的键盘被本应用的浮层带走，还给面板");
         if let Err(e) = front_and_focus(app, &w) {
             log::warn!("面板取回键盘失败：{e}");
         }
@@ -687,13 +688,14 @@ fn watch(_: &AppHandle) {}
 
 /// 面板失焦时能不能隐藏（M04 规则 3）：设置、确认框开着照常隐藏；片段对话框开着或正在选文件夹、
 /// 下载语言包期间（系统确认框会抢焦点）、划词卡片拿着键盘时（M26 规则 18）、截图或录屏遮罩进行中
-/// （M15 交互规则 4：面板留着一起截进去）不隐藏。失焦事件与所有补隐藏的路径都按它判断。
+/// （M15 交互规则 4：面板留着一起截进去）、健康管家预览中（点浮层、拖芽时设置不关，M35 规则 15，预览结束时补上）不隐藏。失焦事件与所有补隐藏的路径都按它判断。
 pub fn blur_hides(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     !state.blur_keeps.load(Ordering::SeqCst)
         && !state.tr_download_panel.load(Ordering::SeqCst)
         && !crate::trcard::has_keyboard(app)
         && !crate::shot::active(app)
+        && !crate::health_window::previewing()
 }
 
 /// 面板可见。

@@ -64,6 +64,24 @@ pub enum RecQuality {
     Small,
 }
 
+/// 休息提醒的样式（M35 规则 5、6）：涨潮（默认）| 呼吸。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestStyle {
+    #[default]
+    Tide,
+    Breath,
+}
+
+/// 喝水提醒的样式（M35 规则 7、8）：芽（默认）| 水珠。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaterStyle {
+    #[default]
+    Sprout,
+    Drop,
+}
+
 /// 不能出现在日志与调试输出里的设置值（翻译的 API Key 与接口地址，5.2 第 3 条）：`{:?}` 只显示是否为空，
 /// 序列化与普通字符串相同，读取当作 `String`。
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -229,6 +247,26 @@ pub struct Settings {
     pub snippet_hotkey: String,
     /// 允许自动展开片段关键词的总开关，默认关（M25 规则 14）
     pub auto_expand: bool,
+    /// 健康管家总开关，默认关（M35 规则 1）
+    pub health_enabled: bool,
+    /// 休息提醒开关，默认开（M35 规则 1）
+    pub health_rest: bool,
+    /// 休息间隔分钟，30 | 45 | 60 | 90 | 120（M35 规则 4）
+    pub health_rest_min: u32,
+    /// 离开多久算休息过，分钟，3 | 5 | 10（M35 规则 2）
+    pub health_away_min: u32,
+    /// 休息提醒样式（M35 规则 5、6）
+    #[serde(deserialize_with = "tolerant_default")]
+    pub health_rest_style: RestStyle,
+    /// 喝水提醒开关，默认开（M35 规则 1）
+    pub health_water: bool,
+    /// 喝水间隔分钟，30 | 45 | 60 | 90（M35 规则 4）
+    pub health_water_min: u32,
+    /// 喝水提醒样式（M35 规则 7、8）
+    #[serde(deserialize_with = "tolerant_default")]
+    pub health_water_style: WaterStyle,
+    /// 提醒出来后没人理多久自动收起，分钟，1 | 3 | 5 | 10，默认 3（M35 规则 4）
+    pub health_linger_min: u32,
 }
 
 /// 搅拌机的配方：名字、提示词、是否在杯口显示；`builtin` 是自带配方的键名，自定义的为空
@@ -466,6 +504,15 @@ impl Default for Settings {
             restore_pins: true,
             snippet_hotkey: String::new(),
             auto_expand: false,
+            health_enabled: false,
+            health_rest: true,
+            health_rest_min: 60,
+            health_away_min: 5,
+            health_rest_style: RestStyle::default(),
+            health_water: true,
+            health_water_min: 45,
+            health_water_style: WaterStyle::default(),
+            health_linger_min: 3,
         }
     }
 }
@@ -1025,9 +1072,50 @@ impl Settings {
         if !(w >= 360.0 && h >= 400.0) {
             return fail("精简面板尺寸不能小于 360 × 400");
         }
+        // 开发构建多几个短间隔（设计 §8），报错文案只说正式的
+        let dev = cfg!(debug_assertions);
+        if !health_rest_minutes(dev).contains(&self.health_rest_min) {
+            return fail("休息间隔只能是 30、45、60、90 或 120 分钟");
+        }
+        if !health_away_minutes(dev).contains(&self.health_away_min) {
+            return fail("离开时长只能是 3、5 或 10 分钟");
+        }
+        if !health_water_minutes(dev).contains(&self.health_water_min) {
+            return fail("喝水间隔只能是 30、45、60 或 90 分钟");
+        }
+        if !HEALTH_LINGER_MINUTES.contains(&self.health_linger_min) {
+            return fail("提醒停留时长只能是 1、3、5 或 10 分钟");
+        }
         Ok(())
     }
 }
+
+/// 休息间隔可选的分钟数（M35 规则 4）；`dev` = 开发构建，多 1 / 2 / 5 分钟方便测（设计 §8）。
+/// 设置页的选项在 src/settings-form.ts 的 `healthMinutes`，两边一起改
+pub fn health_rest_minutes(dev: bool) -> &'static [u32] {
+    if dev {
+        &[1, 2, 5, 30, 45, 60, 90, 120]
+    } else {
+        &[30, 45, 60, 90, 120]
+    }
+}
+
+/// 离开多久算休息过（M35 规则 2）；开发构建多 1 分钟
+pub fn health_away_minutes(dev: bool) -> &'static [u32] {
+    if dev { &[1, 3, 5, 10] } else { &[3, 5, 10] }
+}
+
+/// 喝水间隔（M35 规则 4）；开发构建多 1 / 2 / 5 分钟
+pub fn health_water_minutes(dev: bool) -> &'static [u32] {
+    if dev {
+        &[1, 2, 5, 30, 45, 60, 90]
+    } else {
+        &[30, 45, 60, 90]
+    }
+}
+
+/// 没人理多久收起（M35 规则 4）
+pub const HEALTH_LINGER_MINUTES: [u32; 4] = [1, 3, 5, 10];
 
 /// 剪切板里一个 item 的一种格式的原始数据。
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1865,6 +1953,140 @@ mod tests {
         assert_eq!((s.rec_quality, s.rec_fps), (RecQuality::Small, 60));
         let s: Settings = serde_json::from_str(r#"{"recQuality":"high"}"#).unwrap();
         assert_eq!(s.rec_quality, RecQuality::High);
+    }
+
+    #[test]
+    fn health_defaults() {
+        let d = Settings::default();
+        assert!(!d.health_enabled);
+        assert!(d.health_rest && d.health_water);
+        assert_eq!(
+            (d.health_rest_min, d.health_away_min, d.health_water_min),
+            (60, 5, 45)
+        );
+        assert_eq!(d.health_linger_min, 3);
+        assert_eq!(
+            (d.health_rest_style, d.health_water_style),
+            (RestStyle::Tide, WaterStyle::Sprout)
+        );
+    }
+
+    #[test]
+    fn validate_health_minutes() {
+        for m in [30, 45, 60, 90, 120] {
+            assert!(
+                Settings {
+                    health_rest_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 10, 61, 180] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_rest_min: m,
+                    ..Default::default()
+                }),
+                "休息间隔只能是 30、45、60、90 或 120 分钟"
+            );
+        }
+        for m in [3, 5, 10] {
+            assert!(
+                Settings {
+                    health_away_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 2, 4, 15] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_away_min: m,
+                    ..Default::default()
+                }),
+                "离开时长只能是 3、5 或 10 分钟"
+            );
+        }
+        for m in [30, 45, 60, 90] {
+            assert!(
+                Settings {
+                    health_water_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 20, 120] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_water_min: m,
+                    ..Default::default()
+                }),
+                "喝水间隔只能是 30、45、60 或 90 分钟"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_health_linger() {
+        for m in [1, 3, 5, 10] {
+            assert!(
+                Settings {
+                    health_linger_min: m,
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for m in [0, 2, 4, 15] {
+            assert_eq!(
+                invalid(&Settings {
+                    health_linger_min: m,
+                    ..Default::default()
+                }),
+                "提醒停留时长只能是 1、3、5 或 10 分钟"
+            );
+        }
+    }
+
+    /// 可选分钟数：开发构建多几个短的（设计 §8）；和 src/settings-form.test.ts 的 healthMinutes 对照着改
+    #[test]
+    fn health_minute_sets() {
+        assert_eq!(health_rest_minutes(false), [30, 45, 60, 90, 120]);
+        assert_eq!(health_rest_minutes(true), [1, 2, 5, 30, 45, 60, 90, 120]);
+        assert_eq!(health_away_minutes(false), [3, 5, 10]);
+        assert_eq!(health_away_minutes(true), [1, 3, 5, 10]);
+        assert_eq!(health_water_minutes(false), [30, 45, 60, 90]);
+        assert_eq!(health_water_minutes(true), [1, 2, 5, 30, 45, 60, 90]);
+        assert_eq!(HEALTH_LINGER_MINUTES, [1, 3, 5, 10]);
+    }
+
+    /// 短间隔只在开发构建里放行（测试就是开发构建）
+    #[test]
+    fn validate_dev_short_minutes() {
+        let s = Settings {
+            health_rest_min: 1,
+            health_away_min: 1,
+            health_water_min: 2,
+            ..Default::default()
+        };
+        assert_eq!(s.validate().is_ok(), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn health_style_tolerates_unknown() {
+        let s: Settings =
+            serde_json::from_str(r#"{"healthRestStyle":"sun","healthWaterStyle":7}"#).unwrap();
+        assert_eq!(
+            (s.health_rest_style, s.health_water_style),
+            (RestStyle::Tide, WaterStyle::Sprout)
+        );
     }
 
     #[test]

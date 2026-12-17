@@ -97,6 +97,9 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
     fn CGEventSourceFlagsState(state_id: i32) -> u64;
+    fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
+    // objc2-core-graphics 的同名封装要开它的 libc 特性，这里直接声明；boolean_t 是 32 位整数
+    fn CGDisplayIsAsleep(display: CGDirectDisplayID) -> i32;
 }
 
 /// 回调：`code` 0 成功（`out` 为译文），1 缺语言包（`out` 为源语言代码），2 不支持，3 其他失败。
@@ -474,13 +477,15 @@ pub fn window_rects() -> Vec<WinRect> {
 
 /// 最前面那个应用在屏上、可能是全屏的窗口外框（不透明度大于 0），由前到后。layer 0 以上的都算（放映窗口常在更高的层级）；
 /// layer 0 的普通窗口只在这个应用有窗口在全屏空间里时才算：菜单栏自动隐藏时，最大化的窗口也盖满整屏，光看外框分不出来。
-/// 没有辅助功能权限、读不到时照旧都算。看它们有没有盖满一块屏，就知道前台是不是全屏应用、全屏演示。读不到前台应用时为空。
+/// 没有辅助功能权限、读不到时照旧都算。看它们有没有盖满一块屏，就知道前台是不是全屏应用、全屏演示。
+/// 读不到前台应用、或前台是 xPaste 自己（见 `other_front`）时为空。
 pub fn front_app_windows() -> Vec<WinRect> {
     let Some(pid) = autoreleasepool(|_| {
         NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .map(|a| a.processIdentifier())
-    }) else {
+    })
+    .and_then(|p| other_front(p, std::process::id())) else {
         return Vec::new();
     };
     let normal = ax_has_fullscreen(pid).unwrap_or(true);
@@ -492,6 +497,11 @@ pub fn front_app_windows() -> Vec<WinRect> {
             })
             && num(w, "kCGWindowAlpha").is_some_and(|n| n.doubleValue() > 0.0)
     })
+}
+
+/// 前台应用不是本进程时才看它（本进程的浮层铺满可用区域，程序坞与菜单栏都自动隐藏时会被当成全屏窗口）
+fn other_front(pid: i32, me: u32) -> Option<i32> {
+    (i64::from(pid) != i64::from(me)).then_some(pid)
 }
 
 /// 这个应用有没有窗口在全屏空间里（`AXFullScreen`）；没有辅助功能权限或读不到窗口列表时为 None。
@@ -582,6 +592,88 @@ pub fn mouse_button_down() -> bool {
     // kCGEventSourceStateCombinedSessionState = 0，kCGMouseButtonLeft = 0
     // SAFETY: 纯查询，无指针参数
     unsafe { CGEventSourceButtonState(0, 0) != 0 }
+}
+
+/// 主显示器睡着了（显示器关了、合盖）：健康管家浮层就算还标着在屏上，也没人看得到（M35 规则 4）
+pub fn displays_asleep() -> bool {
+    // SAFETY: 纯查询，参数是显示器编号
+    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+}
+
+/// 系统键鼠空闲秒数；读不到为 0（当作在电脑前，宁可多提醒）（M35 规则 2）
+pub fn idle_seconds() -> u64 {
+    // kCGEventSourceStateCombinedSessionState = 0，kCGAnyInputEventType = ~0
+    // SAFETY: 纯查询，无指针参数
+    let s = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    // 负数、NaN 一律当 0；f64 转 u64 向下取整
+    if s.is_finite() && s > 0.0 {
+        s as u64
+    } else {
+        0
+    }
+}
+
+/// 窗口不进截图、录屏、屏幕共享（尽力而为）：`sharingType = NSWindowSharingNone`（M35 规则 11）。
+/// `ns_window` 是 NSWindow 指针，空指针什么都不做。必须在主线程调用（AppKit 窗口属性）。
+pub fn exclude_from_capture(ns_window: *mut c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    // SAFETY: 调用方保证指针是存活的 NSWindow 且在主线程；NSWindowSharingNone = 0
+    unsafe {
+        let w = &*(ns_window as *mut AnyObject);
+        let _: () = msg_send![w, setSharingType: 0usize];
+    }
+}
+
+/// 让窗口永远成不了 key / main window（健康管家浮层，M35 规则 12）：点它时键盘留在原来的应用，
+/// 不用事后交还（交还要撤下再上屏，会闪一下、打断浇水动画）。鼠标事件照常进 webview（`acceptsFirstMouse`）。
+/// 做法：给窗口当前的类（tauri-nspanel 的 RawNSPanel）派生一个子类，覆写 `canBecomeKeyWindow` /
+/// `canBecomeMainWindow` 返回 NO，再把窗口换成这个子类。子类按父类名建一次，之后复用。主线程调用。
+/// 假定窗口没被 KVO 观察：被观察时它的类是系统动态生成的 NSKVONotifying_*，再换类会把 KVO 弄坏。
+pub fn never_key(ns_window: *mut c_void) {
+    use objc2::ffi::object_setClass;
+    use objc2::runtime::{Bool, ClassBuilder, Sel};
+    use objc2::sel;
+
+    extern "C-unwind" fn no(_: &AnyObject, _: Sel) -> Bool {
+        Bool::NO
+    }
+
+    if ns_window.is_null() {
+        return;
+    }
+    // SAFETY: 调用方保证指针是存活的 NSWindow 且在主线程；子类只加两个不碰实例变量的方法，换类不改对象布局
+    unsafe {
+        let w = &*(ns_window as *mut AnyObject);
+        let parent = w.class();
+        const PREFIX: &str = "XPasteNeverKey_";
+        let parent_name = parent.name().to_string_lossy();
+        if parent_name.starts_with(PREFIX) {
+            return;
+        }
+        let Ok(name) = std::ffi::CString::new(format!("{PREFIX}{parent_name}")) else {
+            return;
+        };
+        let cls = AnyClass::get(&name).or_else(|| {
+            let mut b = ClassBuilder::new(&name, parent)?;
+            b.add_method(
+                sel!(canBecomeKeyWindow),
+                no as extern "C-unwind" fn(_, _) -> _,
+            );
+            b.add_method(
+                sel!(canBecomeMainWindow),
+                no as extern "C-unwind" fn(_, _) -> _,
+            );
+            Some(b.register())
+        });
+        match cls {
+            Some(c) => {
+                object_setClass(ns_window as *mut AnyObject, c);
+            }
+            None => log::warn!("浮层设为不拿键盘失败：建不了子类"),
+        }
+    }
 }
 
 /// 拖拽剪切板的 `changeCount`：拖文件、拖文字开始时系统往这块剪切板写内容，按下鼠标后它变了才是真在拖东西。
@@ -2052,6 +2144,18 @@ pub fn set_window_rect(_hwnd: isize, _x: i32, _y: i32, _cx: i32, _cy: i32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_app_skips_self() {
+        // 前台是 xPaste 自己（更新窗口、文件框、Pro 窗口）：不看它的窗口，健康管家、晾衣绳的浮层会被当成全屏窗口
+        assert_eq!(other_front(42, 42), None);
+        assert_eq!(other_front(42, 7), Some(42));
+    }
+
+    #[test]
+    fn idle_seconds_is_sane() {
+        assert!(idle_seconds() < 365 * 24 * 3600);
+    }
 
     #[test]
     fn hardware_id_is_stable_uuid() {

@@ -124,3 +124,14 @@ test('片段快捷键错误定位', () => {
   assert.equal(errorControl('invalidSettings', '片段快捷键不能与唤起快捷键相同'), 'snippetHotkey');
   assert.equal(errorControl('invalidSettings', '片段快捷键至少需要包含 Mod 或 Alt'), 'snippetHotkey');
 });
+
+test('“健康”标签在“翻译”后面、“Pro”前面，控件齐全', () => {
+  const tabs = [...html.matchAll(/role="tab" id="(st-tab-[a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tabs.slice(tabs.indexOf('st-tab-translate'), tabs.indexOf('st-tab-translate') + 3), ['st-tab-translate', 'st-tab-health', 'st-tab-pro']);
+  assert.match(html, /<button type="button" role="tab" id="st-tab-health" aria-controls="st-health"[^>]*>健康<\/button>/);
+  const pane = /<section[^>]*id="st-health"[\s\S]*?<\/section>/.exec(html)![0];
+  for (const id of ['healthOn', 'healthRest', 'healthRestMin', 'healthAwayMin', 'healthRestStyle', 'healthRestPreview', 'healthWater', 'healthWaterMin', 'healthWaterStyle', 'healthWaterPreview'])
+    assert.equal(pane.split(`id="${id}"`).length, 2, `“健康”标签里缺少 #${id}`);
+  assert.ok(pane.includes('专注时提醒你起来走走、记得喝水。提醒画在屏幕上，不挡操作，全屏时不打扰'));
+  assert.ok(pane.includes('这么久没碰键盘鼠标，就重新计时'));
+});

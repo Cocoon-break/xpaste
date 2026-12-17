@@ -5,6 +5,10 @@ export type Kind = 'text' | 'link' | 'code' | 'image' | 'video' | 'file';
 
 export type Appearance = 'system' | 'light' | 'dark';
 
+/** 休息提醒样式：涨潮 | 呼吸（M35 规则 5、6） */
+export type RestStyle = 'tide' | 'breath';
+/** 喝水提醒样式：芽 | 水珠（M35 规则 7、8） */
+export type WaterStyle = 'sprout' | 'drop';
 /** 录屏清晰度（M24 规则 6） */
 export type RecQuality = 'high' | 'standard' | 'small';
 
@@ -110,6 +114,20 @@ export interface Settings {
   snippetHotkey: string;
   /** 允许自动展开片段关键词的总开关，默认关（M25 规则 14） */
   autoExpand: boolean;
+  /** 健康管家总开关，默认关（M35 规则 1） */
+  healthEnabled: boolean;
+  healthRest: boolean;
+  /** 30 | 45 | 60 | 90 | 120；开发构建另有 1 | 2 | 5（设计 §8） */
+  healthRestMin: number;
+  /** 离开多久算休息过：3 | 5 | 10；开发构建另有 1 */
+  healthAwayMin: number;
+  healthRestStyle: RestStyle;
+  healthWater: boolean;
+  /** 30 | 45 | 60 | 90；开发构建另有 1 | 2 | 5 */
+  healthWaterMin: number;
+  healthWaterStyle: WaterStyle;
+  /** 提醒出来后没人理多久自动收起：1 | 3 | 5 | 10，默认 3（M35 规则 4） */
+  healthLingerMin: number;
 }
 
 /** 搅拌机的配方；builtin 是自带配方的键名，自定义的为 null */
@@ -394,3 +412,19 @@ export type ImportReport = { imported: number; skipped: number; invalid: number;
 /** 本机 Alfred 的片段分组（M25 规则 16）；`autoCount` 是勾了自动展开的个数 */
 export type AlfredGroup = { name: string; count: number; autoCount: number; prefix: string; suffix: string };
 export type AlfredScan = { path: string; groups: AlfredGroup[] };
+
+/** 健康管家视图（M35 规则 4），与 xpaste_core::health::View 对应。提醒只在到点时有；over = 这次出现被看到了多久（从 0 起，
+ * 浮层藏着、人走开时不走，“10 分钟后”后再来也重新算），sat / since 只给牌子上的字；linger = 没人理多久自动收起，repeat = “10 分钟后”的间隔（开发构建可能更短），都是秒 */
+export type HealthView = {
+  rest: { sat: number; over: number; linger: number; repeat: number } | null;
+  water: { since: number; over: number; pill: boolean; linger: number; repeat: number } | null;
+  cups: number;
+};
+/** `health-view` 事件载荷 */
+export type HealthPayload = {
+  view: HealthView;
+  restStyle: RestStyle;
+  waterStyle: WaterStyle;
+  /** 芽在可用区域宽度上的比例 0..1，null = 默认位置 */
+  sproutX: number | null;
+};

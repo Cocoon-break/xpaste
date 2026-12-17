@@ -216,6 +216,27 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
         ("editMode", old.edit_mode != new.edit_mode),
         ("snippetHotkey", old.snippet_hotkey != new.snippet_hotkey),
         ("autoExpand", old.auto_expand != new.auto_expand),
+        ("healthEnabled", old.health_enabled != new.health_enabled),
+        ("healthRest", old.health_rest != new.health_rest),
+        ("healthRestMin", old.health_rest_min != new.health_rest_min),
+        ("healthAwayMin", old.health_away_min != new.health_away_min),
+        (
+            "healthRestStyle",
+            old.health_rest_style != new.health_rest_style,
+        ),
+        ("healthWater", old.health_water != new.health_water),
+        (
+            "healthWaterMin",
+            old.health_water_min != new.health_water_min,
+        ),
+        (
+            "healthWaterStyle",
+            old.health_water_style != new.health_water_style,
+        ),
+        (
+            "healthLingerMin",
+            old.health_linger_min != new.health_linger_min,
+        ),
         (
             "beltBackHotkey",
             old.belt_back_hotkey != new.belt_back_hotkey,
@@ -273,9 +294,9 @@ fn hotkeys_changed(changed: &[&str]) -> bool {
     .any(|k| changed.contains(k))
 }
 
-/// 改了托盘菜单里的“表情包制作…”（开关、快捷键）或改字那两项（开关）
+/// 改了托盘菜单里的“表情包制作…”（开关、快捷键）、改字那两项（开关）或健康提醒的暂停项（总开关）
 fn tray_changed(changed: &[&str]) -> bool {
-    ["memeEnabled", "memeHotkey", "editEnabled"]
+    ["memeEnabled", "memeHotkey", "editEnabled", "healthEnabled"]
         .iter()
         .any(|k| changed.contains(k))
 }
@@ -546,6 +567,9 @@ pub fn save_settings(
         } else if on && (changed.contains(&"linePinned") || changed.contains(&"lineEnabled")) {
             then = Some(crate::line::repin);
         }
+    }
+    if changed.iter().any(|k| k.starts_with("health")) {
+        crate::health::reconfigure(&app);
     }
     // 出现、收起的快慢：检测线程下次采样就按新的；页面的收起时间随下面的视图广播换
     {
@@ -867,6 +891,10 @@ mod tests {
         let mut pin = old.clone();
         pin.line_pinned = true;
         assert_eq!(changed_fields(&old, &pin), ["linePinned"]);
+        // 改“没人理多久收起”要叫醒健康管家线程（以 health 开头）
+        let mut linger = old.clone();
+        linger.health_linger_min = 10;
+        assert_eq!(changed_fields(&old, &linger), ["healthLingerMin"]);
         let new = Settings {
             hotkey: "Alt+Space".into(),
             update_check: false,

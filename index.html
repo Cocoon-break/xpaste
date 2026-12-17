@@ -167,6 +167,7 @@
           <button type="button" role="tab" id="st-tab-shot" aria-controls="st-shot" aria-selected="false" tabindex="-1">截图</button>
           <button type="button" role="tab" id="st-tab-rec" class="os-mac" aria-controls="st-rec" aria-selected="false" tabindex="-1">录屏</button>
           <button type="button" role="tab" id="st-tab-translate" aria-controls="st-translate" aria-selected="false" tabindex="-1">翻译</button>
+          <button type="button" role="tab" id="st-tab-health" aria-controls="st-health" aria-selected="false" tabindex="-1">健康</button>
           <!-- 晾衣绳：只在含晾衣绳的版本里显示 -->
           <button type="button" role="tab" id="st-tab-pro" aria-controls="st-pro" aria-selected="false" tabindex="-1" hidden>Pro</button>
           <span class="st-ind" aria-hidden="true"></span>
@@ -397,6 +398,47 @@
               <div class="line">
                 <span class="help tr-result" id="trTestResult" role="status" aria-live="polite"></span>
                 <button class="btn" type="button" id="trTestBtn">测试翻译</button>
+              </div>
+            </div>
+          </section>
+          <!-- 健康管家（M35，设计 4.7）：总开关关着时下面都置灰；样式与“预览”一直能点，开之前也能先看 -->
+          <section class="dlg-body" role="tabpanel" id="st-health" aria-labelledby="st-tab-health" inert>
+            <div class="switches" style="--i:0">
+              <label class="switch"><span><b>健康管家</b><small>专注时提醒你起来走走、记得喝水。提醒画在屏幕上，不挡操作，全屏时不打扰</small></span><input type="checkbox" id="healthOn"></label>
+            </div>
+            <!-- 下拉框的选项由 main.ts 按 healthMinutes 填（开发构建多几个短间隔，设计 §8） -->
+            <div class="line" data-health="on" style="--i:1"><span><label for="healthLingerMin"><b>没人理多久收起</b></label><small id="healthLingerHelp">提醒出来后这么久没人点，就自己收起，过一会儿再提醒</small></span><select id="healthLingerMin" aria-describedby="healthLingerHelp"></select></div>
+            <div class="st-group" style="--i:2">
+              <div class="switches">
+                <label class="switch" data-health="on"><span><b>休息提醒</b></span><input type="checkbox" id="healthRest" checked></label>
+              </div>
+              <div class="line" data-health="rest"><span><label for="healthRestMin"><b>休息间隔</b></label></span><select id="healthRestMin"></select></div>
+              <div class="line" data-health="rest"><span><label for="healthAwayMin"><b>离开多久算休息过</b></label><small id="healthAwayHelp">这么久没碰键盘鼠标，就重新计时</small></span><select id="healthAwayMin" aria-describedby="healthAwayHelp"></select></div>
+              <div class="line">
+                <span data-health="rest"><b id="healthRestStyleLabel">休息提醒样式</b></span>
+                <span class="btns">
+                  <span class="seg text" id="healthRestStyle" role="radiogroup" aria-labelledby="healthRestStyleLabel">
+                    <button type="button" role="radio" data-v="tide">涨潮</button>
+                    <button type="button" role="radio" data-v="breath">呼吸</button>
+                  </span>
+                  <button class="btn sm" type="button" id="healthRestPreview" aria-label="预览休息提醒样式">预览</button>
+                </span>
+              </div>
+            </div>
+            <div class="st-group" style="--i:3">
+              <div class="switches">
+                <label class="switch" data-health="on"><span><b>喝水提醒</b></span><input type="checkbox" id="healthWater" checked></label>
+              </div>
+              <div class="line" data-health="water"><span><label for="healthWaterMin"><b>喝水间隔</b></label></span><select id="healthWaterMin"></select></div>
+              <div class="line">
+                <span data-health="water"><b id="healthWaterStyleLabel">喝水提醒样式</b></span>
+                <span class="btns">
+                  <span class="seg text" id="healthWaterStyle" role="radiogroup" aria-labelledby="healthWaterStyleLabel">
+                    <button type="button" role="radio" data-v="sprout">芽</button>
+                    <button type="button" role="radio" data-v="drop">水珠</button>
+                  </span>
+                  <button class="btn sm" type="button" id="healthWaterPreview" aria-label="预览喝水提醒样式">预览</button>
+                </span>
               </div>
             </div>
           </section>
