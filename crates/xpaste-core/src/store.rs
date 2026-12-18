@@ -82,8 +82,9 @@ INSERT INTO fts_py(fts_py) VALUES ('rebuild');
     "ALTER TABLE records ADD COLUMN qr TEXT;",
     // M25 规则 12、14：片段关键词与是否允许自动展开
     "ALTER TABLE records ADD COLUMN snippet_keyword TEXT; ALTER TABLE records ADD COLUMN snippet_auto INTEGER NOT NULL DEFAULT 0;",
-    // M22 规则 7、16：v0.1.92 上线识别失效兜底，之前因本进程识别失效而失败（3）的图片一次性改回待识别（0）
-    "UPDATE records SET ocr_state = 0 WHERE ocr_state = 3;",
+    // M22 规则 7、16：v0.1.92 上线识别失效兜底，之前因本进程识别失效而失败（3）的图片一次性改为已跳过（4）：
+    // 开着补识别时会被重新识别；关着时仍显示“重新识别”，文件记录的改字、做表情包入口也照旧（待识别 0 会被前端当作不含图片）
+    "UPDATE records SET ocr_state = 4 WHERE ocr_state = 3;",
 ];
 
 const SUBDIRS: [&str; 5] = ["blobs", "images", "thumbs", "icons", "memes"];
@@ -1855,7 +1856,7 @@ pub(crate) mod tests {
         assert!(!r.snippet_auto);
     }
 
-    /// M22 规则 7、16：升级时把识别失败的图片一次性改回待识别，其他状态不动
+    /// M22 规则 7、16：升级时把识别失败的图片一次性改为“已跳过”（补识别会处理，关着补识别时仍可手动重新识别），其他状态不动
     #[test]
     fn migration_13_requeues_failed_ocr() {
         let dir = tmp();
@@ -1887,7 +1888,7 @@ pub(crate) mod tests {
                 .unwrap();
             s.ocr_state(id).unwrap()
         };
-        assert_eq!(state(&[5]), Some(ocr_state::PENDING));
+        assert_eq!(state(&[5]), Some(ocr_state::SKIPPED));
         assert_eq!(state(&[6]), Some(ocr_state::TEXT));
     }
 
