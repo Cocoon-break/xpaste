@@ -936,28 +936,25 @@ fn run_text_request<T>(
 /// 文字识别子进程的命令行参数（M22 规则 16），后接模式 `text` | `lines` 与长边上限：
 /// 应用的 `main` 见到它就只跑 `ocr_child_main`，不起界面、日志、数据库。
 pub const OCR_CHILD_ARG: &str = "--xpaste-ocr";
-/// 子进程最多读多少字节图片（同 M22 规则 6 的 20 MB）
-pub const OCR_CHILD_MAX_INPUT: u64 = 20 << 20;
 
 /// 文字识别子进程本体（M22 规则 16）：`args` 为 `OCR_CHILD_ARG` 之后的模式与长边上限；从 `input` 读图，
 /// 在本进程识别（不走兜底，不会再起子进程），结果的 JSON 写到 `output`：`text` 为 `Option<OcrText>`，
-/// `lines` 为 `Option<Vec<OcrLine>>`。参数不对、输入超过 `OCR_CHILD_MAX_INPUT`、识别报错都返回错误，不写输出。
+/// `lines` 为 `Option<Vec<OcrLine>>`。参数不对、识别报错都返回错误，不写输出。
+/// 输入不另设上限：只有本程序会启动它，调用方已各自限过大小（规则 6、改字的像素上限、屏幕尺寸）。
+/// 参数与结果的 JSON 跨版本要保持兼容（只加字段）：`brew upgrade` 换掉程序后，没重启的旧进程会拿新版当子进程。
 pub fn ocr_child(
     args: &[String],
     input: &mut impl std::io::Read,
     output: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind, Read};
+    use std::io::{Error, ErrorKind};
     let bad = || Error::from(ErrorKind::InvalidData);
     let [mode, side] = args else {
         return Err(bad());
     };
     let side: u32 = side.parse().map_err(|_| bad())?;
     let mut png = Vec::new();
-    input.take(OCR_CHILD_MAX_INPUT + 1).read_to_end(&mut png)?;
-    if png.len() as u64 > OCR_CHILD_MAX_INPUT {
-        return Err(bad());
-    }
+    input.read_to_end(&mut png)?;
     let engine = |e: OcrError| Error::other(format!("{e:?}"));
     match mode.as_str() {
         "text" => serde_json::to_writer(
