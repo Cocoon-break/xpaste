@@ -163,3 +163,75 @@ fn tilted_line_quad() {
     assert!((width - drawn).abs() <= 0.15 * drawn, "{width} vs {drawn}");
     assert_eq!(lines[0].chars.len(), 6);
 }
+
+/// 文字识别子进程（M22 规则 16）：两种模式往返一遍，结果能反序列化
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_child_round_trip() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ocr-zh.png");
+    let png = std::fs::read(fixture).unwrap();
+    let run = |mode: &str| {
+        let mut out = Vec::new();
+        xpaste_platform::ocr_child(&[mode.into(), "2000".into()], &mut &png[..], &mut out).unwrap();
+        out
+    };
+    let t: Result<Option<xpaste_platform::OcrText>, String> =
+        serde_json::from_slice(&run("text")).unwrap();
+    let t = t.unwrap().unwrap();
+    assert!(t.text.contains("Budget"), "{}", t.text);
+    let l: Result<Option<Vec<xpaste_platform::OcrLine>>, String> =
+        serde_json::from_slice(&run("lines")).unwrap();
+    assert!(!l.unwrap().unwrap().is_empty());
+}
+
+/// 解不开的图：子进程照常退出，输出里写明 decode，父进程据此还原成解码失败（M22 规则 16）
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_child_reports_decode() {
+    for mode in ["text", "lines"] {
+        let mut out = Vec::new();
+        xpaste_platform::ocr_child(
+            &[mode.into(), "2000".into()],
+            &mut &b"not a png"[..],
+            &mut out,
+        )
+        .unwrap();
+        let r: Result<serde_json::Value, String> = serde_json::from_slice(&out).unwrap();
+        assert_eq!(r, Err("decode".to_string()));
+    }
+}
+
+/// 子进程不另设输入上限（M22 规则 16）：改字最多 100 MP 的照片、大屏截图重编码后常超过 20 MB，
+/// 调用方已各自限过大小，子进程照常识别
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_child_accepts_large_png() {
+    let mut seed = 1u32;
+    let img = image::RgbaImage::from_fn(3000, 2000, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        image::Rgba(seed.to_le_bytes())
+    });
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    assert!(png.len() > 20 << 20, "{} 字节", png.len());
+    let args = ["text".to_string(), "64".to_string()];
+    let mut out = Vec::new();
+    xpaste_platform::ocr_child(&args, &mut &png[..], &mut out).unwrap();
+    let r: Result<Option<xpaste_platform::OcrText>, String> = serde_json::from_slice(&out).unwrap();
+    assert!(r.is_ok());
+}
+
+/// 模式不认识、长边上限不是数字都报错，不识别（M22 规则 16）
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_child_rejects_bad_input() {
+    let args = |m: &str, s: &str| [m.to_string(), s.to_string()];
+    assert!(
+        xpaste_platform::ocr_child(&args("bogus", "2000"), &mut &b"x"[..], &mut Vec::new())
+            .is_err()
+    );
+    assert!(
+        xpaste_platform::ocr_child(&args("text", "abc"), &mut &b"x"[..], &mut Vec::new()).is_err()
+    );
+}

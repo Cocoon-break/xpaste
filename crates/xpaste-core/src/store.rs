@@ -82,6 +82,9 @@ INSERT INTO fts_py(fts_py) VALUES ('rebuild');
     "ALTER TABLE records ADD COLUMN qr TEXT;",
     // M25 规则 12、14：片段关键词与是否允许自动展开
     "ALTER TABLE records ADD COLUMN snippet_keyword TEXT; ALTER TABLE records ADD COLUMN snippet_auto INTEGER NOT NULL DEFAULT 0;",
+    // M22 规则 7、16：v0.1.92 上线识别失效兜底，之前因本进程识别失效而失败（3）的图片一次性改为已跳过（4）：
+    // 开着补识别时会被重新识别；关着时仍显示“重新识别”，文件记录的改字、做表情包入口也照旧（待识别 0 会被前端当作不含图片）
+    "UPDATE records SET ocr_state = 4 WHERE ocr_state = 3;",
 ];
 
 const SUBDIRS: [&str; 5] = ["blobs", "images", "thumbs", "icons", "memes"];
@@ -1722,7 +1725,7 @@ pub(crate) mod tests {
     fn open_creates_schema_and_dirs() {
         let dir = tmp();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         for sub in ["blobs", "images", "thumbs", "icons"] {
             assert!(dir.join(sub).is_dir());
         }
@@ -1764,7 +1767,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let row: (String, String) = s
             .conn
             .query_row("SELECT kind, title FROM records", [], |r| {
@@ -1789,7 +1792,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let l = s.list_summaries().unwrap();
         assert_eq!(
             (l[0].kind, l[0].ocr_state),
@@ -1824,7 +1827,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let l = s.list_summaries().unwrap();
         assert_eq!(l[0].qr_count, 0);
         assert!(s.detail(l[0].id).unwrap().unwrap().qr.is_empty());
@@ -1847,10 +1850,46 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let r = &s.list_summaries().unwrap()[0];
         assert_eq!(r.snippet_keyword, None);
         assert!(!r.snippet_auto);
+    }
+
+    /// M22 规则 7、16：升级时把识别失败的图片一次性改为“已跳过”（补识别会处理，关着补识别时仍可手动重新识别），其他状态不动
+    #[test]
+    fn migration_13_requeues_failed_ocr() {
+        let dir = tmp();
+        make_dirs(&dir).unwrap();
+        let old = Connection::open(dir.join("xpaste.db")).unwrap();
+        for m in &MIGRATIONS[..12] {
+            old.execute_batch(m).unwrap();
+        }
+        old.pragma_update(None, "user_version", 12).unwrap();
+        for (hash, state) in [("x'05'", ocr_state::FAILED), ("x'06'", ocr_state::TEXT)] {
+            old.execute(
+                &format!(
+                    "INSERT INTO records (hash, kind, title, text, copied_at, size, search_text, ocr_state)
+                     VALUES ({hash}, 'image', '图', '', 1, 1, '图', {state})"
+                ),
+                [],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 13);
+        let state = |hash: &[u8]| {
+            let id: i64 = s
+                .conn
+                .query_row("SELECT id FROM records WHERE hash = ?1", [hash], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            s.ocr_state(id).unwrap()
+        };
+        assert_eq!(state(&[5]), Some(ocr_state::SKIPPED));
+        assert_eq!(state(&[6]), Some(ocr_state::TEXT));
     }
 
     fn kw(k: &str, auto: bool) -> SnippetMeta {
@@ -2051,7 +2090,7 @@ pub(crate) mod tests {
         let dir = tmp();
         drop(Store::open(&dir).unwrap());
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
     }
 
     #[test]
@@ -2160,7 +2199,7 @@ pub(crate) mod tests {
     fn backfill_is_part_of_migration() {
         let dir = v5_db_with_old_record();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let nulls: i64 = s
             .conn
             .query_row(
@@ -3186,7 +3225,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let id = s.list_summaries().unwrap()[0].id;
         let nulls: i64 = s
             .conn
@@ -3217,7 +3256,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let id = s.list_summaries().unwrap()[0].id;
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!((d.translation, d.translation_lang), (None, None));
@@ -3258,7 +3297,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.summary(id).unwrap().unwrap().meme, None);
         assert_eq!(s.meme_scene(id).unwrap(), None);
@@ -3429,7 +3468,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 12);
+        assert_eq!(s.schema_version().unwrap(), 13);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.detail(id).unwrap().unwrap().translation_engine, None);
     }

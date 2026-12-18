@@ -6297,6 +6297,7 @@ dependencies = [
  "objc2-vision",
  "qrcode",
  "rqrr",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
