@@ -175,11 +175,30 @@ fn ocr_child_round_trip() {
         xpaste_platform::ocr_child(&[mode.into(), "2000".into()], &mut &png[..], &mut out).unwrap();
         out
     };
-    let t: Option<xpaste_platform::OcrText> = serde_json::from_slice(&run("text")).unwrap();
-    let t = t.unwrap();
+    let t: Result<Option<xpaste_platform::OcrText>, String> =
+        serde_json::from_slice(&run("text")).unwrap();
+    let t = t.unwrap().unwrap();
     assert!(t.text.contains("Budget"), "{}", t.text);
-    let l: Option<Vec<xpaste_platform::OcrLine>> = serde_json::from_slice(&run("lines")).unwrap();
-    assert!(!l.unwrap().is_empty());
+    let l: Result<Option<Vec<xpaste_platform::OcrLine>>, String> =
+        serde_json::from_slice(&run("lines")).unwrap();
+    assert!(!l.unwrap().unwrap().is_empty());
+}
+
+/// 解不开的图：子进程照常退出，输出里写明 decode，父进程据此还原成解码失败（M22 规则 16）
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_child_reports_decode() {
+    for mode in ["text", "lines"] {
+        let mut out = Vec::new();
+        xpaste_platform::ocr_child(
+            &[mode.into(), "2000".into()],
+            &mut &b"not a png"[..],
+            &mut out,
+        )
+        .unwrap();
+        let r: Result<serde_json::Value, String> = serde_json::from_slice(&out).unwrap();
+        assert_eq!(r, Err("decode".to_string()));
+    }
 }
 
 /// 子进程不另设输入上限（M22 规则 16）：改字最多 100 MP 的照片、大屏截图重编码后常超过 20 MB，
@@ -199,7 +218,8 @@ fn ocr_child_accepts_large_png() {
     let args = ["text".to_string(), "64".to_string()];
     let mut out = Vec::new();
     xpaste_platform::ocr_child(&args, &mut &png[..], &mut out).unwrap();
-    let _: Option<xpaste_platform::OcrText> = serde_json::from_slice(&out).unwrap();
+    let r: Result<Option<xpaste_platform::OcrText>, String> = serde_json::from_slice(&out).unwrap();
+    assert!(r.is_ok());
 }
 
 /// 模式不认识、长边上限不是数字都报错，不识别（M22 规则 16）

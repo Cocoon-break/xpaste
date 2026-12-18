@@ -939,7 +939,8 @@ pub const OCR_CHILD_ARG: &str = "--xpaste-ocr";
 
 /// 文字识别子进程本体（M22 规则 16）：`args` 为 `OCR_CHILD_ARG` 之后的模式与长边上限；从 `input` 读图，
 /// 在本进程识别（不走兜底，不会再起子进程），结果的 JSON 写到 `output`：`text` 为 `Option<OcrText>`，
-/// `lines` 为 `Option<Vec<OcrLine>>`。参数不对、识别报错都返回错误，不写输出。
+/// `lines` 为 `Option<Vec<OcrLine>>`，外面再包一层 `Result`：成功为 `{"Ok":…}`，图解不开为 `{"Err":"decode"}`
+/// （父进程据此还原成解码失败，不当引擎错误）。参数不对、引擎报错返回错误，不写输出。
 /// 输入不另设上限：只有本程序会启动它，调用方已各自限过大小（规则 6、改字的像素上限、屏幕尺寸）。
 /// 参数与结果的 JSON 跨版本要保持兼容（只加字段）：`brew upgrade` 换掉程序后，没重启的旧进程会拿新版当子进程。
 pub fn ocr_child(
@@ -955,18 +956,23 @@ pub fn ocr_child(
     let side: u32 = side.parse().map_err(|_| bad())?;
     let mut png = Vec::new();
     input.read_to_end(&mut png)?;
-    let engine = |e: OcrError| Error::other(format!("{e:?}"));
-    match mode.as_str() {
-        "text" => serde_json::to_writer(
-            &mut *output,
-            &ocr_png_bytes_local(&png, side).map_err(engine)?,
-        )?,
-        "lines" => {
-            serde_json::to_writer(&mut *output, &ocr_lines_local(&png, side).map_err(engine)?)?
-        }
-        _ => return Err(bad()),
+    fn write<T: serde::Serialize>(
+        out: &mut impl std::io::Write,
+        r: Result<T, OcrError>,
+    ) -> std::io::Result<()> {
+        let r = match r {
+            Ok(v) => Ok(v),
+            Err(OcrError::Decode) => Err("decode"),
+            Err(e) => return Err(Error::other(format!("{e:?}"))),
+        };
+        serde_json::to_writer(&mut *out, &r)?;
+        out.flush()
     }
-    output.flush()
+    match mode.as_str() {
+        "text" => write(output, ocr_png_bytes_local(&png, side)),
+        "lines" => write(output, ocr_lines_local(&png, side)),
+        _ => Err(bad()),
+    }
 }
 
 /// 文字识别子进程入口（`OCR_CHILD_ARG`）：标准输入读图、标准输出写结果，返回进程退出码（成功 0，失败 2）。
@@ -1038,10 +1044,19 @@ fn ocr_in_child<T: serde::de::DeserializeOwned>(
         "ocr 子进程",
     )
     .ok_or_else(err)?;
-    serde_json::from_slice(&out).map_err(|_| {
-        log::warn!("ocr 子进程输出不对：{} 字节", out.len());
-        err()
-    })
+    from_child(&out)
+}
+
+/// 子进程输出（`ocr_child` 写的 JSON）还原成识别结果：`decode` 还原成解码失败，其余都是引擎错误（M22 规则 16）
+fn from_child<T: serde::de::DeserializeOwned>(out: &[u8]) -> Result<T, OcrError> {
+    match serde_json::from_slice::<Result<T, String>>(out) {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) if e == "decode" => Err(OcrError::Decode),
+        _ => {
+            log::warn!("ocr 子进程输出不对：{} 字节", out.len());
+            Err(OcrError::Engine("ocr child".into()))
+        }
+    }
 }
 
 /// Vision 文字识别。`png` 为图片文件字节（按内容识别格式）。本进程识别失效时改由子进程识别（M22 规则 16）。
@@ -2335,6 +2350,19 @@ mod tests {
         );
         assert!(matches!(r, Ok(3)));
         assert_eq!(local.get(), 0);
+    }
+
+    /// 子进程输出还原成识别结果（M22 规则 16）：decode 还原成解码失败，其余错误与看不懂的输出都是引擎错误
+    #[test]
+    fn child_output_maps_errors() {
+        let r = from_child::<Option<OcrText>>(br#"{"Err":"decode"}"#);
+        assert!(matches!(r, Err(OcrError::Decode)));
+        let r = from_child::<Option<OcrText>>(br#"{"Err":"other"}"#);
+        assert!(matches!(r, Err(OcrError::Engine(_))));
+        let r = from_child::<Option<OcrText>>(b"garbage");
+        assert!(matches!(r, Err(OcrError::Engine(_))));
+        let r = from_child::<Option<OcrText>>(br#"{"Ok":null}"#);
+        assert!(matches!(r, Ok(None)));
     }
 
     #[test]
