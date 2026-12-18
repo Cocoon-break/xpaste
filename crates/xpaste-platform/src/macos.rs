@@ -933,8 +933,73 @@ fn run_text_request<T>(
     })
 }
 
+/// 文字识别子进程的命令行参数（M22 规则 16），后接模式 `text` | `lines` 与长边上限：
+/// 应用的 `main` 见到它就只跑 `ocr_child_main`，不起界面、日志、数据库。
+pub const OCR_CHILD_ARG: &str = "--xpaste-ocr";
+/// 子进程最多读多少字节图片（同 M22 规则 6 的 20 MB）
+pub const OCR_CHILD_MAX_INPUT: u64 = 20 << 20;
+
+/// 文字识别子进程本体（M22 规则 16）：`args` 为 `OCR_CHILD_ARG` 之后的模式与长边上限；从 `input` 读图，
+/// 在本进程识别（不走兜底，不会再起子进程），结果的 JSON 写到 `output`：`text` 为 `Option<OcrText>`，
+/// `lines` 为 `Option<Vec<OcrLine>>`。参数不对、输入超过 `OCR_CHILD_MAX_INPUT`、识别报错都返回错误，不写输出。
+pub fn ocr_child(
+    args: &[String],
+    input: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Read};
+    let bad = || Error::from(ErrorKind::InvalidData);
+    let [mode, side] = args else {
+        return Err(bad());
+    };
+    let side: u32 = side.parse().map_err(|_| bad())?;
+    let mut png = Vec::new();
+    input.take(OCR_CHILD_MAX_INPUT + 1).read_to_end(&mut png)?;
+    if png.len() as u64 > OCR_CHILD_MAX_INPUT {
+        return Err(bad());
+    }
+    let engine = |e: OcrError| Error::other(format!("{e:?}"));
+    match mode.as_str() {
+        "text" => serde_json::to_writer(
+            &mut *output,
+            &ocr_png_bytes_local(&png, side).map_err(engine)?,
+        )?,
+        "lines" => {
+            serde_json::to_writer(&mut *output, &ocr_lines_local(&png, side).map_err(engine)?)?
+        }
+        _ => return Err(bad()),
+    }
+    output.flush()
+}
+
+/// 文字识别子进程入口（`OCR_CHILD_ARG`）：标准输入读图、标准输出写结果，返回进程退出码（成功 0，失败 2）。
+pub fn ocr_child_main() -> i32 {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    match ocr_child(
+        &args,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+    ) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}
+
 /// Vision 文字识别。`png` 为图片文件字节（按内容识别格式）。阻塞，只在工作线程调用。
 pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, OcrError> {
+    ocr_png_bytes_local(png, max_side_px)
+}
+
+/// 带四角与逐字位置的识别，见 `ocr_lines_local`。阻塞，只在工作线程调用。
+pub fn ocr_lines(png: &[u8], max_side_px: u32) -> Result<Option<Vec<OcrLine>>, OcrError> {
+    ocr_lines_local(png, max_side_px)
+}
+
+/// 在本进程用 Vision 识别文字。`png` 为图片文件字节（按内容识别格式）。阻塞，只在工作线程调用。
+pub(crate) fn ocr_png_bytes_local(
+    png: &[u8],
+    max_side_px: u32,
+) -> Result<Option<OcrText>, OcrError> {
     let img = crate::load_rgba(png, max_side_px)?;
     let lines = run_text_request(&img, |request| {
         request
@@ -950,9 +1015,12 @@ pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, Oc
     Ok(Some(crate::ocr_text(lines)))
 }
 
-/// 带四角与逐字位置的识别。Vision 坐标是 0–1、y 朝上：翻转后乘原图尺寸（识别用的放大图只影响精度）。
+/// 在本进程识别，带四角与逐字位置。Vision 坐标是 0–1、y 朝上：翻转后乘原图尺寸（识别用的放大图只影响精度）。
 /// 阻塞，只在工作线程调用。
-pub fn ocr_lines(png: &[u8], max_side_px: u32) -> Result<Option<Vec<OcrLine>>, OcrError> {
+pub(crate) fn ocr_lines_local(
+    png: &[u8],
+    max_side_px: u32,
+) -> Result<Option<Vec<OcrLine>>, OcrError> {
     let (img, (ow, oh)) = crate::load_scaled(png, max_side_px)?;
     let px = |p: NSPoint| [p.x as f32 * ow as f32, (1.0 - p.y as f32) * oh as f32];
     let lines = run_text_request(&img, |request| {

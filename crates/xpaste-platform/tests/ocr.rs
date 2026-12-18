@@ -163,3 +163,39 @@ fn tilted_line_quad() {
     assert!((width - drawn).abs() <= 0.15 * drawn, "{width} vs {drawn}");
     assert_eq!(lines[0].chars.len(), 6);
 }
+
+/// 文字识别子进程（M22 规则 16）：两种模式往返一遍，结果能反序列化
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_child_round_trip() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ocr-zh.png");
+    let png = std::fs::read(fixture).unwrap();
+    let run = |mode: &str| {
+        let mut out = Vec::new();
+        xpaste_platform::ocr_child(&[mode.into(), "2000".into()], &mut &png[..], &mut out).unwrap();
+        out
+    };
+    let t: Option<xpaste_platform::OcrText> = serde_json::from_slice(&run("text")).unwrap();
+    let t = t.unwrap();
+    assert!(t.text.contains("Budget"), "{}", t.text);
+    let l: Option<Vec<xpaste_platform::OcrLine>> = serde_json::from_slice(&run("lines")).unwrap();
+    assert!(!l.unwrap().is_empty());
+}
+
+/// 输入超过上限、模式不认识、长边上限不是数字都报错，不识别（M22 规则 16）
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_child_rejects_bad_input() {
+    let big = vec![0u8; (xpaste_platform::OCR_CHILD_MAX_INPUT + 1) as usize];
+    let args = |m: &str, s: &str| [m.to_string(), s.to_string()];
+    assert!(
+        xpaste_platform::ocr_child(&args("text", "2000"), &mut &big[..], &mut Vec::new()).is_err()
+    );
+    assert!(
+        xpaste_platform::ocr_child(&args("bogus", "2000"), &mut &b"x"[..], &mut Vec::new())
+            .is_err()
+    );
+    assert!(
+        xpaste_platform::ocr_child(&args("text", "abc"), &mut &b"x"[..], &mut Vec::new()).is_err()
+    );
+}

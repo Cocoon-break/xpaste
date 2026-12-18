@@ -83,7 +83,7 @@ pub fn codec_label(fourcc: &str) -> String {
 }
 
 /// 图片文字识别结果：按阅读顺序以 `'\n'` 连接的行，`confidence` 为各行置信度均值（0–1）。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OcrText {
     pub text: String,
     pub confidence: f32,
@@ -454,7 +454,7 @@ pub fn run_qr_child(
 }
 
 /// 带位置的一行识别结果。含用户文字，所以不派生 `Debug`。
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OcrLine {
     pub text: String,
     /// 左上、右上、右下、左下（沿文字方向），单位是原图像素
