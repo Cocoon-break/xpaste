@@ -992,8 +992,17 @@ pub fn ocr_child_main() -> i32 {
 /// 已加载过模型的进程此后每次都报 e5rt 错误（`CRImageReaderError error 1`），进程内恢复不了。
 static LOCAL_BROKEN: AtomicBool = AtomicBool::new(false);
 
-/// 文字识别子进程限时（含启动与加载模型；M22 规则 12 实测首次最长约 13 秒），只防卡死
-const OCR_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+thread_local! {
+    /// 本线程降过优先级（`lower_thread_priority`）：后台识别与截图预加载，没人等着
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 文字识别子进程限时（含启动与加载模型；M22 规则 12 实测首次最长约 13 秒），只防卡死（M22 规则 16）：
+/// 后台线程 60 秒；有人等着的（截图识字、改字）20 秒，免得卡住时一直转圈
+fn child_timeout() -> std::time::Duration {
+    let secs = if BACKGROUND.get() { 60 } else { 20 };
+    std::time::Duration::from_secs(secs)
+}
 /// 文字识别子进程输出最多收多少字节
 const OCR_CHILD_MAX_OUTPUT: u64 = 4 << 20;
 
@@ -1039,7 +1048,7 @@ fn ocr_in_child<T: serde::de::DeserializeOwned>(
     let out = crate::run_child(
         cmd,
         png.to_vec(),
-        OCR_CHILD_TIMEOUT,
+        child_timeout(),
         OCR_CHILD_MAX_OUTPUT,
         "ocr 子进程",
     )
@@ -1458,8 +1467,9 @@ pub fn language_name(code: &str) -> Option<String> {
     })
 }
 
-/// 当前线程降到 utility QoS（后台识别用）。尽力而为。
+/// 当前线程降到 utility QoS（后台识别用）。尽力而为。也让本线程的文字识别子进程用后台的长限时（M22 规则 16）。
 pub fn lower_thread_priority() {
+    BACKGROUND.set(true);
     // SAFETY: 只改本线程的 QoS
     unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
 }
@@ -2350,6 +2360,20 @@ mod tests {
         );
         assert!(matches!(r, Ok(3)));
         assert_eq!(local.get(), 0);
+    }
+
+    /// 子进程限时（M22 规则 16）：降过优先级的后台线程等 60 秒，有人等着的（截图识字、改字）等 20 秒
+    #[test]
+    fn child_timeout_by_thread() {
+        let waited = std::thread::spawn(child_timeout).join().unwrap();
+        assert_eq!(waited, std::time::Duration::from_secs(20));
+        let background = std::thread::spawn(|| {
+            lower_thread_priority();
+            child_timeout()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(background, std::time::Duration::from_secs(60));
     }
 
     /// 子进程输出还原成识别结果（M22 规则 16）：decode 还原成解码失败，其余错误与看不懂的输出都是引擎错误
