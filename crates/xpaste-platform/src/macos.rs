@@ -985,14 +985,86 @@ pub fn ocr_child_main() -> i32 {
     }
 }
 
-/// Vision 文字识别。`png` 为图片文件字节（按内容识别格式）。阻塞，只在工作线程调用。
-pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, OcrError> {
-    ocr_png_bytes_local(png, max_side_px)
+/// 本进程的 Vision 文字识别已失效（M22 规则 16）：系统清理磁盘缓存删掉了编译好的模型，
+/// 已加载过模型的进程此后每次都报 e5rt 错误（`CRImageReaderError error 1`），进程内恢复不了。
+static LOCAL_BROKEN: AtomicBool = AtomicBool::new(false);
+
+/// 文字识别子进程限时（含启动与加载模型；M22 规则 12 实测首次最长约 13 秒），只防卡死
+const OCR_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// 文字识别子进程输出最多收多少字节
+const OCR_CHILD_MAX_OUTPUT: u64 = 4 << 20;
+
+/// 兜底决策（M22 规则 16）：`broken` 已设时只调 `child`；否则先调 `local`，报引擎错误时调 `child`，
+/// 子进程成功则认定本进程失效（第一次时记日志）并返回子进程结果，子进程也失败则返回本进程原错误
+/// （多半是图本身的问题，不认定失效）。解码失败、超时不起子进程。
+fn with_fallback<T>(
+    broken: &AtomicBool,
+    local: impl FnOnce() -> Result<T, OcrError>,
+    child: impl FnOnce() -> Result<T, OcrError>,
+) -> Result<T, OcrError> {
+    if broken.load(Ordering::Relaxed) {
+        return child();
+    }
+    match local() {
+        Err(e @ OcrError::Engine(_)) => match child() {
+            Ok(r) => {
+                if !broken.swap(true, Ordering::Relaxed) {
+                    log::warn!("ocr 本进程识别失效，改走子进程");
+                }
+                Ok(r)
+            }
+            Err(_) => Err(e),
+        },
+        r => r,
+    }
 }
 
-/// 带四角与逐字位置的识别，见 `ocr_lines_local`。阻塞，只在工作线程调用。
+/// 以 `OCR_CHILD_ARG` 启动本程序识别 `png`（M22 规则 16）：子进程失败、超时或输出不对都是引擎错误。
+/// 截图预加载（`shot.rs` 用小图调 `ocr_png_bytes`）在本进程失效后也会走到这里，空跑一次子进程，无害。
+fn ocr_in_child<T: serde::de::DeserializeOwned>(
+    mode: &str,
+    png: &[u8],
+    max_side_px: u32,
+) -> Result<T, OcrError> {
+    let err = || OcrError::Engine("ocr child".into());
+    let exe = std::env::current_exe().map_err(|e| {
+        log::warn!("ocr 子进程找不到本程序：{:?}", e.kind());
+        err()
+    })?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([OCR_CHILD_ARG, mode, &max_side_px.to_string()]);
+    let out = crate::run_child(
+        cmd,
+        png.to_vec(),
+        OCR_CHILD_TIMEOUT,
+        OCR_CHILD_MAX_OUTPUT,
+        "ocr 子进程",
+    )
+    .ok_or_else(err)?;
+    serde_json::from_slice(&out).map_err(|_| {
+        log::warn!("ocr 子进程输出不对：{} 字节", out.len());
+        err()
+    })
+}
+
+/// Vision 文字识别。`png` 为图片文件字节（按内容识别格式）。本进程识别失效时改由子进程识别（M22 规则 16）。
+/// 阻塞，只在工作线程调用。
+pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, OcrError> {
+    with_fallback(
+        &LOCAL_BROKEN,
+        || ocr_png_bytes_local(png, max_side_px),
+        || ocr_in_child("text", png, max_side_px),
+    )
+}
+
+/// 带四角与逐字位置的识别，见 `ocr_lines_local`。本进程识别失效时改由子进程识别（M22 规则 16）。
+/// 阻塞，只在工作线程调用。
 pub fn ocr_lines(png: &[u8], max_side_px: u32) -> Result<Option<Vec<OcrLine>>, OcrError> {
-    ocr_lines_local(png, max_side_px)
+    with_fallback(
+        &LOCAL_BROKEN,
+        || ocr_lines_local(png, max_side_px),
+        || ocr_in_child("lines", png, max_side_px),
+    )
 }
 
 /// 在本进程用 Vision 识别文字。`png` 为图片文件字节（按内容识别格式）。阻塞，只在工作线程调用。
@@ -2212,6 +2284,61 @@ pub fn set_window_rect(_hwnd: isize, _x: i32, _y: i32, _cx: i32, _cy: i32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 兜底决策（M22 规则 16）：本进程报引擎错误才交给子进程；子进程成功才认定本进程失效，之后只走子进程
+    #[test]
+    fn fallback_decisions() {
+        use std::cell::Cell;
+        let engine = |m: &str| Err::<u32, _>(OcrError::Engine(m.into()));
+        let calls = Cell::new(0);
+        let child = |r: Result<u32, OcrError>| {
+            calls.set(calls.get() + 1);
+            r
+        };
+
+        // 本进程成功：不起子进程
+        let flag = AtomicBool::new(false);
+        calls.set(0);
+        assert!(matches!(
+            with_fallback(&flag, || Ok(1), || child(Ok(9))),
+            Ok(1)
+        ));
+        assert_eq!(calls.get(), 0);
+        assert!(!flag.load(Ordering::Relaxed));
+
+        // 本进程引擎错误、子进程成功：返回子进程结果，认定失效
+        assert!(matches!(
+            with_fallback(&flag, || engine("a"), || Ok(2)),
+            Ok(2)
+        ));
+        assert!(flag.load(Ordering::Relaxed));
+
+        // 子进程也失败：返回本进程原错误，不认定失效
+        let flag = AtomicBool::new(false);
+        let r = with_fallback(&flag, || engine("a"), || engine("b"));
+        assert!(matches!(r, Err(OcrError::Engine(m)) if m == "a"));
+        assert!(!flag.load(Ordering::Relaxed));
+
+        // 解不开的图：不起子进程
+        calls.set(0);
+        let r = with_fallback(&flag, || Err::<u32, _>(OcrError::Decode), || child(Ok(9)));
+        assert!(matches!(r, Err(OcrError::Decode)));
+        assert_eq!(calls.get(), 0);
+
+        // 已认定失效：本进程不再识别，直接走子进程
+        let flag = AtomicBool::new(true);
+        let local = Cell::new(0);
+        let r = with_fallback(
+            &flag,
+            || {
+                local.set(local.get() + 1);
+                Ok(1)
+            },
+            || Ok(3),
+        );
+        assert!(matches!(r, Ok(3)));
+        assert_eq!(local.get(), 0);
+    }
 
     #[test]
     fn front_app_skips_self() {
