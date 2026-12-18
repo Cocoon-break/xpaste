@@ -187,6 +187,22 @@ mod child_failures {
         c
     }
 
+    /// 通用子进程执行：读回标准输出；输出超过上限算失败（M22 规则 13、16）
+    #[test]
+    fn run_child_returns_stdout() {
+        let out = xpaste_platform::run_child(
+            sh("cat"),
+            b"abc".to_vec(),
+            Duration::from_secs(2),
+            16,
+            "测试",
+        );
+        assert_eq!(out.as_deref(), Some(&b"abc"[..]));
+        let big =
+            xpaste_platform::run_child(sh("cat"), vec![0; 64], Duration::from_secs(2), 16, "测试");
+        assert!(big.is_none());
+    }
+
     fn one() -> Vec<image::GrayImage> {
         vec![image::GrayImage::new(10, 10)]
     }
