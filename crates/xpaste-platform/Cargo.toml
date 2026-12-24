@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+mas = []
+storekit = []
+
 [dependencies]
 xpaste-core.workspace = true
 thiserror.workspace = true

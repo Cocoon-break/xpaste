@@ -33,10 +33,10 @@ ifeq ($(XPASTE_UPDATER),1)
 UPDATER_CONF := --config src-tauri/tauri.updater.conf.json
 endif
 
-.PHONY: site-demo help install dev dev-isolated fmt lint test-rust test-web test check build build-check release release-win release-x64 release-app release-report measure icons clean
+.PHONY: site-demo help install dev dev-isolated mas-probe mas-sandbox mas-store fmt lint test-rust test-web test check build build-check release release-win release-x64 release-app release-report measure icons clean
 
 help: ## 列出可用目标
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-14s %s\n", $$1, $$2 }'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-14s %s\n", $$1, $$2 }'
 
 install: ## 安装前端依赖
 	pnpm install --frozen-lockfile
@@ -46,6 +46,18 @@ dev: ## 启动开发版（热更新）
 
 dev-isolated: ## 启动开发版，数据目录隔离在 .xpaste-dev/（自动化验收必须用这个）
 	XPASTE_DATA_DIR=$(CURDIR)/.xpaste-dev XPASTE_TIMING=1 pnpm tauri dev
+
+mas-probe: ## 构建并校验 macOS 沙盒粘贴实验（不启动，设 MAS_PROBE_IDENTITY 可用开发签名）
+	bash scripts/mas-probe/build.sh
+
+mas-sandbox: ## 构建并校验隔离的 xPaste 沙盒测试版（不启动，设 MAS_SANDBOX_IDENTITY 可用开发签名）
+	bash scripts/mas/build.sh
+
+mas-store: ## 构建本地 StoreKit 调试版（需要私有 Pro，不启动）
+	bash scripts/mas/build.sh mas-store
+
+# 私有组件可补充本地构建目标。
+-include pro/scripts/mas/targets.mk
 
 fmt: ## 格式化 Rust 代码
 	cargo fmt --all
@@ -57,6 +69,9 @@ lint: ## 格式检查 + clippy（含 Windows 交叉检查，若已安装 target�
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo clippy --workspace --release -- -D warnings
+ifeq ($(shell uname -s),Darwin)
+	cargo clippy -p xpaste --no-default-features --features mas --all-targets -- -D warnings
+endif
 ifneq ($(HAS_WIN_TARGET),0)
 	cargo clippy -p xpaste-platform --all-targets --target $(WIN_TARGET) -- -D warnings
 endif
@@ -68,9 +83,9 @@ endif
 test-rust: ## Rust 单元测试（三个 crate）
 	cargo test --workspace
 
-test-web: ## 前端单元测试（自动发现 src/**/*.test.ts；官网购买流程的纯函数；发版清单；带 pro/web 时再跑它的测试）
+test-web: ## 前端单元测试（自动发现 src/**/*.test.ts；发版清单；带 pro/web 时再跑它的测试）
 	pnpm test
-	node --test 'scripts/site/*.test.js'
+	node --test 'scripts/i18n/*.test.mjs'
 	node --test 'scripts/release/*.test.js'
 ifneq ($(wildcard pro/web),)
 	node --test 'pro/web/**/*.test.ts'
@@ -120,11 +135,11 @@ release-report: ## 把各目标的安装包收拢到 target/installers/ 并列�
 	@echo "== 安装包（$(INSTALLERS)/）=="
 	@ls -1 $(INSTALLERS) 2>/dev/null | while read -r f; do echo "  $$f  $$(du -sh $(INSTALLERS)/$$f | cut -f1)"; done
 
-site-demo: ## 重新生成官网上可操作的演示面板（website/demo/）：改了 src/ 的界面或 scripts/site-demo/ 之后跑，产物一起提交
-	rm -rf website/demo
+site-demo: ## 构建面板、卡片和截图演示，供独立站点仓库同步
+	rm -rf target/site-demo
 	for e in index card shot; do SITE_DEMO_ENTRY=$$e pnpm exec vite build --config scripts/site-demo/vite.config.mjs || exit 1; done
 	@# 私有组件不能进官网：产物里出现样式选择器的类名或文案就失败（公开代码里也有 mountStylePicker 这个名字，不能拿它判断）
-	@! grep -lE 'lsp-|激活 Pro 后可换样式' website/demo/*.html || { echo "website/demo 里混进了私有组件"; exit 1; }
+	@! grep -lE 'lsp-|激活 Pro 后可换样式' target/site-demo/*.html || { echo "target/site-demo 里混进了私有组件"; exit 1; }
 
 measure: ## macOS 性能与可靠性测量（先 make release-app；离开电脑时运行，约 15 分钟；终端要有辅助功能权限）
 	bash scripts/measure.sh all

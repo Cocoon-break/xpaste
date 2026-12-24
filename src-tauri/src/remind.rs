@@ -72,7 +72,12 @@ fn excerpt(n: &Note) -> String {
 /// 系统通知的正文：一条“提醒：<开头>”，多条合并成“N 条提醒到了”
 pub fn notice(notes: &[Note]) -> String {
     match notes {
-        [n] => format!("提醒：{}", excerpt(n)),
+        [n] => format!(
+            "{}{}",
+            crate::locale::text("提醒：", "Reminder: "),
+            excerpt(n)
+        ),
+        _ if crate::locale::english() => format!("{} reminders due", notes.len()),
         _ => format!("{} 条提醒到了", notes.len()),
     }
 }

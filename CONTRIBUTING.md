@@ -27,6 +27,21 @@ make release-win   # 在 macOS 上交叉打 Windows 安装程序（见下文）
 
 测健康管家（M35）不用干等：开发构建（`make dev-isolated`）的设置“健康”里，休息、喝水间隔多了 1 / 2 / 5 分钟，“离开多久算休息过”多了 1 分钟，“10 分钟后”和没人理自动收起后的再来也缩到不超过间隔。这些只在开发构建里有，后端校验也只在开发构建放行，正式安装包和规格说明的选项不变（设计文档 §8 第 8 条）。
 
+## Mac App Store 沙盒实验
+
+- `make mas-probe` 构建两个独立的[按键收发实验应用](scripts/mas-probe/README.md)，不读取剪贴板。
+- `make mas-sandbox` 在 macOS 上构建本机架构的免费测试版，产物在 `target/debug/bundle/macos/xPaste MAS Dev.app`。默认临时签名，可通过 `MAS_SANDBOX_IDENTITY` 指定 Apple Development 证书。此命令不安装、不上传。普通构建保留默认的 `direct` feature。
+- `make mas-store` 需要私有 `pro/`，编译带 StoreKit 的开发版。与免费测试版共用上述路径、容器和开发签名选项，重新构建会覆盖上一次的测试包。用 Xcode 的 Run scheme 指向该应用，并选择私有仓库的 `.storekit` 配置进行本地测试。临时签名不能代替 App Store Connect 沙盒验收。
+- 测试版使用 `com.xpaste.masdev`，数据位于 `~/Library/Containers/com.xpaste.masdev/Data/Library/Application Support/com.xpaste.masdev/`。不读取官网历史，不使用 `XPASTE_DATA_DIR`。两版会争用全局快捷键，测试时请退出官网版。
+- 应用首次启动先询问是否记录历史，完成引导后才开始监听。用无敏感内容的测试文本检查复制、重启持久化、无授权时仅复制和授权后直接粘贴。Sender 的辅助功能授权不会转移到这个应用。临时签名重建后要复核系统授权。
+- 测试包仅验证基础能力。WebKit 需要沙盒网络客户端权限，Rust 端禁用了远程翻译和图片服务。文件访问、麦克风和内购需要单独验证。
+
+## 商店版的英文界面
+
+- 在「设置 → 通用 → 界面语言」选择跟随系统（默认）、简体中文或 English。切换立即生效，偏好保存在本机。跟随系统时，macOS 首选语言为中文则显示简体中文，其余语言回退到英文。商店版网页视图通过 src/locale.ts 选择语言。原生菜单和错误提示由 src-tauri/src/locale.rs 选择。官网版不引入商店翻译插件。
+- 静态页面文案在 scripts/i18n/html.json，动态文案在 ts.json 和 extra.json，私有窗口在 pro/web/en.ts。可用 `node scripts/i18n/extract.mjs index.html src/main.ts` 提取源文。翻译只匹配源码中的文案，保留 `${0}` 等插值编号。不要将协议值、样本、日志或用户输入当文案。改词典后重启 Vite。
+- `make test-web` 包含翻译占位符、用户文本、静态页面、隐私和商品状态回归。
+
 ## 窗口键盘自检
 
 面板、晾衣绳、划词卡片、贴图在 macOS 上都是不激活应用的浮动窗口，它们之间换键盘时系统常常不发失焦。这类问题（面板留在屏上却没有键盘，Esc、点外面都收不掉）只在真实的窗口系统里出现，单元测试测不到。改了这些窗口的显示、隐藏、拿键盘的代码后，跑一遍自检：
@@ -51,7 +66,7 @@ grep FOCUS .xpaste-dev/logs/xPaste.log | tail -12    # 最后一行：FOCUS 完�
 | `crates/xpaste-platform` | macOS / Windows 系统接口：剪切板、模拟粘贴、文字识别、视频元数据 |
 | `src-tauri` | Tauri 应用层：把核心和平台接起来，管理面板窗口、托盘、快捷键、后台任务 |
 | `src` | 面板前端（TypeScript + Vite，无框架），`src/api/` 是唯一调用 Tauri 的目录 |
-| `website` | 官网（纯静态页面），合并到 `main` 后自动发布到 GitHub Pages |
+| `scripts/site-demo/` | 使用真实应用前端和模拟数据生成演示 |
 | `docs` | 功能规格说明、技术选型、设计文档（`specs/`）、实施计划（`plans/`）、验收记录 |
 
 改行为之前先看 [功能规格说明](docs/xPaste-功能规格说明.md)，代码注释里的 “M05 规则 11” 这类编号都指向它。
@@ -140,14 +155,13 @@ grep FOCUS .xpaste-dev/logs/xPaste.log | tail -12    # 最后一行：FOCUS 完�
 - **发版前**：在公开仓库的 Settings → Secrets and variables → Actions → Variables 里设好 `XPASTE_SITE`；把 `pro/rust/license.rs` 的 `PUBLIC_KEY` 换成正式授权服务的公钥，并删掉它上面的 `LOCAL-E2E-KEY` 标记。正式版标签（不带 `-`）缺任何一项，`release.yml` 都会停下并说明原因；内测标签不拦。
 - **发版**：`release.yml` 用 Secret `PRO_DEPLOY_KEY`（`xpaste-pro` 仓库的只读 deploy key）拉取 `pro/`，所以官方安装包带 Pro；没配置时拉取失败，发版会直接停下。流程还会检查安装包的 Rust 一侧带上了 Pro：在二进制里查找标记字符串 `pro.json.tmp`（出自 `pro/rust/trial.rs`）。改了那个文件名要两处同步。
 
-## 官网
+## 官网与本地演示
 
-`website/` 原样发布到 GitHub Pages，没有构建步骤。首页上那几块会动、能操作的界面不是仿制品，是 `src/` 的真实前端加演示数据：
+官网、购买流程、站点测试和部署由独立的 `sites` 仓库维护。构建应用无需检出站点仓库。
 
-- 演示数据和 Tauri 接口的替身在 `scripts/site-demo/`（面板、划词卡片、截图遮罩各一个入口；截图遮罩用的是 `src/api/shot.ts` 里的开发替身）。
-- `make site-demo` 把它们打包进 `website/demo/`，产物要一起提交。改了面板、卡片或截图遮罩的界面，或者改了演示数据之后跑一次。
-- `scripts/site-demo/` 在 `tsconfig.json` 的检查范围里：`src/api/types.ts` 的结构变了而演示数据没跟上，`make check` 会报错。
-- 演示页面的样式和脚本全部内联进 html，直接双击打开 `website/index.html` 也能看；演示加载成功之前只显示占位图。
+- 面板、划词卡片和截图遮罩共用应用前端，演示数据和接口替身在 `scripts/site-demo/`。改动后运行 `make site-demo`，在 `target/site-demo/` 中查看三个页面或用 `scripts/guide-shots.py` 生成使用说明配图。
+- 演示产物不提交到应用仓库。维护者在相邻的站点仓库运行 `pnpm --filter @sites/xpaste sync-demo`，检查后在站点仓库提交。
+- 商店版的离线隐私与联系说明来自 `src/mas-privacy.json`。维护者从站点的中英文页面同步正文，应用运行时无需加载网页。
 
 ## 在 macOS 上打 Windows 安装包
 

@@ -1,3 +1,4 @@
+import { bindLocale, uiLocale } from './locale.ts';
 // 文本格式化与转义：从原型搬运的纯函数，不碰 DOM。
 import type { Kind } from './api/types';
 
@@ -15,10 +16,15 @@ export const hl = (str: string, q: string): string => {
     .join('');
 };
 
-const nf = new Intl.NumberFormat('zh-CN');
-const nf1 = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
-const rtf = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
-const dtf = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function formatters() {
+  const nf = new Intl.NumberFormat(uiLocale);
+  const nf1 = new Intl.NumberFormat(uiLocale, { maximumFractionDigits: 1 });
+  const rtf = new Intl.RelativeTimeFormat(uiLocale, { numeric: 'auto' });
+  const dtf = new Intl.DateTimeFormat(uiLocale, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return { nf, nf1, rtf, dtf };
+}
+let { nf, nf1, rtf, dtf } = formatters();
+bindLocale(() => { ({ nf, nf1, rtf, dtf } = formatters()); });
 
 export const fmtInt = (n: number): string => nf.format(n);
 export const fmtDateTime = (t: number): string => dtf.format(t);
@@ -55,12 +61,17 @@ export const canInlinePlay = (ext: string): boolean => ['mp4', 'mov', 'm4v', 'we
 export const fmtBytes = (n: number): string =>
   n < 1024 ? `${n} B` : n < 1048576 ? `${nf1.format(n / 1024)} KB` : `${nf1.format(n / 1048576)} MB`;
 
-export const LABEL: Record<Kind, string> = {
-  text: '文本', link: '链接', code: '代码', image: '图片', video: '视频', file: '文件',
-};
 export type Filter = 'all' | 'fav' | 'snip' | 'meme' | Kind;
-export const FILTERS: [Filter, string][] = [['all', '全部'], ['fav', '常用'], ['snip', '片段'], ['meme', '表情包'], ...(Object.entries(LABEL) as [Kind, string][])];
-export const FL = Object.fromEntries(FILTERS) as Record<Filter, string>;
+function labels() {
+  const LABEL: Record<Kind, string> = {
+    text: '文本', link: '链接', code: '代码', image: '图片', video: '视频', file: '文件',
+  };
+  const FILTERS: [Filter, string][] = [['all', '全部'], ['fav', '常用'], ['snip', '片段'], ['meme', '表情包'], ...(Object.entries(LABEL) as [Kind, string][])];
+  const FL = Object.fromEntries(FILTERS) as Record<Filter, string>;
+  return { LABEL, FILTERS, FL };
+}
+export let { LABEL, FILTERS, FL } = labels();
+bindLocale(() => { ({ LABEL, FILTERS, FL } = labels()); });
 
 // “常用”不是内容类型，而是按使用次数聚合的视图；阈值 `min` 来自设置 frequentMinUses
 export const isSnip = (r: { snippetBody: string | null }): boolean => r.snippetBody !== null;

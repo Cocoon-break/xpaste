@@ -13,15 +13,19 @@ use tauri::{App, AppHandle, Manager, Wry, include_image};
 use xpaste_core::health::PauseKind;
 
 use crate::events::{CONFIRM_CLEAR, OPEN_SETTINGS, emit};
+use crate::locale::{english, text};
 use crate::state::AppState;
 use crate::{hotkey, panel};
 
 struct Handles {
     menu: Menu<Wry>,
+    #[cfg(feature = "mas")]
+    labels: Vec<(MenuItem<Wry>, &'static str, &'static str)>,
     open: MenuItem<Wry>,
     pause: MenuItem<Wry>,
     /// “停止录制”：只在录制中插在第一项（M24）
     rec_stop: MenuItem<Wry>,
+    #[cfg(feature = "direct")]
     version: MenuItem<Wry>,
     /// “隐藏 / 显示全部贴图（n）”（M23 规则 9）
     pins: MenuItem<Wry>,
@@ -30,6 +34,7 @@ struct Handles {
     meme: MenuItem<Wry>,
     edit_settings: MenuItem<Wry>,
     /// “新版本 <版本> 可更新…”（官方构建）或“下载新版本 <版本>…”（源码构建）：发现新版本后插在版本号上面（M28 规则 4、7）
+    #[cfg(feature = "direct")]
     update: MenuItem<Wry>,
     /// “暂停健康提醒”子菜单 / “继续健康提醒”：紧跟“暂停记录”，总开关开着时二选一显示（健康管家 §4.6）
     health_pause: Submenu<Wry>,
@@ -40,50 +45,59 @@ static TRAY: OnceLock<Handles> = OnceLock::new();
 /// 启动时快捷键注册失败：第一项改为“更换唤起快捷键…”，点击打开设置。
 static HOTKEY_FAILED: AtomicBool = AtomicBool::new(false);
 
-pub fn open_label(label: &str) -> String {
-    format!("打开 xPaste（{label}）")
+fn with_detail(title: &str, detail: &str, english: bool) -> String {
+    if detail.is_empty() {
+        title.to_owned()
+    } else if english {
+        format!("{title} ({detail})")
+    } else {
+        format!("{title}（{detail}）")
+    }
+}
+
+fn label(zh: &'static str, en: &'static str, detail: &str) -> String {
+    with_detail(text(zh, en), detail, english())
+}
+
+pub fn open_label(shortcut: &str) -> String {
+    label("打开 xPaste", "Open xPaste", shortcut)
 }
 
 pub fn pause_label(paused: bool) -> &'static str {
     if paused {
-        "继续记录"
+        text("继续记录", "Resume Clipboard History")
     } else {
-        "暂停记录"
+        text("暂停记录", "Pause Clipboard History")
     }
 }
 
 /// 菜单“停止录制（<录屏快捷键>）”；没设录屏快捷键时不带括号。
 pub fn rec_stop_label(hotkey_label: &str) -> String {
-    if hotkey_label.is_empty() {
-        "停止录制".into()
-    } else {
-        format!("停止录制（{hotkey_label}）")
-    }
+    label("停止录制", "Stop Recording", hotkey_label)
 }
 
 /// 菜单“表情包制作…（<快捷键>）”；没设快捷键时不带括号。
 pub fn meme_label(hotkey_label: &str) -> String {
-    if hotkey_label.is_empty() {
-        "表情包制作…".into()
-    } else {
-        format!("表情包制作…（{hotkey_label}）")
-    }
+    label("表情包制作…", "Create Meme…", hotkey_label)
 }
 
 /// 菜单“隐藏全部贴图（n）”或“显示全部贴图（n）”；没有贴图时为“隐藏全部贴图”（菜单项禁用）。
 pub fn pins_label(n: usize, hidden: bool) -> String {
     match (n, hidden) {
-        (0, _) => "隐藏全部贴图".into(),
-        (n, true) => format!("显示全部贴图（{n}）"),
-        (n, false) => format!("隐藏全部贴图（{n}）"),
+        (0, _) => text("隐藏全部贴图", "Hide All Pins").into(),
+        (n, true) => label("显示全部贴图", "Show All Pins", &n.to_string()),
+        (n, false) => label("隐藏全部贴图", "Hide All Pins", &n.to_string()),
     }
 }
 
 pub fn version_label(v: &str) -> String {
+    #[cfg(feature = "mas")]
+    let v = v.strip_suffix(".0").unwrap_or(v);
     format!("xPaste {v}")
 }
 
 /// 官方构建在应用内更新，源码构建去 Release 页下载（M28 规则 7）。
+#[cfg(any(test, feature = "direct"))]
 pub fn update_label(v: &str, official: bool) -> String {
     if official {
         format!("新版本 {v} 可更新…")
@@ -169,6 +183,7 @@ pub fn show_stop_item(app: &AppHandle, on: bool) {
 }
 
 /// 发现新版本：在版本号上面插入 `update_label` 的那一项，已插入时只换文字。
+#[cfg(feature = "direct")]
 pub fn show_update(v: &str, official: bool) {
     let Some(h) = TRAY.get() else {
         return;
@@ -190,6 +205,7 @@ pub fn show_update(v: &str, official: bool) {
 }
 
 /// 拿掉新版本那一项（用户忽略了这个版本，M28 规则 8）。
+#[cfg(feature = "direct")]
 pub fn hide_update() {
     if let Some(h) = TRAY.get()
         && h.menu.get(h.update.id()).is_some()
@@ -273,7 +289,7 @@ pub fn hotkey_failed() -> bool {
 
 pub fn mark_hotkey_failed() {
     HOTKEY_FAILED.store(true, Ordering::SeqCst);
-    set_text(|h| &h.open, "更换唤起快捷键…");
+    set_text(|h| &h.open, text("更换唤起快捷键…", "Change Shortcut…"));
 }
 
 fn open_settings(app: &AppHandle) {
@@ -281,7 +297,47 @@ fn open_settings(app: &AppHandle) {
     emit(app, OPEN_SETTINGS, ());
 }
 
+/// 原地更新文字，保留菜单顺序、录屏与快捷键冲突状态。
+#[cfg(feature = "mas")]
+pub fn refresh_language(app: &AppHandle) {
+    let Some(h) = TRAY.get() else { return };
+    for (item, zh, en) in &h.labels {
+        if let Err(e) = item.set_text(text(zh, en)) {
+            log::warn!("更新托盘菜单文字失败：{e}");
+        }
+    }
+    if let Err(e) = h.health_pause.set_text(health_pause_label()) {
+        log::warn!("更新健康提醒菜单文字失败：{e}");
+    }
+    let state = app.state::<AppState>();
+    let (open, rec, meme) = {
+        let s = state.settings();
+        (
+            hotkey::label(&s.hotkey),
+            hotkey::label(&s.rec_hotkey),
+            hotkey::label(s.effective_meme_hotkey()),
+        )
+    };
+    if hotkey_failed() {
+        set_text(|h| &h.open, text("更换唤起快捷键…", "Change Shortcut…"));
+    } else {
+        set_text(|h| &h.open, &open_label(&open));
+    }
+    set_text(|h| &h.rec_stop, &rec_stop_label(&rec));
+    set_text(|h| &h.meme, &meme_label(&meme));
+    set_text(
+        |h| &h.pause,
+        pause_label(state.paused.load(Ordering::SeqCst)),
+    );
+    crate::shot::refresh_pins_tray();
+}
+
+fn health_pause_label() -> &'static str {
+    text("暂停健康提醒", "Pause Health Reminders")
+}
+
 pub fn setup(app: &App) -> tauri::Result<()> {
+    #[cfg(feature = "direct")]
     let official = crate::update::official(app.handle());
     let (open_text, paused) = {
         let state = app.state::<AppState>();
@@ -292,10 +348,19 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     };
     let open = MenuItem::with_id(app, "open", open_text, true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", pause_label(paused), true, None::<&str>)?;
-    let clear = MenuItem::with_id(app, "clear", "清空历史…", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
-    let logs = MenuItem::with_id(app, "logs", "导出日志", true, None::<&str>)?;
-    let translate = MenuItem::with_id(app, "translate", "翻译…", true, None::<&str>)?;
+    #[cfg(feature = "mas")]
+    let mut labels = Vec::new();
+    #[cfg_attr(not(feature = "mas"), allow(unused_mut))]
+    let mut fixed = |id: &str, zh, en| -> tauri::Result<MenuItem<Wry>> {
+        let item = MenuItem::with_id(app, id, text(zh, en), true, None::<&str>)?;
+        #[cfg(feature = "mas")]
+        labels.push((item.clone(), zh, en));
+        Ok(item)
+    };
+    let clear = fixed("clear", "清空历史…", "Clear History…")?;
+    let settings = fixed("settings", "设置…", "Settings…")?;
+    let logs = fixed("logs", "导出日志", "Export Logs")?;
+    let translate = fixed("translate", "翻译…", "Translate…")?;
     let pins = MenuItem::with_id(app, "pins", pins_label(0, false), false, None::<&str>)?;
     let version = MenuItem::with_id(
         app,
@@ -304,11 +369,12 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
-    let edit = MenuItem::with_id(app, "edit", "改字…", true, None::<&str>)?;
+    let edit = fixed("edit", "改字…", "Edit Image Text…")?;
     let meme = MenuItem::with_id(app, "meme", meme_label(""), true, None::<&str>)?;
-    let edit_settings = MenuItem::with_id(app, "edit-settings", "改字设置…", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 xPaste", true, None::<&str>)?;
+    let edit_settings = fixed("edit-settings", "改字设置…", "Image Text Settings…")?;
+    let quit = fixed("quit", "退出 xPaste", "Quit xPaste")?;
     let rec_stop = MenuItem::with_id(app, "rec-stop", rec_stop_label(""), true, None::<&str>)?;
+    #[cfg(feature = "direct")]
     let update = MenuItem::with_id(
         app,
         "update",
@@ -319,15 +385,14 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let health_pause = Submenu::with_id_and_items(
         app,
         "health-pause",
-        "暂停健康提醒",
+        health_pause_label(),
         true,
         &[
-            &MenuItem::with_id(app, "health-pause-hour", "1 小时", true, None::<&str>)?,
-            &MenuItem::with_id(app, "health-pause-tomorrow", "到明天", true, None::<&str>)?,
+            &fixed("health-pause-hour", "1 小时", "For 1 Hour")?,
+            &fixed("health-pause-tomorrow", "到明天", "Until Tomorrow")?,
         ],
     )?;
-    let health_resume =
-        MenuItem::with_id(app, "health-resume", "继续健康提醒", true, None::<&str>)?;
+    let health_resume = fixed("health-resume", "继续健康提醒", "Resume Health Reminders")?;
     let menu = Menu::with_items(
         app,
         &[
@@ -347,6 +412,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         ],
     )?;
     // 应用内更新只在官方构建里有（M28 规则 7）：“导出日志”后面加“检查更新…”
+    #[cfg(feature = "direct")]
     if official {
         let check = MenuItem::with_id(app, "check-update", "检查更新…", true, None::<&str>)?;
         let at = menu.items()?.iter().position(|i| i.id() == logs.id());
@@ -379,7 +445,10 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             "logs" => {
                 if let Err(e) = crate::diag::export(app) {
                     log::warn!("导出日志失败：{e}");
-                    crate::notify(app, &format!("导出日志失败：{e}"));
+                    crate::notify(
+                        app,
+                        &format!("{}{e}", text("导出日志失败：", "Could not export logs: ")),
+                    );
                 }
             }
             // 输入卡片（M26 规则 20）
@@ -394,8 +463,11 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             "edit-settings" => {
                 crate::commands::panel::open_panel_settings(app.clone(), Some("edit".into()))
             }
+            #[cfg(feature = "direct")]
             "update" if crate::update::official(app) => crate::update::open_window(app),
+            #[cfg(feature = "direct")]
             "update" => crate::update::open(app),
+            #[cfg(feature = "direct")]
             "check-update" => crate::update::open_window(app),
             // 录制中退出由 ExitRequested 里的 rec::hold_exit 先停止、写完文件再退出（M24 规则 8）
             "quit" => app.exit(0),
@@ -431,14 +503,18 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .build(app)?;
     let _ = TRAY.set(Handles {
         menu,
+        #[cfg(feature = "mas")]
+        labels,
         open,
         pause,
         pins,
         rec_stop,
+        #[cfg(feature = "direct")]
         version,
         edit,
         meme,
         edit_settings,
+        #[cfg(feature = "direct")]
         update,
         health_pause,
         health_resume,
@@ -460,6 +536,16 @@ mod tests {
     }
 
     #[test]
+    fn english_menu_details() {
+        assert_eq!(
+            with_detail("Open xPaste", "⌘ + V", true),
+            "Open xPaste (⌘ + V)"
+        );
+        assert_eq!(with_detail("Show All Pins", "2", true), "Show All Pins (2)");
+        assert_eq!(with_detail("Stop Recording", "", true), "Stop Recording");
+    }
+
+    #[test]
     fn labels() {
         assert_eq!(open_label("⌘ + Shift + V"), "打开 xPaste（⌘ + Shift + V）");
         assert_eq!(pause_label(true), "继续记录");
@@ -467,7 +553,10 @@ mod tests {
         assert_eq!(pins_label(2, false), "隐藏全部贴图（2）");
         assert_eq!(pins_label(2, true), "显示全部贴图（2）");
         assert_eq!(pins_label(0, false), "隐藏全部贴图");
+        #[cfg(feature = "direct")]
         assert_eq!(version_label("0.1.0"), "xPaste 0.1.0");
+        #[cfg(feature = "mas")]
+        assert_eq!(version_label("1.0.0"), "xPaste 1.0");
         assert_eq!(update_label("0.8.0", false), "下载新版本 0.8.0…");
         assert_eq!(update_label("0.8.0", true), "新版本 0.8.0 可更新…");
         assert_eq!(rec_stop_label("⌥ + Shift + R"), "停止录制（⌥ + Shift + R）");

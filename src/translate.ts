@@ -7,11 +7,11 @@ export type Tr = { text: string; lang: string; engine: string; state: 'busy' | '
 export type Engine = 'system' | 'openai';
 
 export const LANG_LABEL: Record<string, string> = {
-  'zh-Hans': '简体中文',
-  'zh-Hant': '繁體中文',
-  en: 'English',
-  ja: '日本語',
-  ko: '한국어',
+  get 'zh-Hans'() { return '简体中文'; },
+  get 'zh-Hant'() { return '繁體中文'; },
+  get en() { return 'English'; },
+  get ja() { return '日本語'; },
+  get ko() { return '한국어'; },
 };
 
 /** 文本、代码（含片段）可翻译；图片、文件在「图中文字」有文字时翻译识别文字（M26 规则 1） */
@@ -37,9 +37,7 @@ export function otherEngine(tag: string, avail: Engines): Engine | null {
 export const staleDelta = (engine: string, want: Engine | undefined): boolean =>
   want !== undefined && (engine === 'system') !== (want === 'system');
 
-const TITLE = { busy: '翻译中…', cut: '翻译中断', fail: '翻译失败' };
 const MODEL_MAX = 24;
-const SWITCH = { system: '换用系统翻译', openai: '换用 AI 翻译' };
 
 /** 默认展开、不可折叠；翻译中只有换用按钮。标题行带翻译方式，模型 ID 太长截断、悬停看完整值；
  *  other 为能换用的另一种，有就多一个换用按钮，翻译中也有（中止当前请求，M26 规则 16） */
@@ -47,6 +45,8 @@ export function trBlockHTML(tr: Tr, mono: boolean, other: Engine | null): string
   const full = engineLabel(tr.engine);
   const model = [...tr.engine.slice(7)];
   const label = tr.engine.startsWith('openai:') && model.length > MODEL_MAX ? `AI（${model.slice(0, MODEL_MAX).join('')}…）` : full;
+  const TITLE = { busy: '翻译中…', cut: '翻译中断', fail: '翻译失败' };
+  const SWITCH = { system: '换用系统翻译', openai: '换用 AI 翻译' };
   const title = (tr.state === 'done' ? `译文 · ${LANG_LABEL[tr.lang] ?? tr.lang}` : TITLE[tr.state]) + (label ? ` · ${label}` : '');
   const tip = label !== full ? ` title="${esc(full)}"` : '';
   const again = '<button class="btn sm" type="button" data-tr="again">重新翻译</button>';

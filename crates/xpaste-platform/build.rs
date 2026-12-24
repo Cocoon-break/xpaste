@@ -1,4 +1,4 @@
-//! macOS 上把 `swift/translate.swift` 编成静态库并链接（M26 规则 7）。其他目标什么都不做，Windows 交叉 clippy 不受影响。
+//! macOS 上把翻译和可选的 StoreKit 桥接 编成静态库并链接（M26 规则 7）。其他目标什么都不做，Windows 交叉 clippy 不受影响。
 
 use std::env;
 use std::path::Path;
@@ -18,7 +18,13 @@ fn main() {
     let sdk = xcrun(&["--show-sdk-path"]);
     let swiftc = xcrun(&["--find", "swiftc"]);
     // 部署目标 13.0 = 规格说明 1.4 的最低系统版本；Translation 用到的接口都在 #available(macOS 26) 后面
-    let output = Command::new(&swiftc)
+    let mut compiler = Command::new(&swiftc);
+    if cfg!(feature = "storekit") {
+        println!("cargo:rerun-if-changed=swift/storekit.swift");
+        println!("cargo:rustc-link-lib=framework=StoreKit");
+        compiler.arg("swift/storekit.swift");
+    }
+    let output = compiler
         .args(["-parse-as-library", "-emit-library", "-static", "-O"])
         .args(["-module-name", "XpTranslate"])
         .args(["-target", &format!("{arch}-apple-macos13.0")])
@@ -30,7 +36,7 @@ fn main() {
         .expect("无法运行 swiftc");
     if !output.status.success() {
         panic!(
-            "swiftc 编译 swift/translate.swift 失败（需要 Xcode 26 及以上的 SDK）：\n{}",
+            "swiftc 编译平台桥接失败（需要 Xcode 26 及以上的 SDK）：\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }

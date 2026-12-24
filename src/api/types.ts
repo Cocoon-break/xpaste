@@ -257,6 +257,8 @@ export interface RecordDetail extends RecordSummary {
 }
 
 export interface AppError {
+  /** 与界面语言无关的请求状态或校验失败的控件。 */
+  reason?: string;
   kind:
     | 'fileMissing'
     | 'clipboardWrite'

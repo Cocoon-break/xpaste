@@ -95,7 +95,8 @@ export function popSelect(sel: HTMLSelectElement, host: HTMLElement, room?: (px:
     const up = !room && below + mh > host.clientHeight - 8 && above >= 8;
     if (room) room(Math.max(0, below + mh + 8 - host.clientHeight));
     menu.style.top = `${up ? above : below}px`;
-    menu.style.left = `${Math.max(8, r.right - h.left - mw)}px`;
+    // 切换语言会改变设置窗宽度，已收起的菜单也不能撑出滚动区。
+    menu.style.left = `min(${Math.max(8, r.right - h.left - mw)}px, 100% - ${mw + 8}px)`;
     menu.style.transformOrigin = up ? 'bottom right' : 'top right';
     btn.setAttribute('aria-expanded', 'true');
     document.addEventListener('pointerdown', outside, true);
@@ -133,7 +134,7 @@ export function popSelect(sel: HTMLSelectElement, host: HTMLElement, room?: (px:
     set(v: string) { value.set!.call(sel, v); sync(); },
   });
   const mo = new MutationObserver(sync);
-  mo.observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ['selected', 'disabled'] });
+  mo.observe(sel, { characterData: true, childList: true, subtree: true, attributes: true, attributeFilter: ['selected', 'disabled'] });
   sync();
   return {
     sync,

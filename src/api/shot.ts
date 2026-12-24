@@ -7,6 +7,7 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { CheckMenuItem, Menu, Submenu, type MenuOptions } from '@tauri-apps/api/menu';
 import { currentMonitor, getCurrentWindow, primaryMonitor } from '@tauri-apps/api/window';
 
+import { isFreeMas } from '../channel';
 import { translateEngines } from './commands';
 import { TRANSLATE_DELTA } from './events';
 import type { BeginPayload, Engines, LRect, QrCode, ShotAction, ShotClip, ShotOutcome, TranslateDelta } from './types';
@@ -178,7 +179,7 @@ export const pinSave = () => (stub ? devPin.outcome('save') : invoke<ShotOutcome
 /** 一次改位置和尺寸（后端在主线程里连着改，缩放时锚点不跳）。返回尺寸实际乘上的系数（超过窗口尺寸上限时小于 1）。 */
 export const pinSetBounds = (b: Box) => (stub ? devPin.setBounds(b) : invoke<number>('pin_set_bounds', b));
 /** 贴图的“改字…”：改字开着才有；打不开时抛出原因 */
-export const pinCanEdit = () => (stub ? Promise.resolve(true) : invoke<boolean>('te_on'));
+export const pinCanEdit = () => (isFreeMas ? Promise.resolve(false) : stub ? Promise.resolve(true) : invoke<boolean>('te_on'));
 export const pinEdit = () => (stub ? Promise.resolve() : invoke<void>('te_open_pin'));
 /** 图片换了（改字的“换掉贴图”） */
 export const onPinReplaced = async (cb: () => void) => {

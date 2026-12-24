@@ -163,6 +163,9 @@ pub async fn translate_test(
     model: String,
     lang: String,
 ) -> Result<String, AppError> {
+    if cfg!(feature = "mas") && engine != "system" {
+        return Err(AppError::Translate("沙盒测试版仅支持系统翻译".into()));
+    }
     if Lang::from_code(&lang).is_none() {
         return Err(AppError::Invalid("目标语言不对".into()));
     }
@@ -197,7 +200,8 @@ pub async fn translate_engines(app: AppHandle) -> Engines {
     let s = state.settings();
     Engines {
         system: xpaste_platform::translate_supported(),
-        openai: !translate::unconfigured(&translate::cfg_for(&s, Some(Engine::OpenAi))),
+        openai: !cfg!(feature = "mas")
+            && !translate::unconfigured(&translate::cfg_for(&s, Some(Engine::OpenAi))),
         model: s.translate_model.trim().to_string(),
         current: translate::cfg(&s).tag(),
     }

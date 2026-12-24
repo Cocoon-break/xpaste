@@ -1,7 +1,7 @@
-# 使用说明（docs/使用说明.md）的配图：用 website/demo 的真实前端加演示数据截图，深浅两套，2 倍像素。
+# 使用说明（docs/使用说明.md）的配图：用 target/site-demo 的真实前端加演示数据截图，深浅两套，2 倍像素。
 # 界面改了之后重新生成：
 #   make site-demo
-#   python3 scripts/guide-shots.py website/demo /tmp/guide          # 需要 pip install playwright && playwright install chromium
+#   python3 scripts/guide-shots.py target/site-demo /tmp/guide          # 需要 pip install playwright && playwright install chromium
 #   for f in /tmp/guide/*.png; do magick "$f" -quality 80 -define webp:method=6 "docs/screenshots/guide/$(basename "$f" .png).webp"; done
 # 只重截某几张：在命令末尾写上名字，如 ... /tmp/guide menu shot
 # 面板演示随后用 sites 仓库的 `pnpm --filter @sites/xpaste sync-demo` 同步到官网。

@@ -1,3 +1,8 @@
+#[cfg(all(feature = "direct", feature = "mas"))]
+compile_error!("官网版和商店版不能同时启用，请用 --no-default-features --features mas");
+#[cfg(not(any(feature = "direct", feature = "mas")))]
+compile_error!("请选择 direct 或 mas 构建渠道");
+
 mod alfred;
 mod assets;
 mod belt;
@@ -22,8 +27,10 @@ mod hotkey;
 mod housekeeping;
 mod imagegen;
 mod img_meta;
+#[cfg(feature = "direct")]
 mod license;
 mod line;
+mod locale;
 mod longshot;
 mod meme;
 mod meme_gen;
@@ -50,6 +57,7 @@ mod textedit_window;
 mod translate;
 mod tray;
 mod trcard;
+#[cfg(feature = "direct")]
 mod update;
 
 use state::AppState;
@@ -65,11 +73,15 @@ pub fn run() {
     log_panics();
     gen_slots::on_free(meme_tasks::pump);
     gen_slots::on_free(textedit_tasks::pump);
+    #[cfg(feature = "mas")]
+    let override_: Option<PathBuf> = None;
+    #[cfg(feature = "direct")]
     let override_ = data_dir_override(std::env::var_os("XPASTE_DATA_DIR"));
     let timing = timing_enabled(std::env::var_os("XPASTE_TIMING"));
     let builder = tauri::Builder::default();
     // 单实例插件必须第一个注册：再次启动时切换已运行实例的面板。
     // 它按 bundle id 加锁，隔离数据目录的开发版不注册，否则会和正在运行的发布版互相切换
+    #[cfg(feature = "direct")]
     let builder = if override_.is_some() {
         builder
     } else {
@@ -92,13 +104,45 @@ pub fn run() {
         .plugin(tauri_nspanel::init())
         // 遮罩页面的内容进程崩溃：会话不会再结束，结束它并重新加载页面（M23 规则 1）
         .on_web_content_process_terminate(shot::overlay_crashed);
+    #[cfg(feature = "direct")]
+    let builder =
+        builder
+            .plugin(tauri_plugin_deep_link::init())
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                None,
+            ));
     builder
         .setup(move |app| {
-            let isolated = override_.is_some();
+            locale::init();
+            let isolated = override_.is_some() || cfg!(feature = "mas");
             let data_dir = match override_ {
                 Some(d) => d,
+                // 以标识符隔离测试包，即使误跑未签名程序也不会打开官网版的库。
+                None if cfg!(feature = "mas") => app.path().app_data_dir()?,
                 None => app.path().data_dir()?.join("xPaste"),
             };
+            // 官网插件在 /tmp 创建套接字。沙盒里用容器内的文件锁，随进程退出释放。
+            #[cfg(feature = "mas")]
+            {
+                std::fs::create_dir_all(&data_dir)?;
+                let lock = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(data_dir.join("instance.lock"))?;
+                match lock.try_lock() {
+                    Ok(()) => {
+                        app.manage(lock);
+                    }
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        app.handle().exit(0);
+                        return Ok(());
+                    }
+                    Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+                }
+            }
             let logs = data_dir.join("logs");
             // Builder::new() 自带 Stdout + LogDir，先清掉，只留下面显式加的目标
             let builder = tauri_plugin_log::Builder::new()
@@ -128,7 +172,7 @@ pub fn run() {
             }
             textedit_store::clean(&data_dir.join("textedit"));
             if isolated {
-                log::info!("数据目录已由 XPASTE_DATA_DIR 覆盖，不启用单实例");
+                log::info!("使用隔离数据目录");
                 // tauri.conf.json 的 assetProtocol.scope 只覆盖默认数据目录
                 for sub in [
                     "images", "thumbs", "icons", "pins", "split", "line", "memes",
@@ -145,8 +189,13 @@ pub fn run() {
             // setup 出错时 tauri 直接 panic，panic 钩子不写格式化的消息，原因在这里先记下
             let store =
                 Store::open(&data_dir).inspect_err(|e| log::error!("打开数据库失败：{e}"))?;
+            #[cfg(feature = "direct")]
             let first_run = matches!(store.kv_get("onboarded"), Ok(None));
+            #[cfg(feature = "mas")]
+            let first_run = commands::settings::needs_onboarding(&store)?;
             let mut settings = store.load_settings();
+            #[cfg(feature = "mas")]
+            commands::settings::apply_mas_defaults(&mut settings);
             mixer::normalize_settings(&mut settings);
             meme::normalize_settings(&mut settings);
             let (
@@ -201,12 +250,17 @@ pub fn run() {
                 health_window::prewarm(app.handle());
             }
             // 应用内更新只在官方构建里打开（M28 规则 7）：源码构建没有 plugins.updater 配置，注册了会在初始化时报错
+            #[cfg(feature = "direct")]
             if update::official(app.handle()) {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
             }
+            #[cfg(feature = "direct")]
             update::start(app.handle().clone());
+            #[cfg(feature = "direct")]
             license::start(app.handle().clone());
+            #[cfg(feature = "mas-store")]
+            commands::store::start(app.handle().clone());
             #[cfg(target_os = "macos")]
             panel::setup_macos(app).inspect_err(|e| log::error!("面板初始化失败：{e}"))?;
             #[cfg(windows)]
@@ -281,7 +335,10 @@ pub fn run() {
                 }
             }
             textedit_tasks::remember(app.handle());
-            clipboard::start(app.handle().clone());
+            // 商店版首次启动等用户确认后再监听，初次引导期间的复制不入库。
+            if !cfg!(feature = "mas") || !first_run {
+                clipboard::start(app.handle().clone());
+            }
             shot::prewarm(app.handle());
             trcard::prewarm(app.handle());
             belt::configure(app.handle(), belt_on, belt_auto);
@@ -312,6 +369,7 @@ pub fn run() {
             // xpaste://activate?code=…（官网付款成功页拉起）。应用已在运行时：macOS 由系统把链接交过来，
             // Windows 靠单实例插件把第二个进程的参数转过来。Windows 上被链接冷启动时链接在命令行参数里，
             // 插件初始化时已经读过，这里补取一次。开发版没有安装，系统里注册不上这个协议
+            #[cfg(feature = "direct")]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let handle = app.handle().clone();
@@ -342,14 +400,9 @@ pub fn run() {
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         // 设置里选截图文件夹
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -538,16 +591,23 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::settings::bootstrap,
+            #[cfg(feature = "mas")]
+            locale::set_ui_language,
             commands::settings::save_settings,
             commands::settings::hotkey_status,
             commands::settings::prune_preview,
             commands::settings::set_paused,
             commands::settings::finish_onboarding,
             commands::settings::installed_apps,
+            #[cfg(feature = "direct")]
             commands::settings::update_available,
+            #[cfg(feature = "direct")]
             commands::update::update_check,
+            #[cfg(feature = "direct")]
             commands::update::update_install,
+            #[cfg(feature = "direct")]
             commands::update::update_dismiss,
+            #[cfg(feature = "direct")]
             commands::update::update_open,
             commands::panel::hide_panel,
             commands::panel::frontend_ready,
@@ -655,13 +715,26 @@ pub fn run() {
             commands::line::line_hide,
             commands::line::line_hidden,
             commands::line::line_keyboard,
+            #[cfg(feature = "mas-store")]
+            commands::store::store_status,
+            #[cfg(feature = "mas-store")]
+            commands::store::store_buy,
+            #[cfg(feature = "mas-store")]
+            commands::store::store_restore,
             commands::line::pro_status,
+            #[cfg(feature = "direct")]
             commands::line::pro_activate,
+            #[cfg(feature = "direct")]
             commands::line::pro_unbind,
+            #[cfg(feature = "direct")]
             commands::line::pro_deactivate,
+            #[cfg(feature = "direct")]
             commands::line::pro_buy,
+            #[cfg(feature = "direct")]
             commands::line::pro_site,
+            #[cfg(feature = "direct")]
             commands::line::pro_renew,
+            #[cfg(feature = "direct")]
             commands::line::pro_take_link,
             commands::belt::belt_state,
             commands::belt::belt_ready,

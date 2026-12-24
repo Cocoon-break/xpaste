@@ -188,6 +188,14 @@
                 <button type="button" role="radio" data-theme-opt="dark" aria-label="暗色主题" title="暗色"><span data-icon="moon"></span></button>
               </div>
             </div>
+            <div class="line" id="languageRow" style="--i:2" hidden>
+              <span><label for="uiLanguage"><b>界面语言</b></label><small>点选即生效</small></span>
+              <select id="uiLanguage">
+                <option value="system">跟随系统</option>
+                <option value="zh-CN">简体中文</option>
+                <option value="en-US">English</option>
+              </select>
+            </div>
             <div class="line" style="--i:2">
               <span><b id="styleLabel">面板样式</b><small id="styleHelp"></small></span>
               <div class="seg text" id="styleSeg" role="radiogroup" aria-labelledby="styleLabel" aria-describedby="styleHelp">
@@ -211,6 +219,10 @@
             <div class="line" id="updRow" style="--i:6" hidden>
               <span><b id="updVer"></b><small id="updCur"></small></span>
               <button class="btn sm" type="button" id="updBtn">前往下载</button>
+            </div>
+            <div class="line" id="privacyRow" style="--i:6" hidden>
+              <span><b>隐私政策</b><small>了解本机记录、权限和数据删除方式</small></span>
+              <button class="btn sm" type="button" id="settingsPrivacy" aria-haspopup="dialog">查看隐私说明</button>
             </div>
             <div class="line" style="--i:7">
               <span><b>日志</b><small id="logNote" aria-live="polite">遇到问题时导出，发给开发者协助排查；不含剪切板内容</small></span>
@@ -631,14 +643,14 @@
               <input id="editHotkey" readonly autocomplete="off" spellcheck="false" placeholder="未启用" aria-describedby="editHotkeyHelp">
               <p class="help" id="editHotkeyHelp"></p>
             </div>
-            <div class="field">
+            <div class="field" data-iface>
               <span class="lbl" id="editModeLabel">怎么改</span>
               <div class="tr-pick" id="editMode" role="radiogroup" aria-labelledby="editModeLabel">
                 <label><input type="radio" name="editMode" value="local"><span><b>先在本机改</b><small>认得出字体的印刷体在本机改，不发请求。本机做不了的直接交给 AI；本机改的不满意，再点“用 AI 重写”</small><small>默认</small></span></label>
                 <label><input type="radio" name="editMode" value="ai"><span><b>直接用 AI</b><small>每改一处都发 1 次请求，约 1–3 分钟，不先试本机。常改手写、艺术字时省一步</small></span></label>
               </div>
             </div>
-            <div class="line">
+            <div class="line" data-iface>
               <span><b>生图接口</b><small id="editApi" role="status"></small></span>
               <button class="btn sm" type="button" id="editApiGo" aria-describedby="editApi">去设置</button>
             </div>
@@ -655,6 +667,18 @@
           <button class="btn primary" type="submit">保存设置</button>
         </footer>
       </form>
+    </dialog>
+
+    <dialog id="privacy" aria-labelledby="privacyTitle">
+      <header class="dlg-head">
+        <h2 id="privacyTitle">隐私政策</h2>
+        <button class="btn icon ghost" type="button" id="privacyClose" aria-label="关闭"><span data-icon="x"></span></button>
+      </header>
+      <article id="privacyBody" class="dlg-body" tabindex="0" aria-labelledby="privacyTitle"></article>
+      <footer class="dlg-foot">
+        <time id="privacyDate"></time>
+        <button type="button" class="btn sm" id="privacyLanguage">English</button>
+      </footer>
     </dialog>
 
     <dialog id="confirm" aria-labelledby="cf-title" aria-describedby="cfBody">
@@ -722,6 +746,11 @@
         <h2 id="ob-title">欢迎使用 xPaste</h2>
         <button class="btn icon ghost" type="button" data-close aria-label="关闭引导"><span data-icon="x"></span></button>
       </header>
+      <div class="dlg-body" data-step="privacy" hidden>
+        <p class="ob-lead" style="--i:0">是否允许在本机记录剪贴板历史？</p>
+        <p class="help" style="--i:1">完成引导后，xPaste 会在后台记录新复制的文字、图片和文件路径。历史保存在独立的本机沙盒中。你可以随时暂停记录或清空历史。</p>
+        <button id="obPrivacy" aria-haspopup="dialog" type="button" class="btn ghost">查看隐私说明</button>
+      </div>
       <div class="dlg-body" data-step="hotkey" hidden>
         <p class="ob-lead" style="--i:0">在任意应用里按 <kbd id="obKey"></kbd> 唤起面板</p>
         <div style="--i:1">

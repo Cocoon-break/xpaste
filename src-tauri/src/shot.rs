@@ -403,9 +403,9 @@ pub fn session(app: &AppHandle) -> MutexGuard<'_, Session> {
 /// 系统设置“隐私与安全性”里屏幕录制那一页的名字：macOS 15 起改叫“录屏与系统录音”。
 pub fn screen_capture_pane(macos_major: Option<u32>) -> &'static str {
     if macos_major.is_some_and(|v| v >= 15) {
-        "录屏与系统录音"
+        crate::locale::text("录屏与系统录音", "Screen & System Audio Recording")
     } else {
-        "屏幕录制"
+        crate::locale::text("屏幕录制", "Screen Recording")
     }
 }
 
@@ -1029,6 +1029,19 @@ pub fn end(app: &AppHandle) {
 /// 结束本次截图，并重新加载页面供下次使用（M23 规则 1）。
 #[cfg(target_os = "macos")]
 pub fn overlay_crashed(w: &tauri::Webview) {
+    // 沙盒里 WebKit 服务启动失败会在一秒内反复重载，甚至阻塞退出。
+    #[cfg(feature = "mas")]
+    if !crate::panel::page_ready() {
+        static RETRIES: AtomicU64 = AtomicU64::new(0);
+        let attempts = RETRIES.fetch_add(1, Ordering::Relaxed);
+        if attempts >= 6 {
+            if attempts == 6 {
+                log::error!("WebKit 启动连续失败，停止重载并退出");
+                w.app_handle().exit(1);
+            }
+            return;
+        }
+    }
     let Some(i) = overlay_index(w.label()) else {
         // 注册了这个回调后 tauri 不再替别的窗口重新加载：面板、划词卡片、晾衣绳、贴图也在这里重载。
         // 晾衣绳只有页面会要求收起，页面没了就先收起，免得透明窗口一直挡在屏幕边上
@@ -1341,7 +1354,7 @@ fn pin_windows(app: &AppHandle) -> Vec<WebviewWindow> {
 }
 
 /// 贴图张数或隐藏状态变了：刷新托盘菜单文字（`n == 0` 时回到未隐藏）。
-fn refresh_pins_tray() {
+pub(crate) fn refresh_pins_tray() {
     let n = pin_count();
     if n == 0 {
         PINS_HIDDEN.store(false, Ordering::SeqCst);

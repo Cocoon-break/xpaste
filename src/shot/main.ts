@@ -68,8 +68,8 @@ const qrChip = Object.assign(document.createElement('div'), { className: 'qrchip
 ov.append(qrChip);
 const toastEl = $('#toast'), toastLead = $('#toastLead'), toastMsg = $('#toastMsg'), count = $('#count');
 
-const TOOLS: [Tool, string][] = [['rect', '矩形'], ['ellipse', '椭圆'], ['arrow', '箭头'], ['pen', '画笔'], ['mosaic', '马赛克'], ['text', '文字'], ['step', '序号']];
-const COLOR_NAMES = ['红', '橙', '绿', '蓝', '紫', '白'];
+const tools = (): [Tool, string][] => [['rect', '矩形'], ['ellipse', '椭圆'], ['arrow', '箭头'], ['pen', '画笔'], ['mosaic', '马赛克'], ['text', '文字'], ['step', '序号']];
+const colorNames = () => ['红', '橙', '绿', '蓝', '紫', '白'];
 /** 动作完成后提示条停留多久再退出截图 */
 const TOAST_MS = 1600;
 
@@ -124,6 +124,16 @@ card.className = 'card';
 card.hidden = true;
 card.setAttribute('role', 'dialog');
 card.setAttribute('aria-label', '译文');
+addEventListener('xpaste-language-changed', () => {
+  card.setAttribute('aria-label', '译文');
+  if (S.phase === 'off') return;
+  S.editing?.el.setAttribute('aria-label', '标注文字');
+  buildBar();
+  paintHint();
+  if (S.clip) buildClip(S.clip);
+  renderCard();
+  update();
+});
 ov.appendChild(card);
 const cardBody = () => card.querySelector<HTMLElement>('.c-body');
 
@@ -167,7 +177,8 @@ async function begin(p: BeginPayload) {
   ov.classList.remove('out');
   tc = getComputedStyle(ov).getPropertyValue('--tc').trim() || tc;
   buildBar();
-  paintHint('');
+  hintKey = null;
+  paintHint();
   restart(hint, 'hintbar');
   setCursor();
   update();
@@ -185,11 +196,16 @@ async function begin(p: BeginPayload) {
   if (!live(gen)) return;
   S.clip = clip;
   if (clip) buildClip(clip);
-  else paintHint(`<span>先复制图片再按 ${p.editKey.split(' + ').filter(Boolean).map((k) => `<kbd>${k}</kbd>`).join('') || '快捷键'} 能改原图</span>`);
+  else {
+    hintKey = p.editKey;
+    paintHint();
+  }
   update();
 }
+let hintKey: string | null = null;
 /** 左下角的操作提示 */
-function paintHint(more: string) {
+function paintHint() {
+  const more = hintKey === null ? '' : `<span>先复制图片再按 ${hintKey.split(' + ').filter(Boolean).map((k) => `<kbd>${k}</kbd>`).join('') || '快捷键'} 能改原图</span>`;
   hint.innerHTML = (S.mode === 'rec' ? '<span><b>选择录制区域</b></span>' : S.mode === 'edit' ? '<span><b>框住要改的图</b></span>' : '')
     + '<span><b>单击</b>选中窗口</span><span><b>拖动</b>框选</span><span><kbd>F</kbd>全屏</span><span><kbd>Esc</kbd>退出</span>' + more;
 }
@@ -330,7 +346,7 @@ function buildBar() {
       + '<button type="button" class="go" data-act="start"><span class="rd"></span>开始录制<kbd>↩</kbd></button>';
     return;
   }
-  tb.innerHTML = TOOLS.map(([t, n], i) => `<button type="button" data-tool="${t}" aria-pressed="false" aria-label="${n}" data-tip="${n}  ${i + 1}">${svg(t)}</button>`).join('')
+  tb.innerHTML = tools().map(([t, n], i) => `<button type="button" data-tool="${t}" aria-pressed="false" aria-label="${n}" data-tip="${n}  ${i + 1}">${svg(t)}</button>`).join('')
     + '<span class="sep"></span>'
     + `<button type="button" data-act="undo" aria-label="撤销" data-tip="撤销  ${MODK} Z">${svg('undo')}</button>`
     + `<button type="button" data-act="redo" aria-label="重做" data-tip="重做  ${isMac ? '⇧ ⌘ Z' : 'Ctrl Shift Z'}">${svg('redo')}</button>`
@@ -357,8 +373,9 @@ function syncBar() {
     long.dataset.tip = S.objs.length ? '长截图不带标注，先撤销标注' : '长截图  L';
   }
   if (!S.tool) { sub.innerHTML = ''; return; }
+  const names = colorNames();
   const colors = S.tool !== 'mosaic'
-    ? COLORS.map((c, i) => `<button type="button" class="sw" data-color="${i}" aria-pressed="${i === S.color}" aria-label="${COLOR_NAMES[i]}色" style="--c:${c}"><i></i></button>`).join('') + '<span class="sep"></span>'
+    ? COLORS.map((c, i) => `<button type="button" class="sw" data-color="${i}" aria-pressed="${i === S.color}" aria-label="${names[i]}色" style="--c:${c}"><i></i></button>`).join('') + '<span class="sep"></span>'
     : '';
   const sizes = [0, 1, 2].map((i) => {
     const glyph = S.tool === 'text' ? `<b style="--fs:${[11, 14, 18][i]}px">A</b>` : `<i style="width:${[4, 7, 11][i]}px;height:${[4, 7, 11][i]}px"></i>`;
@@ -728,7 +745,7 @@ async function act(a: ShotAction) {
   } catch (e) {
     const msg = (e as AppError)?.message || '截图处理失败';
     // 期间已按 Esc 退出；截图结束时后端中止翻译，结果丢弃。翻译中换用了：结果归换用那次
-    if (!live(gen) || msg === '翻译已取消' || (a === 'translate' && tr && tr.seq !== seq0)) return;
+    if (!live(gen) || (e as AppError)?.reason === 'translationCancelled' || (a === 'translate' && tr && tr.seq !== seq0)) return;
     // 译文卡片已出现，或识别出文字后翻译失败：卡片上显示原因（保留已收到的部分），不能复制，
     // 可以换用另一种或关闭；不给下载语言包（M26 规则 5、16）
     if (a === 'translate' && tr && ((S.phase as Phase) === 'card' || TR_FAIL.has((e as AppError)?.kind))) return failTr(tr, e as AppError);
@@ -978,7 +995,7 @@ addEventListener('keydown', (e) => {
     case 'undo': return undo();
     case 'redo': return redo();
     case 'long': return void startLong();
-    case 'tool': return toggleTool(TOOLS[k.i][0], false);
+    case 'tool': return toggleTool(tools()[k.i][0], false);
     case 'nudge': {
       const s = S.sel;
       if (!s) return;

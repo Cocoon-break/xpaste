@@ -8,6 +8,9 @@ pub mod records;
 pub mod settings;
 pub mod shot;
 pub mod snippets;
+#[cfg(feature = "mas-store")]
+pub mod store;
 pub mod textedit;
 pub mod translate;
+#[cfg(feature = "direct")]
 pub mod update;

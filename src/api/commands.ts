@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import { isMas } from '../channel';
 import type {
   BeginPayload,
   CollageOpts,
@@ -77,9 +78,9 @@ export const splitSave = (id: number, cuts: number[], overlap: 0 | 40) =>
 export const openUrl = (url: string) => invoke<void>('open_url', { url });
 export const revealFile = (path: string) => invoke<void>('reveal_file', { path });
 export const exportLogs = () => invoke<string>('export_logs');
-export const updateAvailable = () => invoke<UpdateInfo | null>('update_available');
+export const updateAvailable = () => isMas ? Promise.resolve(null) : invoke<UpdateInfo | null>('update_available');
 /** 打开更新窗口（官方构建设置页“检查更新”按钮） */
-export const updateOpen = () => invoke<void>('update_open');
+export const updateOpen = () => isMas ? Promise.resolve() : invoke<void>('update_open');
 
 /** 来源筛选的建议（M29 规则 1）：`names` 里对得上输入的应用名（名字、全拼、首字母） */
 export const matchApps = (q: string, names: string[]) => invoke<string[]>('match_apps', { q, names });
@@ -105,7 +106,7 @@ export const prunePreview = (retentionDays: number | null, maxRecords: number) =
   invoke<number>('prune_preview', { retentionDays, maxRecords });
 export const saveSettings = (settings: Settings) => invoke<void>('save_settings', { settings });
 export const setPaused = (on: boolean) => invoke<void>('set_paused', { on });
-export const finishOnboarding = () => invoke<void>('finish_onboarding');
+export const finishOnboarding = (consent?: boolean) => invoke<void>('finish_onboarding', { consent });
 export const installedApps = () => invoke<string[]>('installed_apps');
 /** 哪些快捷键设了却没注册上（启动时被其他应用占用），打开设置时在录制框下标红 */
 export const hotkeyStatus = () =>

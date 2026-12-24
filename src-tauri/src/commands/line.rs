@@ -8,16 +8,20 @@ use std::sync::{Mutex, PoisonError};
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
+#[cfg(feature = "direct")]
 use tauri_plugin_opener::OpenerExt;
 use xpaste_core::detect::{VIDEO_EXTS, is_image_file};
 use xpaste_core::{Kind, LineSide, LineStyle, RecordDetail};
-use xpaste_pro::{Line, LineError, NewNote, Note, Pro, Rejection};
+#[cfg(any(feature = "direct", test))]
+use xpaste_pro::Rejection;
+use xpaste_pro::{Line, LineError, NewNote, Note, Pro};
 
 use crate::assets::asset_url;
 use crate::clock::now_ms;
 use crate::commands::records::{precheck, write_marked, write_text_plain, write_then_paste};
 use crate::error::AppError;
 use crate::events::{LINE_CHANGED, LINE_DROP, emit, emit_to};
+#[cfg(feature = "direct")]
 use crate::license::{self, Fail, Unbind};
 use crate::state::AppState;
 
@@ -234,6 +238,8 @@ fn dto(line: &Line, note: Note) -> NoteDto {
 /// 试用结束后不再按所选样式画，回到默认样式；所选的仍留在设置里，激活后恢复
 pub fn effective_style(pro: &Pro, chosen: &LineStyle) -> LineStyle {
     match pro {
+        #[cfg(feature = "mas-store")]
+        Pro::NotStarted => LineStyle::default(),
         Pro::Expired { .. } => LineStyle::default(),
         _ => chosen.clone(),
     }
@@ -273,6 +279,9 @@ pub fn view(state: &AppState) -> LineView {
         leave_ms: crate::line::leave_ms(leave),
         hook_x,
         recovered: line.recovered(),
+        #[cfg(feature = "mas")]
+        can_buy: false,
+        #[cfg(feature = "direct")]
         can_buy: license::site().is_some(),
     }
 }
@@ -895,6 +904,7 @@ pub fn pro_status(state: State<'_, AppState>) -> Pro {
 
 /// 联网激活授权码：授权服务发来的凭证验过、存下才算数；成功后广播视图（里面带新的 Pro 状态）。
 /// 设备满员时错误的 `kind` 是 `deviceLimit`，带已绑定的设备。持锁期间不做网络请求。日志不带授权码和邮箱
+#[cfg(feature = "direct")]
 #[tauri::command]
 pub async fn pro_activate(
     app: AppHandle,
@@ -912,6 +922,7 @@ pub async fn pro_activate(
 }
 
 /// 设备满员时解绑列表里的一台，腾出名额；前端随后重新激活。那台已经不在列表里也算成
+#[cfg(feature = "direct")]
 #[tauri::command]
 pub async fn pro_unbind(code: String, device_id: i64) -> Result<(), AppError> {
     let code = xpaste_pro::normalize_code(&code)?;
@@ -924,6 +935,7 @@ pub async fn pro_unbind(code: String, device_id: i64) -> Result<(), AppError> {
 
 /// 在本机停用：先让授权服务解绑本机，再清掉本机的授权码和凭证。授权服务说没有这台设备、没有这个授权码也算成；
 /// 连不上时不清本机的（否则名额还占着，本机却已经用不了），报错让用户稍后再试
+#[cfg(feature = "direct")]
 #[tauri::command]
 pub async fn pro_deactivate(app: AppHandle, state: State<'_, AppState>) -> Result<Pro, AppError> {
     let code = state.line().code();
@@ -942,6 +954,7 @@ pub async fn pro_deactivate(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 /// 用浏览器打开购买页；没有站点地址时界面不显示入口
+#[cfg(feature = "direct")]
 #[tauri::command(async)]
 pub fn pro_buy(app: AppHandle) -> Result<(), AppError> {
     let url = license::buy_url().ok_or_else(license::no_site)?;
@@ -950,6 +963,7 @@ pub fn pro_buy(app: AppHandle) -> Result<(), AppError> {
 }
 
 /// 用浏览器打开官网的 Pro 介绍页；没有站点地址时界面不显示入口
+#[cfg(feature = "direct")]
 #[tauri::command(async)]
 pub fn pro_site(app: AppHandle) -> Result<(), AppError> {
     let url = license::pro_url().ok_or_else(license::no_site)?;
@@ -958,6 +972,7 @@ pub fn pro_site(app: AppHandle) -> Result<(), AppError> {
 }
 
 /// 用浏览器打开续费页（购买页带上存着的授权码）。授权码只在后端拼进地址，不经过页面；订阅到期被拒后授权码还留着
+#[cfg(feature = "direct")]
 #[tauri::command(async)]
 pub fn pro_renew(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
     let code = state
@@ -974,6 +989,7 @@ pub fn pro_renew(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppEr
 }
 
 /// 取走 `xpaste://activate?code=…` 带来的授权码（只给一次），没有为 null
+#[cfg(feature = "direct")]
 #[tauri::command]
 pub fn pro_take_link() -> Option<String> {
     license::take_link_code()
@@ -1278,6 +1294,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "mas-store"))]
     fn stub_commands_report_unavailable() {
         let state = AppState::for_test();
         let v = view(&state);

@@ -1,5 +1,6 @@
 // 晾衣绳便签与 Pro 授权，对接 src-tauri/src/commands/line.rs 与 src-tauri/src/line.rs。
 // 面板用挂、拖到顶端、Pro 状态与授权码；其余命令和 line-* 事件给晾衣绳页面用。
+import { isMas } from '../channel';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -43,6 +44,8 @@ export interface NoteDto extends Note {
  *  `until` 是订阅付费到哪天（Unix 秒），买断的和旧凭证为 null；试用结束时 `reason` 是存着的授权用不了的原因（要联网续期、被授权服务拒绝、只适用于旧的大版本），没激活过为 null */
 export type Pro =
   | { state: 'unavailable' }
+  | { state: 'purchased'; major: number }
+  | { state: 'notStarted' }
   | { state: 'trial'; daysLeft: number }
   | { state: 'licensed'; email: string; major: number | null; until: number | null }
   | { state: 'expired'; reason: string | null };
@@ -121,20 +124,21 @@ export const lineDragDrop = (id: number, x: number, y: number) => invoke<void>('
 /** 设置里“位置”下面的程序坞提示；没有要提示的为空串 */
 export const lineSideHint = (side: LineSide) => invoke<string>('line_side_hint', { side });
 export const proStatus = () => invoke<Pro>('pro_status');
+const noLicenseService = () => Promise.reject(new Error('商店版不支持此操作'));
 /** 联网激活；设备满员时错误的 `kind` 为 `deviceLimit`，带已绑定的设备 */
-export const proActivate = (code: string) => invoke<Pro>('pro_activate', { code });
+export const proActivate = (code: string) => isMas ? noLicenseService() : invoke<Pro>('pro_activate', { code });
 /** 设备满员时解绑列表里的一台，随后重新激活 */
-export const proUnbind = (code: string, deviceId: number) => invoke<void>('pro_unbind', { code, deviceId });
+export const proUnbind = (code: string, deviceId: number) => isMas ? noLicenseService() : invoke<void>('pro_unbind', { code, deviceId });
 /** 在这台设备上停用：授权服务解绑本机后清掉本机的授权；连不上时报错，本机的不动 */
-export const proDeactivate = () => invoke<Pro>('pro_deactivate');
+export const proDeactivate = () => isMas ? noLicenseService() : invoke<Pro>('pro_deactivate');
 /** 用浏览器打开购买页 */
-export const proBuy = () => invoke<void>('pro_buy');
+export const proBuy = () => isMas ? noLicenseService() : invoke<void>('pro_buy');
 /** 用浏览器打开官网的 Pro 介绍页 */
-export const proSite = () => invoke<void>('pro_site');
+export const proSite = () => isMas ? noLicenseService() : invoke<void>('pro_site');
 /** 用浏览器打开续费页：后端把存着的授权码拼进地址，页面拿不到授权码 */
-export const proRenew = () => invoke<void>('pro_renew');
+export const proRenew = () => isMas ? noLicenseService() : invoke<void>('pro_renew');
 /** 取走 `xpaste://activate?code=…` 带来的授权码（只给一次），没有为 null */
-export const proTakeLink = () => invoke<string | null>('pro_take_link');
+export const proTakeLink = () => isMas ? noLicenseService() : invoke<string | null>('pro_take_link');
 
 // 晾衣绳页面
 export const lineReady = () => invoke<void>('line_ready');

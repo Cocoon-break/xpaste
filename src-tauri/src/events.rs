@@ -24,6 +24,7 @@ pub const SETTINGS_CHANGED: &str = "settings-changed";
 pub const OPEN_SETTINGS: &str = "open-settings";
 /// 收到 `xpaste://activate?code=…`：面板显示后用 `pro_take_link` 取走授权码，打开设置的“Pro”标签并激活。
 /// 载荷为空：授权码不走事件，面板还没订阅时（冷启动）也不会丢。
+#[cfg(feature = "direct")]
 pub const PRO_LINK: &str = "pro-link";
 /// 托盘“清空历史…”：面板显示后打开清空确认。
 pub const CONFIRM_CLEAR: &str = "confirm-clear";
@@ -137,6 +138,7 @@ pub const TRCARD_SHOW: &str = "trcard-show";
 pub const TRCARD_DONE: &str = "trcard-done";
 
 /// 更新包下载进度，只发给更新窗口 `update`：`{ done, total }`，字节数，`total` 不知道时为 null（M28 规则 8）。
+#[cfg(feature = "direct")]
 pub const UPDATE_PROGRESS: &str = "update-progress";
 
 pub fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {

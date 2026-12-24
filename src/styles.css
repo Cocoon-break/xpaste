@@ -858,6 +858,15 @@ dialog > form { display: contents; }
 #confirm { width: min(380px, calc(100% - 32px)); }
 #cfBody { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px 18px; border-top: 1px solid var(--line); }
+/* 商店版的离线隐私政策：正文可滚动、选择，标题和切换语言按钮常驻。 */
+#privacy { width: min(600px, calc(100% - 32px)); }
+#privacy .dlg-head { gap: 12px; }
+#privacyBody { display: block; line-height: 1.65; font-size: 13px; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+#privacyBody:focus-visible { outline-offset: -3px; }
+#privacyBody h3 { font-size: 14px; margin: 18px 0 6px; }
+#privacyBody p { margin: 0 0 10px; color: var(--muted); }
+#privacy .dlg-foot { align-items: center; justify-content: space-between; }
+#privacyDate { color: var(--muted); font-size: 12px; }
 /* 首次启动引导：每步一个 .dlg-body，切步时显示的那个重放 rowIn；步骤点在页脚左侧 */
 #onboard { width: min(420px, calc(100% - 32px)); }
 #onboard:focus { outline: none; }
@@ -1087,3 +1096,11 @@ dialog > form { display: contents; }
 /* 内容里的占位符（规则 15）：预览里标出来 */
 .ph { color: var(--cursor); background: color-mix(in srgb, var(--beam) 14%, transparent); border-radius: 4px; padding: 0 2px; }
 .pmeta dd.mono { font: 12px var(--font-mono); color: var(--c-snip); }
+
+/* 英文标签比中文长。让面板在紧凑模式也不因聚焦末项而整页横移。 */
+:lang(en):root #settings { width: min(680px, calc(100% - 32px)); }
+:lang(en):root .st-tabs { gap: 1px; overflow-x: auto; scrollbar-width: none; }
+:lang(en):root .st-tabs [role="tab"] { flex: none; padding: 0 7px; font-size: 12px; }
+:lang(en):root .st-panes { grid-template-columns: minmax(0, 1fr); }
+:lang(en):root .statusbar { gap: 10px; font-size: 11px; }
+:lang(en):root .tab { padding-inline: 8px; }

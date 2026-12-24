@@ -1,3 +1,4 @@
+import { uiLocale } from './locale.ts';
 // 设置表单 ⇄ Settings：校验与解析。纯函数。
 import type { PanelStyle, Recipe, RecQuality, RestStyle, Settings, WaterStyle } from './api/types';
 import { fmtBytes } from './format.ts';
@@ -35,7 +36,7 @@ export function pickerOptions(apps: string[], chosen: string[], q: string, limit
   const uniq: string[] = [];
   for (const a of apps.map((s) => s.trim()).filter(Boolean)) if (!uniq.some((u) => sameApp(u, a))) uniq.push(a);
   const hits = uniq.filter((a) => !chosen.some((c) => sameApp(c, a)) && a.toLowerCase().includes(needle));
-  const cmp = (x: string, y: string) => x.localeCompare(y, 'zh-CN');
+  const cmp = (x: string, y: string) => x.localeCompare(y, uiLocale);
   const pre = hits.filter((a) => a.toLowerCase().startsWith(needle)).sort(cmp);
   return [...pre, ...hits.filter((a) => !pre.includes(a)).sort(cmp)].slice(0, limit);
 }

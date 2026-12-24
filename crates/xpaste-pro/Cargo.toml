@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+mas = []
+mas-store = ["mas"]
+
 # 私有实现用到的依赖都要列在这里，stub 用不到也要留着，否则有没有 pro/ 时 Cargo.lock 会不一样
 [dependencies]
 serde.workspace = true

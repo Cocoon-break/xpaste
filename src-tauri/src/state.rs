@@ -129,7 +129,14 @@ impl AppState {
 
 /// 应用的大版本号，买断授权按它判断适用范围（0.x 由授权校验按 1 算）
 fn app_major() -> u32 {
-    env!("CARGO_PKG_VERSION")
+    #[cfg(feature = "mas")]
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.mas.conf.json")).expect("商店构建配置");
+    #[cfg(feature = "mas")]
+    let version = config["version"].as_str().expect("商店版本号");
+    #[cfg(not(feature = "mas"))]
+    let version = env!("CARGO_PKG_VERSION");
+    version
         .split('.')
         .next()
         .and_then(|m| m.parse().ok())
@@ -140,6 +147,12 @@ fn app_major() -> u32 {
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[cfg(feature = "mas")]
+    #[test]
+    fn store_pro_major() {
+        assert_eq!(app_major(), 1);
+    }
 
     #[test]
     fn paused_initial_from_kv() {

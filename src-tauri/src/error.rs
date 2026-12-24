@@ -64,6 +64,7 @@ pub enum AppError {
     License(String),
     /// 激活时设备满员，带已绑定的设备，序列化为 `devices`：设置里列出来让用户解绑一台
     #[error("设备数量已达上限，先解绑一台不用的")]
+    #[cfg(feature = "direct")]
     DeviceLimit(Vec<crate::license::Device>),
     /// 试用已结束：面板据 `kind` 在提示条上带“输入授权码”按钮
     #[error("试用已结束，挂新便签要 xPaste Pro")]
@@ -76,6 +77,7 @@ pub enum AppError {
     Io(#[from] std::io::Error),
     /// 应用内更新失败（M28 规则 8）
     #[error("{0}")]
+    #[cfg(feature = "direct")]
     Update(String),
 }
 
@@ -90,6 +92,171 @@ fn io_text(e: &std::io::Error) -> String {
 }
 
 impl AppError {
+    // 保留原始日志和错误类型。仅在向商店前端发送消息时本地化。
+    fn display_message(&self, english: bool) -> String {
+        if !english {
+            return self.to_string();
+        }
+        use std::io::ErrorKind as K;
+        let shortcut = match self {
+            Self::HotkeyTaken => Some("Open xPaste"),
+            Self::ShotHotkeyTaken => Some("Screenshot"),
+            Self::RecHotkeyTaken => Some("Screen Recording"),
+            Self::TranslateHotkeyTaken => Some("Translate"),
+            Self::LineHotkeyTaken => Some("Notes"),
+            Self::BeltHotkeyTaken => Some("Conveyor Belt"),
+            Self::MixerHotkeyTaken => Some("Mixer"),
+            Self::MemeHotkeyTaken => Some("Meme"),
+            Self::EditHotkeyTaken => Some("Edit Image Text"),
+            Self::PinsHotkeyTaken => Some("Pins"),
+            Self::SnippetHotkeyTaken => Some("Snippets"),
+            _ => None,
+        };
+        if let Some(name) = shortcut {
+            return format!("Another app uses the {name} shortcut. Choose a different shortcut.");
+        }
+        match self {
+            Self::FileMissing => "The original file was moved or deleted and cannot be pasted.",
+            Self::ClipboardWrite => "Could not copy to the clipboard. Try again.",
+            Self::TranslateConfig => "Configure translation in Settings first.",
+            Self::TranslatePack { from, to, .. } => {
+                return format!(
+                    "Download the language packs for {from} and {to} to use system translation."
+                );
+            }
+            Self::TranslateOs => "System translation requires macOS 26 or later.",
+            Self::Translate(msg) => match msg.as_str() {
+                "原文已改动，请重新翻译" => {
+                    "The original text changed. Translate it again."
+                }
+                "沙盒测试版仅支持系统翻译" => {
+                    "Only system translation is available in this build."
+                }
+                _ => "Translation failed. Check your language settings and try again.",
+            },
+            Self::LineExpired => "Your trial has ended. Adding notes requires xPaste Pro.",
+            Self::LineDuplicate(_) => "This note is already on the line.",
+            Self::Line(msg) => match *msg {
+                "这个版本不含晾衣绳" => "Notes are unavailable in this version.",
+                "绳子挂满了（12 张），先摘下几张" => {
+                    "The line holds up to 12 notes. Remove a note first."
+                }
+                "内容太大，便签里放不下" => "This content is too large for a note.",
+                "这张便签已经摘下了" => "This note was already removed.",
+                "便签有变动，已刷新" => "The note changed and has been refreshed.",
+                _ => "Could not save the note. Try again.",
+            },
+            Self::License(_) => "Could not verify xPaste Pro. Try Restore Purchases.",
+            Self::Io(e) | Self::Core(CoreError::Io(e)) => match e.kind() {
+                K::StorageFull | K::QuotaExceeded => {
+                    "There is not enough disk space to save the file."
+                }
+                K::PermissionDenied | K::ReadOnlyFilesystem => {
+                    "You do not have write access to this location. Choose another folder."
+                }
+                K::NotFound => "The file or folder could not be found.",
+                _ => return format!("Could not read or write the file. {e}"),
+            },
+            Self::Core(CoreError::InvalidSettings(_)) => {
+                "Check the values in Settings and try again."
+            }
+            Self::Core(_) => "Could not read or save the data. Try again.",
+            Self::Invalid(msg) => match msg.as_str() {
+                "记录不存在" => "This item no longer exists.",
+                "截图已结束" => "The screenshot session ended.",
+                "长截图已结束" => "The scrolling screenshot session ended.",
+                "截图处理中断" => "Screenshot processing was interrupted.",
+                "选区里没有识别到文字" => "No text was found in the selection.",
+                "识别文字失败" => "Could not recognize the text.",
+                "录屏失败" => "Screen recording failed.",
+                "正在录屏" => "Screen recording is in progress.",
+                "正在长截图或录屏" => "A scrolling screenshot or recording is in progress.",
+                "录屏已停止" => "Screen recording stopped.",
+                "录屏区域无效" => "Select a valid recording area.",
+                "正在翻译" => "Translation is in progress.",
+                "正在下载语言包" => "Language packs are downloading.",
+                "没有可翻译的文字" | "这条记录不能翻译" => {
+                    "There is no text to translate."
+                }
+                "目标语言不对" => "Select a valid target language.",
+                "翻译已取消" => "Translation cancelled.",
+                "选中的记录有的已被删除，请重新选择" => {
+                    "Some items were deleted. Select the items again."
+                }
+                "只能打开 http/https 链接" => "Only HTTP and HTTPS links can be opened.",
+                "至少选两条才能合并粘贴" => {
+                    "Select at least two items to paste together."
+                }
+                "至少选两张图片才能拼接" => "Select at least two images to combine.",
+                "图片已损坏，读不出内容" | "有图片已损坏，读不出内容" => {
+                    "A damaged image could not be opened."
+                }
+                "粘贴的不是图片" => "The clipboard does not contain an image.",
+                "片段不存在" => "This snippet no longer exists.",
+                "这不是 xPaste 导出的片段文件" => {
+                    "Choose a snippet file exported from xPaste."
+                }
+                "这不是 Alfred 导出的片段文件" => {
+                    "Choose a snippet file exported from Alfred."
+                }
+                "没有找到本机的 Alfred" => "Alfred was not found on this Mac.",
+                "透明度要在 20% 到 100% 之间" => "Set opacity between 20% and 100%.",
+                "这张便签没有可打开的文件" => "There is no file to open on this note.",
+                "没有可撤销的便签" => "There are no notes to restore.",
+                _ if msg.is_ascii() => msg,
+                _ => "Could not complete this action. Check your selection and try again.",
+            },
+            _ => return self.to_string(),
+        }
+        .to_owned()
+    }
+
+    // 消息本地化之前确定请求状态和错误控件。不要对外发送含用户输入的原始错误。
+    fn reason(&self) -> Option<&'static str> {
+        let m = match self {
+            Self::Invalid(m) | Self::Core(CoreError::InvalidSettings(m)) => m.as_str(),
+            _ => return None,
+        };
+        match m {
+            "正在翻译" => Some("translating"),
+            "已换用" => Some("superseded"),
+            "正在下载语言包" => Some("downloadingPack"),
+            "翻译已取消" => Some("translationCancelled"),
+            _ => {
+                let controls = [
+                    ("截图快捷键", "shotHotkey"),
+                    ("录屏快捷键", "recHotkey"),
+                    ("翻译快捷键", "trHotkey"),
+                    ("贴图快捷键", "pinsHotkey"),
+                    ("便签快捷键", "lineHotkey"),
+                    ("传送带快捷键", "beltHotkey"),
+                    ("退回快捷键", "beltBackHotkey"),
+                    ("搅拌机快捷键", "mixerHotkey"),
+                    ("表情包快捷键", "memeHotkey"),
+                    ("改字快捷键", "editHotkey"),
+                    ("片段快捷键", "snippetHotkey"),
+                ];
+                if let Some((_, id)) = controls
+                    .into_iter()
+                    .find(|(prefix, _)| m.starts_with(prefix))
+                {
+                    return Some(id);
+                }
+                if m.starts_with("关键词") {
+                    Some("kw")
+                } else if m.contains("自动展开") {
+                    Some("auto")
+                } else if m.contains("名字") {
+                    Some("name")
+                } else if m.contains("内容") {
+                    Some("text")
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Self::FileMissing => "fileMissing",
@@ -110,8 +277,10 @@ impl AppError {
             Self::TranslatePack { .. } => "translatePack",
             Self::TranslateOs => "translateOs",
             Self::Translate(_) => "translate",
+            #[cfg(feature = "direct")]
             Self::Update(_) => "update",
             Self::Line(_) | Self::License(_) => "line",
+            #[cfg(feature = "direct")]
             Self::DeviceLimit(_) => "deviceLimit",
             Self::LineExpired => "lineExpired",
             Self::LineDuplicate(_) => "duplicate",
@@ -125,7 +294,10 @@ impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut s = serializer.serialize_struct("AppError", 4)?;
         s.serialize_field("kind", self.kind())?;
-        s.serialize_field("message", &self.to_string())?;
+        if let Some(reason) = self.reason() {
+            s.serialize_field("reason", reason)?;
+        }
+        s.serialize_field("message", &self.display_message(crate::locale::english()))?;
         if let Self::TranslatePack { from, to, .. } = self {
             s.serialize_field("source", from)?;
             s.serialize_field("target", to)?;
@@ -133,6 +305,7 @@ impl Serialize for AppError {
         if let Self::LineDuplicate(id) = self {
             s.serialize_field("id", id)?;
         }
+        #[cfg(feature = "direct")]
         if let Self::DeviceLimit(devices) = self {
             s.serialize_field("devices", devices)?;
         }
@@ -172,6 +345,37 @@ impl From<LicenseError> for AppError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn english_errors_keep_types_and_permission_guidance() {
+        for (error, kind, hint) in [
+            (AppError::ShotHotkeyTaken, "shotHotkeyTaken", "Screenshot"),
+            (
+                AppError::License("授权".into()),
+                "line",
+                "Restore Purchases",
+            ),
+            (AppError::LineDuplicate(3), "duplicate", "already"),
+            (
+                AppError::Io(std::io::ErrorKind::PermissionDenied.into()),
+                "internal",
+                "write access",
+            ),
+            (
+                AppError::TranslatePack {
+                    msg: "语言包".into(),
+                    from: "en".into(),
+                    to: "zh-Hans".into(),
+                },
+                "translatePack",
+                "en and zh-Hans",
+            ),
+        ] {
+            assert_eq!(error.kind(), kind);
+            assert!(error.display_message(true).contains(hint));
+            assert_eq!(error.display_message(false), error.to_string());
+        }
+    }
 
     #[test]
     fn serializes_as_kind_and_message() {
@@ -235,6 +439,25 @@ mod tests {
                 .get("source")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn localized_errors_keep_control_codes() {
+        for (msg, code) in [
+            ("正在翻译", "translating"),
+            ("已换用", "superseded"),
+            ("正在下载语言包", "downloadingPack"),
+            ("翻译已取消", "translationCancelled"),
+            ("关键词与片段“自动展开”重名", "kw"),
+        ] {
+            let e = AppError::Invalid(msg.into());
+            assert_ne!(e.display_message(true), msg);
+            assert_eq!(serde_json::to_value(e).unwrap()["reason"], code);
+        }
+        let e = AppError::Core(CoreError::InvalidSettings(
+            "退回快捷键不能与传送带快捷键相同".into(),
+        ));
+        assert_eq!(serde_json::to_value(e).unwrap()["reason"], "beltBackHotkey");
     }
 
     #[test]

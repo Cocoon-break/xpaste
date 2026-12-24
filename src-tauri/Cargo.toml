@@ -18,6 +18,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 embed-resource = "3"
 
+[features]
+default = ["direct"]
+direct = ["dep:tauri-plugin-updater", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-autostart", "tauri-plugin-single-instance/deep-link"]
+mas = ["xpaste-platform/mas", "xpaste-pro/mas"]
+mas-store = ["mas", "xpaste-platform/storekit", "xpaste-pro/mas-store"]
+
 [dependencies]
 tauri = { workspace = true, features = ["macos-private-api", "protocol-asset", "tray-icon"] }
 xpaste-core = { workspace = true, features = ["store"] }
@@ -36,10 +42,10 @@ tauri-plugin-log = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 # deep-link：Windows 上第二个进程带着 xpaste:// 链接启动时，把链接转给已运行的实例
-tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
-tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-deep-link = { version = "2", optional = true }
 tauri-plugin-notification = "2"
-tauri-plugin-autostart = "2"
+tauri-plugin-autostart = { version = "2", optional = true }
 window-vibrancy = "0.8"
 tauri-plugin-dialog = "2"
 unicode-segmentation = "1"
@@ -48,7 +54,7 @@ plist = "1"
 zip = { version = "9.2.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # 应用内更新（M28 规则 7）：只在官方构建里注册。zip 特性带上 tar/flate2，macOS 解 .app.tar.gz 要用；TLS 与 reqwest 一样用 native-tls
-tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }
+tauri-plugin-updater = { optional = true, version = "2", default-features = false, features = ["native-tls", "zip"] }
 
 [dev-dependencies]
 rusqlite.workspace = true

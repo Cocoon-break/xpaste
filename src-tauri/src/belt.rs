@@ -106,6 +106,10 @@ pub fn take_on_belt(seq: u64, own_write_seq: u64, own_writing: bool) -> bool {
 /// 能不能打开、往带子上放新东西：试用中、已授权时能；试用结束后不行（开着的带子还能把剩下的贴完）。
 /// 收着的带子总是空的，所以打开和放上用同一个判断。
 fn accepts_new(pro: &Pro) -> bool {
+    #[cfg(feature = "mas-store")]
+    if matches!(pro, Pro::Purchased { .. }) {
+        return true;
+    }
     matches!(pro, Pro::Trial { .. } | Pro::Licensed { .. })
 }
 
@@ -531,6 +535,9 @@ fn after_finish(mini: bool) -> AfterFinish {
 }
 
 fn expired_toast() -> Toast {
+    if cfg!(feature = "mas-store") {
+        return toast("传送带需要 xPaste Pro", &["buy"], None);
+    }
     toast("试用已结束，传送带要 xPaste Pro", &["license", "buy"], None)
 }
 
@@ -1071,7 +1078,14 @@ fn install_watch(app: &AppHandle) {
             app,
             LABEL,
             BELT_TOAST,
-            toast("按顺序贴需要辅助功能权限", &["grant"], None),
+            toast(
+                crate::locale::text(
+                    "按顺序贴需要辅助功能权限",
+                    "Allow Accessibility access to paste items in order.",
+                ),
+                &["grant"],
+                None,
+            ),
         );
     }
 }

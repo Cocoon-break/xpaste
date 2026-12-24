@@ -1,0 +1,12 @@
+{
+  "en": {
+    "NSMicrophoneUsageDescription": "xPaste records your voice during screen recording when you turn on the microphone.",
+    "NSAudioCaptureUsageDescription": "xPaste includes audio from your Mac in screen recordings when you turn on system audio.",
+    "NSDownloadsFolderUsageDescription": "xPaste saves diagnostic logs in Downloads when you choose Export Logs."
+  },
+  "zh-Hans": {
+    "NSMicrophoneUsageDescription": "在录屏时打开麦克风，xPaste 会将你的声音录入视频。",
+    "NSAudioCaptureUsageDescription": "在录屏时打开系统声音，xPaste 会将 Mac 播放的声音录入视频。",
+    "NSDownloadsFolderUsageDescription": "选择“导出日志”后，xPaste 会将诊断日志保存到“下载”文件夹。"
+  }
+}
