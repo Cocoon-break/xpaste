@@ -15,3 +15,10 @@ test('nextStep 按顺序推进，最后一步之后为 null', () => {
   assert.equal(nextStep(mac, 'autostart'), null);
   assert.equal(nextStep(win, 'autostart'), null);
 });
+
+test('商店版在辅助功能后完成引导，不显示开机启动', () => {
+  const steps = onboardSteps('macos', true);
+  assert.deepEqual(steps, ['privacy', 'hotkey', 'accessibility']);
+  assert.equal(nextStep(steps, 'privacy'), 'hotkey');
+  assert.equal(nextStep(steps, 'accessibility'), null);
+});

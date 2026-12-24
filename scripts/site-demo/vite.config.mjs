@@ -1,10 +1,5 @@
-// 官网上那几块能操作的界面：仓库 src/ 的真实前端 + 这里的演示数据，打包进 website/demo/。
-// 重新生成：make site-demo（前端有改动、或改了这里的演示数据之后跑一次，产物要一起提交）。
-// 不 import vite，纯对象配置；Tauri 的几个模块换成本目录里的替身。
-//
-// 每个页面单独打包一次（SITE_DEMO_ENTRY=index | card | shot），样式和脚本全部内联进 html：
-// 访客直接双击打开 website/index.html（file://）时，浏览器不让加载单独的模块脚本和带 crossorigin 的样式，
-// 内联之后不再有这类请求，双击打开和发布到 GitHub Pages 的效果一样。
+// 用真实前端和演示数据构建三个独立页面，供站点仓库同步或本地截图。
+// make site-demo 依次设置 SITE_DEMO_ENTRY，内联样式和脚本以支持 file:// 预览。
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -82,14 +77,14 @@ export default {
     inline,
   ],
   build: {
-    outDir: path.join(repo, 'website/demo'),
+    outDir: path.join(repo, 'target/site-demo'),
     // 三个页面依次打包进同一个目录，由 make site-demo 先清空
     emptyOutDir: false,
     modulePreload: false,
     cssCodeSplit: false,
     rollupOptions: {
       input: { [entry]: path.join(repo, `${entry}.html`) },
-      output: { inlineDynamicImports: true, entryFileNames: 'assets/[name].js', assetFileNames: 'assets/[name][extname]' },
+      output: { codeSplitting: false, entryFileNames: 'assets/[name].js', assetFileNames: 'assets/[name][extname]' },
     },
   },
 };

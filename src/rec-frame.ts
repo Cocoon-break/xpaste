@@ -3,7 +3,7 @@
 // 收到 `long-shot`：这是长截图，四角换成图片类型色，选区旁显示已拼接的高度与操作提示，另一侧是拼接结果的预览
 // （最下面最新接上的部分），高度或状态变了就重新拉一次。
 import './rec-frame.css';
-import { longPreview, onFrameToast, onLongShot, onRecFrame, type LRect } from './api/shot';
+import { longPreview, onFrameToast, onLongShot, onRecFrame, type LongProgress, type LRect } from './api/shot';
 import { frameBox, infoSide, longTip, previewBox, PREVIEW_W, type Box } from './rec-frame-box.ts';
 
 const frame = document.getElementById('frame')!, info = document.getElementById('info')!;
@@ -72,16 +72,26 @@ async function refreshPreview(key: string) {
 }
 let curKey = '';
 
+let progress: LongProgress | null = null;
+addEventListener('xpaste-language-changed', () => {
+  if (progress && !info.hidden) paintInfo(progress);
+});
+
 void onLongShot((p) => {
+  progress = p;
   frame.dataset.kind = 'long';
   pv.dataset.state = p.state;
   curKey = `${p.height}/${p.state}`;
   void refreshPreview(curKey);
   info.hidden = false;
   info.dataset.state = p.state;
+  paintInfo(p);
+});
+
+function paintInfo(p: LongProgress) {
   const tip = longTip(p.state, short);
   info.innerHTML = `<b>长截图</b><span class="px">${p.height} px</span><span class="tip">${tip}</span><kbd>↩</kbd>完成<kbd>Esc</kbd>取消`;
-});
+}
 
 /* 结果提示条：边框与预览淡出，提示条在左下角淡入；停留后后端隐藏窗口。
    进行中（`busy`，长截图生成中，M23 规则 13）转圈、不自动收起，下一条提示到来时替换。 */

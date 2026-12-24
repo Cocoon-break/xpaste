@@ -65,6 +65,7 @@ use crate::{
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    #[cfg(not(feature = "mas"))]
     fn AXIsProcessTrustedWithOptions(options: *const NSDictionary<NSString, NSNumber>) -> u8;
     // 读程序坞的位置和大小；objc2 没有这几个绑定。AXUIElementRef、AXValueRef 都是 CFType
     fn AXUIElementCreateApplication(pid: i32) -> Option<NonNull<CFType>>;
@@ -477,7 +478,7 @@ pub fn window_rects() -> Vec<WinRect> {
 
 /// 最前面那个应用在屏上、可能是全屏的窗口外框（不透明度大于 0），由前到后。layer 0 以上的都算（放映窗口常在更高的层级）；
 /// layer 0 的普通窗口只在这个应用有窗口在全屏空间里时才算：菜单栏自动隐藏时，最大化的窗口也盖满整屏，光看外框分不出来。
-/// 没有辅助功能权限、读不到时照旧都算。看它们有没有盖满一块屏，就知道前台是不是全屏应用、全屏演示。
+/// 读不到 AX 窗口状态时，商店版排除普通窗口，官网版照旧按外框判断。
 /// 读不到前台应用、或前台是 xPaste 自己（见 `other_front`）时为空。
 pub fn front_app_windows() -> Vec<WinRect> {
     let Some(pid) = autoreleasepool(|_| {
@@ -488,7 +489,7 @@ pub fn front_app_windows() -> Vec<WinRect> {
     .and_then(|p| other_front(p, std::process::id())) else {
         return Vec::new();
     };
-    let normal = ax_has_fullscreen(pid).unwrap_or(true);
+    let normal = ax_has_fullscreen(pid).unwrap_or(!cfg!(feature = "mas"));
     on_screen_windows(|w| {
         num(w, "kCGWindowOwnerPID").map(|n| n.longLongValue()) == Some(i64::from(pid))
             && num(w, "kCGWindowLayer").is_some_and(|n| {
@@ -506,8 +507,7 @@ fn other_front(pid: i32, me: u32) -> Option<i32> {
 
 /// 这个应用有没有窗口在全屏空间里（`AXFullScreen`）；没有辅助功能权限或读不到窗口列表时为 None。
 fn ax_has_fullscreen(pid: i32) -> Option<bool> {
-    // SAFETY: 无参数的只读查询
-    if unsafe { AXIsProcessTrusted() } == 0 {
+    if !accessibility_trusted() {
         return None;
     }
     // SAFETY: 按 Create 规则返回的引用由 CFRetained 接管
@@ -1297,6 +1297,16 @@ pub fn translate_prepare_cancel(window: usize) {
     }
 }
 
+/// 商店版菜单跟随 macOS 为当前应用选定的首选语言。
+#[cfg(feature = "mas")]
+pub fn prefers_chinese() -> bool {
+    autoreleasepool(|_| {
+        NSLocale::preferredLanguages()
+            .firstObject()
+            .is_some_and(|language| language.to_string().split('-').next() == Some("zh"))
+    })
+}
+
 /// 语言代码按系统语言的本地化名（如 `fr` → “法语”），认不出时为 None。
 pub fn language_name(code: &str) -> Option<String> {
     autoreleasepool(|_| {
@@ -1374,10 +1384,13 @@ pub fn installed_apps() -> Vec<String> {
     })
 }
 
-/// macOS 只看辅助功能权限，忽略 `target`。
+/// macOS 忽略 `target`。沙盒里即使读不到其他应用的窗口，也可能允许投递按键。
 pub fn can_paste(_target: Option<isize>) -> PasteBlock {
-    // SAFETY: 无参数的只读查询
-    if unsafe { AXIsProcessTrusted() } != 0 {
+    #[cfg(feature = "mas")]
+    let allowed = objc2_core_graphics::CGPreflightPostEventAccess();
+    #[cfg(not(feature = "mas"))]
+    let allowed = accessibility_trusted();
+    if allowed {
         PasteBlock::None
     } else {
         PasteBlock::NeedAccessibility
@@ -1678,8 +1691,7 @@ pub fn dock() -> Option<crate::DockFrame> {
 
 /// 程序坞那一排图标的矩形；没有辅助功能权限、程序坞没在跑或读不到时为 None。
 fn dock_list_frame() -> Option<WinRect> {
-    // SAFETY: 无参数的只读查询
-    if unsafe { AXIsProcessTrusted() } == 0 {
+    if !accessibility_trusted() {
         return None;
     }
     autoreleasepool(|_| {
@@ -1797,9 +1809,10 @@ pub fn can_auto_scroll() -> bool {
     can_paste(None) == PasteBlock::None
 }
 
-/// 有没有辅助功能权限（监听 ⌘V、模拟粘贴都要它）。
+/// 监听按键和查询窗口仍单独检查 AX 信任，不能用事件发送权限推断。
 pub fn accessibility_trusted() -> bool {
-    can_paste(None) == PasteBlock::None
+    // SAFETY: 无参数的只读查询
+    unsafe { AXIsProcessTrusted() != 0 }
 }
 
 /// 监听别的应用里的 ⌘V，丢弃时卸掉。卸监听要在主线程，在别的线程丢弃时转到主线程去卸。
@@ -2090,6 +2103,9 @@ pub fn input_mode_id() -> Option<String> {
 /// 辅助功能页：拒绝过或在设置里撤销过时对话框通常不再弹出，只靠前者按钮会没反应。
 /// 已授权时无操作。须在主线程调用。
 pub fn request_accessibility() {
+    #[cfg(feature = "mas")]
+    let trusted = objc2_core_graphics::CGRequestPostEventAccess();
+    #[cfg(not(feature = "mas"))]
     let trusted = autoreleasepool(|_| {
         // `kAXTrustedCheckOptionPrompt` 的值
         let key = NSString::from_str("AXTrustedCheckOptionPrompt");

@@ -204,13 +204,12 @@ function drawGauge(level: number, c: Rgb) {
 }
 
 /** 休息牌子：到点后一直留着，直到点了按钮或离开电脑 */
-const REST_SUB = { tide: '起来走走，潮水就退了', breath: '跟着光深呼吸，再起来走走' };
 function restPill() {
   const el = $('restPill'), r = view.rest, show = !!r && r.over >= 0;
   el.classList.toggle('on', show);
   if (!r || !show) return;
   setText('restT', `已经坐了 ${fmtDur(r.sat)}`);
-  setText('restS', REST_SUB[restStyle]);
+  setText('restS', restStyle === 'tide' ? '起来走走，潮水就退了' : '跟着光深呼吸，再起来走走');
   const w = el.offsetWidth, h = el.offsetHeight;
   const y = restStyle === 'tide' ? clamp(H * (1 - vt) - h - 18, 40, H - h - 20) : H - h - 28;
   place(el, W - w - 40, y);

@@ -69,6 +69,10 @@ let menuRoom = 0;
 /** 当前这张卡片上的目标语言下拉；每次重画先拆掉旧的 */
 let langPop: ReturnType<typeof popSelect> | null = null;
 
+addEventListener('xpaste-language-changed', () => {
+  if (seq) render();
+});
+
 function render(pop = false) {
   const s = tr();
   // 另一种能用时就有换用按钮，翻译中也有（M26 规则 16）
@@ -240,7 +244,7 @@ async function downloadPack() {
   } catch (e) {
     const err = e as AppError;
     // 已有一个语言包在下载（面板或设置里点的）：后端拒绝第二个，不报
-    if (at === seq && !(err.kind === 'invalid' && err.message === '正在下载语言包')) { s.error = err.message; render(); }
+    if (at === seq && !(err.kind === 'invalid' && err.reason === 'downloadingPack')) { s.error = err.message; render(); }
   } finally {
     downloading = false;
   }

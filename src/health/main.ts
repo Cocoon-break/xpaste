@@ -17,6 +17,7 @@ const darkQ = matchMedia('(prefers-color-scheme: dark)'), reduceQ = matchMedia('
 const syncEnv = () => { env.dark = darkQ.matches; env.reduce = reduceQ.matches; wake(); };
 darkQ.addEventListener('change', syncEnv);
 reduceQ.addEventListener('change', syncEnv);
+addEventListener('xpaste-language-changed', redraw);
 addEventListener('resize', () => { resize(); redraw(); });
 /** 跟光标换到缩放不同、逻辑尺寸一样的屏（M35 规则 10）不一定有 resize：DPR 变了也重设画布 */
 const watchDpr = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resize(); redraw(); watchDpr(); }, { once: true });

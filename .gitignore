@@ -19,5 +19,19 @@ skills-lock.json
 .agents
 # 私有的 Pro 实现
 /pro/
-# 官网部署用的环境变量，里面有站点密钥
+# 旧站点迁出后仍要保护本机遗留的密钥
 /deploy/site/.env
+
+# 商店内部资料和发行工具在私有组件中维护，防止旧路径下的副本被误提交。
+/docs/mas/
+/docs/plans/*Mac-App-Store*.md
+/docs/specs/*Mac-App-Store*.md
+/scripts/mas/*
+!/scripts/mas/build.sh
+!/scripts/mas/metadata.py
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.p8
+*.pfx
+*.pkg

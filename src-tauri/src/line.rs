@@ -1052,11 +1052,14 @@ fn pin_step(app: &AppHandle, pin: &mut Pin, local: (f64, f64), inside: bool, but
 fn muted(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     let line = state.line();
+    let status = line.status(crate::clock::now_ms() / 1000);
     line.notes().is_empty()
-        && matches!(
-            line.status(crate::clock::now_ms() / 1000),
-            xpaste_pro::Pro::Expired { .. }
-        )
+        && match status {
+            #[cfg(feature = "mas-store")]
+            xpaste_pro::Pro::NotStarted => true,
+            xpaste_pro::Pro::Expired { .. } => true,
+            _ => false,
+        }
 }
 
 /// 常驻时每秒看一次屏幕：放下时那块屏拔掉了、工作区或缩放变了，就重新摆（见 `replace_on`），点穿按新坐标重设

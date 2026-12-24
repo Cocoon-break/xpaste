@@ -10,6 +10,7 @@ use crate::error::AppError;
 use crate::events::{PAUSED_CHANGED, emit, emit_removed};
 use crate::hotkey::Keys;
 use crate::state::AppState;
+#[cfg(feature = "direct")]
 use tauri_plugin_autostart::ManagerExt;
 
 #[derive(Debug, Serialize)]
@@ -33,6 +34,16 @@ pub struct Bootstrap {
     pub line: crate::commands::line::LineView,
 }
 
+/// 商店版只接受明确写入的确认标志，读库失败时由调用方返回错误。
+pub(crate) fn needs_onboarding(store: &xpaste_core::Store) -> Result<bool, xpaste_core::CoreError> {
+    let value = store.kv_get("onboarded")?;
+    Ok(if cfg!(feature = "mas") {
+        value.as_deref() != Some("1")
+    } else {
+        value.is_none()
+    })
+}
+
 pub fn bootstrap_inner(state: &AppState) -> Result<Bootstrap, AppError> {
     let (records, first_run) = {
         let store = state.store();
@@ -41,7 +52,7 @@ pub fn bootstrap_inner(state: &AppState) -> Result<Bootstrap, AppError> {
             .into_iter()
             .map(crate::assets::summary_dto)
             .collect();
-        (records, store.kv_get("onboarded")?.is_none())
+        (records, needs_onboarding(&store)?)
     };
     log::info!("bootstrap 返回 {} 条记录", records.len());
     // 先取出设置、放开锁：view 里还要锁 settings
@@ -65,6 +76,7 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> {
     bootstrap_inner(&state)
 }
 
+#[cfg(feature = "direct")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
@@ -77,6 +89,7 @@ pub struct UpdateInfo {
 
 /// 设置“通用”页“检查更新”一行（M28 规则 4、8）。官方构建总有这一行，`url` 为 None，按钮打开更新窗口；
 /// 源码构建只在本次运行发现新版本时有，`url` 是 Release 页
+#[cfg(feature = "direct")]
 #[tauri::command]
 pub fn update_available(app: AppHandle) -> Option<UpdateInfo> {
     let current = app.package_info().version.to_string();
@@ -302,6 +315,7 @@ fn tray_changed(changed: &[&str]) -> bool {
 }
 
 /// 开关开机启动；开发构建从不改系统登录项。失败只记日志（错误里可能带路径，只在 debug 级别输出）。
+#[cfg(feature = "direct")]
 fn set_autostart(app: &AppHandle, on: bool) {
     if cfg!(debug_assertions) {
         log::info!("开发构建不改开机启动项");
@@ -317,6 +331,16 @@ fn set_autostart(app: &AppHandle, on: bool) {
 
 /// 注册十个快捷键。
 type RegisterFn<'a> = dyn FnMut(&Keys) -> Result<(), AppError> + 'a;
+
+/// 沙盒实验阶段不注册登录项，更新由商店管理。加载和保存均应用。
+#[cfg(feature = "mas")]
+pub(crate) fn apply_mas_defaults(settings: &mut Settings) {
+    settings.launch_at_login = false;
+    settings.update_check = false;
+    settings.translate_engine = "system".into();
+    settings.mixer_enabled = false;
+    settings.edit_mode = "local".into();
+}
 
 /// 校验 → 快捷键改了就注册新的唤起、截图、录屏、翻译、贴图与 Pro 各快捷键（失败恢复旧的）→ 持久化（失败也恢复）；返回变化的字段名。
 /// `register(Keys)` 是唯一注入点（正式为 `hotkey::register`），测试借此模拟快捷键被占用。
@@ -400,6 +424,12 @@ pub fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<(), AppError> {
+    #[cfg(feature = "mas")]
+    let settings = {
+        let mut s = settings;
+        apply_mas_defaults(&mut s);
+        s
+    };
     let (
         hotkey,
         shot_hotkey,
@@ -429,11 +459,11 @@ pub fn save_settings(
         let s = state.settings();
         (s.belt_enabled, s.belt_auto)
     };
-    let (appearance, launch, ocr_on, upd_on, restore_pins) = (
+    #[cfg(feature = "direct")]
+    let (launch, upd_on) = (settings.launch_at_login, settings.update_check);
+    let (appearance, ocr_on, restore_pins) = (
         settings.appearance,
-        settings.launch_at_login,
         settings.ocr_enabled,
-        settings.update_check,
         settings.restore_pins,
     );
     let changed = commit_settings(&state, settings, |k| crate::hotkey::register(&app, k))
@@ -594,10 +624,12 @@ pub fn save_settings(
     if let Some(f) = then {
         f(&app);
     }
+    #[cfg(feature = "direct")]
     if changed.contains(&"launchAtLogin") {
         set_autostart(&app, launch);
     }
     // 打开“自动检查更新”后立刻查一次（M28 规则 1）
+    #[cfg(feature = "direct")]
     if changed.contains(&"updateCheck") && upd_on {
         crate::update::check_now(&app);
     }
@@ -648,13 +680,22 @@ pub fn set_paused(app: AppHandle, on: bool) -> Result<(), AppError> {
 
 /// 引导结束：记下已引导、恢复快捷键切换；按设置兜底开启开机启动（前端已先 `save_settings`）。
 #[tauri::command(async)]
-pub fn finish_onboarding(app: AppHandle) -> Result<(), AppError> {
+pub fn finish_onboarding(app: AppHandle, consent: Option<bool>) -> Result<(), AppError> {
+    if cfg!(feature = "mas") && consent != Some(true) {
+        app.exit(0);
+        return Ok(());
+    }
     let state = app.state::<AppState>();
     // 先恢复快捷键切换：记 kv 失败也不能让本次运行的快捷键收不起面板
+    #[cfg(feature = "direct")]
     state.onboarding.store(false, Ordering::SeqCst);
     state.store().kv_set("onboarded", "1")?;
-    let launch = state.settings().launch_at_login;
-    if launch {
+    #[cfg(feature = "mas")]
+    if state.onboarding.swap(false, Ordering::SeqCst) {
+        crate::clipboard::start(app.clone());
+    }
+    #[cfg(feature = "direct")]
+    if state.settings().launch_at_login {
         set_autostart(&app, true);
     }
     Ok(())
@@ -672,6 +713,33 @@ pub fn installed_apps() -> Result<Vec<String>, AppError> {
 mod tests {
     use super::*;
     use xpaste_core::CoreError;
+
+    #[cfg(feature = "mas")]
+    #[test]
+    fn mas_requires_explicit_consent() {
+        let state = AppState::for_test();
+        let store = state.store();
+        assert!(needs_onboarding(&store).unwrap());
+        for (value, expected) in [("0", true), ("", true), ("1", false)] {
+            store.kv_set("onboarded", value).unwrap();
+            assert_eq!(needs_onboarding(&store).unwrap(), expected);
+        }
+    }
+
+    #[cfg(feature = "mas")]
+    #[test]
+    fn mas_disables_login_and_updates() {
+        let mut s = Settings {
+            launch_at_login: true,
+            update_check: true,
+            ..Settings::default()
+        };
+        apply_mas_defaults(&mut s);
+        assert!(!s.launch_at_login && !s.update_check && !s.mixer_enabled);
+        assert_eq!(s.edit_mode, "local");
+        assert_eq!(crate::line::enabled(), cfg!(feature = "mas-store"));
+        assert!(!bootstrap_inner(&AppState::for_test()).unwrap().line.can_buy);
+    }
 
     #[test]
     fn bootstrap_returns_defaults_and_platform() {

@@ -3,6 +3,8 @@
 pub mod decode;
 pub mod error;
 pub mod record;
+#[cfg(all(target_os = "macos", feature = "storekit"))]
+pub mod storekit;
 pub mod stream;
 pub mod winfmt;
 pub use error::PlatformError;

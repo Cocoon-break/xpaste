@@ -31,7 +31,7 @@ pub const LABEL: &str = "mixer";
 
 /// 搅拌机是否编入此构建（与传送带同一个条件）。
 pub fn enabled() -> bool {
-    crate::line::enabled()
+    !cfg!(feature = "mas") && crate::line::enabled()
 }
 
 /// 配方列表补齐自带配方、去掉坏项。读入设置、保存设置和测试用的状态都走这里，内存里的设置总是整理过的。

@@ -455,22 +455,28 @@ pub fn failure_notice(
     snippets_failed: bool,
 ) -> Option<String> {
     let names: Vec<_> = [
-        (panel_failed, "唤起"),
-        (shot_failed, "截图"),
-        (rec_failed, "录屏"),
-        (translate_failed, "翻译"),
-        (pins_failed, "贴图"),
-        (line_failed, "便签"),
-        (belt_failed, "传送带"),
-        (mixer_failed, "搅拌机"),
-        (meme_failed, "表情包"),
-        (edit_failed, "改字"),
-        (snippets_failed, "片段"),
+        (panel_failed, crate::locale::text("唤起", "Open xPaste")),
+        (shot_failed, crate::locale::text("截图", "Screenshot")),
+        (rec_failed, crate::locale::text("录屏", "Screen Recording")),
+        (translate_failed, crate::locale::text("翻译", "Translate")),
+        (pins_failed, crate::locale::text("贴图", "Pins")),
+        (line_failed, crate::locale::text("便签", "Notes")),
+        (belt_failed, crate::locale::text("传送带", "Conveyor Belt")),
+        (mixer_failed, crate::locale::text("搅拌机", "Mixer")),
+        (meme_failed, crate::locale::text("表情包", "Meme")),
+        (edit_failed, crate::locale::text("改字", "Edit Image Text")),
+        (snippets_failed, crate::locale::text("片段", "Snippets")),
     ]
     .into_iter()
     .filter_map(|(failed, name)| failed.then_some(name))
     .collect();
     let (last, rest) = names.split_last()?;
+    if crate::locale::english() {
+        return Some(format!(
+            "Shortcuts already in use for {}. Choose different shortcuts in Settings.",
+            names.join(", ")
+        ));
+    }
     let names = match rest {
         [] => (*last).to_string(),
         _ => format!("{}与{last}", rest.join("、")),

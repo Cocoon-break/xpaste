@@ -39,24 +39,23 @@ export function previewBox(b: Box, vw: number, vh: number): Box {
   return { x, y, w, h };
 }
 
-const TEXT = {
-  run: '滚动选区里的内容',
-  lost: '滚得太快没接上，往回滚到预览里的位置',
-  stuck: '这里一直接不上（画面在变？），↩ 保留已拼好的部分',
-  full: '已到长度上限',
-  // 自动滚动（M23 规则 13）
-  auto: '自动滚动中，空格暂停',
-  paused: '已暂停，空格继续',
-  manual: '滚动选区里的内容 · 空格自动滚动',
-  noperm: '滚动选区里的内容 · 授权辅助功能后可自动滚动',
-  noresponse: '这个窗口不响应自动滚动，请自己滚动',
-  pointer: '把指针移回选区继续',
-  autostuck: '这里一直接不上（画面在变？），空格重试，↩ 保留已拼好的部分',
-};
-const SHORT = '选区较矮，慢一点滚';
-
 /** 长截图选区旁的提示（M23 规则 13）。`short`：选区较矮，手动滚时提示慢一点滚（甩一下就超过整个选区，接不上）。 */
 export function longTip(state: LongProgress['state'], short: boolean): string {
+  const TEXT = {
+    run: '滚动选区里的内容',
+    lost: '滚得太快没接上，往回滚到预览里的位置',
+    stuck: '这里一直接不上（画面在变？），↩ 保留已拼好的部分',
+    full: '已到长度上限',
+    // 自动滚动（M23 规则 13）
+    auto: '自动滚动中，空格暂停',
+    paused: '已暂停，空格继续',
+    manual: '滚动选区里的内容 · 空格自动滚动',
+    noperm: '滚动选区里的内容 · 授权辅助功能后可自动滚动',
+    noresponse: '这个窗口不响应自动滚动，请自己滚动',
+    pointer: '把指针移回选区继续',
+    autostuck: '这里一直接不上（画面在变？），空格重试，↩ 保留已拼好的部分',
+  };
+  const SHORT = '选区较矮，慢一点滚';
   if (short && state === 'run') return SHORT;
   if (short && state === 'manual') return `${SHORT} · 空格自动滚动`;
   return TEXT[state];

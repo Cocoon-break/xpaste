@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="website/assets/logo.svg" width="72" alt="xPaste">
+<img src="docs/brand/xpaste-logo.svg" width="72" alt="xPaste">
 
 # xPaste
 

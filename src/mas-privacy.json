@@ -1,0 +1,142 @@
+{
+  "zh": {
+    "title": "Mac App Store 版隐私政策",
+    "date": "2026-12-23",
+    "blocks": [
+      [
+        "p",
+        "本政策适用于从 Mac App Store 下载的 xPaste。使用剪贴板历史不需要注册账号。历史保存在这台 Mac 的应用沙盒中，xPaste 不提供云同步，也不将历史上传给开发者。"
+      ],
+      [
+        "h2",
+        "记录什么，何时开始"
+      ],
+      [
+        "p",
+        "你同意并完成引导后，xPaste 在后台记录新复制的文字、链接、图片和文件路径，以及复制时间、来源应用等信息，方便你检索和再次粘贴。图片文字识别默认开启。开启文件正文搜索后，应用也会为可访问的文件提取文字。索引和缩略图保存在本机。"
+      ],
+      [
+        "p",
+        "默认跳过标记为敏感的内容，但应用可能没有正确标记密码或验证码。请把敏感应用加入排除列表，或在复制前从菜单栏暂停记录。"
+      ],
+      [
+        "h2",
+        "权限与可选功能"
+      ],
+      [
+        "p",
+        "自动粘贴、模拟复制和滚动可能需要辅助功能权限。应用也可能查询前台窗口状态和程序坞位置。开启片段自动展开或连按修饰键后，应用在本机匹配相应按键，不把按键流保存为输入记录。传送带可识别粘贴快捷键以切换下一项。健康提醒会参考空闲时间。通知可能显示便签内容。"
+      ],
+      [
+        "p",
+        "发起截图或录屏时，应用会处理你选择的屏幕内容。选择录制声音时可能包含系统音频或麦克风输入。保存的图片和视频、贴图、便签、表情包及改字记录可能独立于剪贴板历史保留。系统翻译由支持该功能的 macOS 在本机处理，下载语言包可能需连接 Apple。此版本不提供远程 AI 接口。"
+      ],
+      [
+        "h2",
+        "购买与外部服务"
+      ],
+      [
+        "p",
+        "Apple 通过 App Store 处理内购与恢复。应用在本机使用商店地区、价格和已验证的交易信息（如商品、购买时间、撤销状态）判断权益，开发者不通过应用接收你的付款凭据。xPaste 不含广告或行为分析，也不跨应用跟踪你。"
+      ],
+      [
+        "p",
+        "打开网站或外部链接时，浏览器会连接相应服务。本站服务器可能记录 IP 地址、请求路径和时间。诊断日志留在本机，可能包含来源应用名、时间及错误信息。只有你主动分享时，接收方才会看到导出的日志。GitHub 反馈公开可见，请勿提交敏感资料。"
+      ],
+      [
+        "h2",
+        "控制与删除"
+      ],
+      [
+        "p",
+        "在菜单栏暂停记录或退出应用即可停止记录。可在 macOS 系统设置的隐私与安全性中撤销权限。普通历史默认保留 30 天，最多 500 条，可在设置中调整。清空历史会保留置顶记录和片段，请单独删除。其他保存的作品、导出文件与备份也请分别删除。删除本机记录不会删除 Apple 保存的交易。"
+      ],
+      [
+        "p",
+        "本机历史数据库未另行加密，请保护好 Mac 登录账户。如需询问隐私或删除问题，请通过下方支持页联系。"
+      ],
+      [
+        "h2",
+        "反馈与隐私问题"
+      ],
+      [
+        "p",
+        "请到 GitHub Issues 反馈问题或提出建议。请注明 xPaste 和 macOS 版本、复现步骤与实际结果。帖子公开可见，请勿附上剪贴板内容、私人截图、完整日志、订单号或账户信息。"
+      ],
+      [
+        "p",
+        "https://github.com/Cocoon-break/xpaste/issues"
+      ]
+    ]
+  },
+  "en": {
+    "title": "Privacy policy for the Mac App Store edition",
+    "date": "2026-12-23",
+    "blocks": [
+      [
+        "p",
+        "This policy covers xPaste downloaded from the Mac App Store. Clipboard history requires no xPaste account. It stays in the app sandbox on this Mac. xPaste does not sync your history to the cloud or upload it to the developer."
+      ],
+      [
+        "h2",
+        "What gets saved"
+      ],
+      [
+        "p",
+        "After you agree and complete setup, xPaste records newly copied text, links, images and file paths in the background, along with details such as the source app and time. This lets you search and reuse items. Image text recognition is on by default. If you enable file content search, xPaste also extracts text from accessible files. Indexes and thumbnails stay on your Mac."
+      ],
+      [
+        "p",
+        "Items marked sensitive are skipped by default. Some apps may leave passwords or codes unmarked. Exclude those apps or pause recording from the menu bar before copying sensitive data."
+      ],
+      [
+        "h2",
+        "Permissions and optional tools"
+      ],
+      [
+        "p",
+        "Automatic paste, simulated copy and scrolling may require Accessibility access. xPaste may check window state and Dock position. Snippet expansion and double-tap shortcuts match keystrokes locally when enabled, without saving a keystroke log. Paste Queue can detect the paste shortcut to advance. Break reminders may use idle time. Notifications may show note text."
+      ],
+      [
+        "p",
+        "When you start a screenshot or recording, xPaste processes the selected screen content. Audio options may include system sound or microphone input. Saved media, floating images, notes, memes and Edit Text projects can persist separately from clipboard history. On supported Macs, system translation runs locally. Downloading language packs may contact Apple. This edition has no remote AI service."
+      ],
+      [
+        "h2",
+        "Purchases and external services"
+      ],
+      [
+        "p",
+        "Apple processes purchases and restores through the App Store. xPaste uses storefront, pricing and verified transaction details such as product, purchase date and revocation status on your Mac to determine access. The app does not send payment credentials to the developer. It has no ads, behavioral analytics or cross-app tracking."
+      ],
+      [
+        "p",
+        "Opening a link connects your browser to the destination service. This site may log IP addresses, requested paths and access times. Local diagnostic logs may include source app names, timestamps and errors. You choose whether to share exported logs. GitHub issues are public. Please keep sensitive information out of reports."
+      ],
+      [
+        "h2",
+        "Control and deletion"
+      ],
+      [
+        "p",
+        "Pause recording in the menu bar or quit xPaste to stop recording. Revoke permissions in System Settings under Privacy & Security. Ordinary history defaults to 30 days and up to 500 items. You can change both limits. Clearing history keeps pinned items and snippets. Delete them separately, along with other saved work, exports and backups. Clearing local data leaves Apple’s transaction records intact."
+      ],
+      [
+        "p",
+        "The local history database has no additional encryption. Protect your Mac login. For privacy or deletion questions, use the support page below."
+      ],
+      [
+        "h2",
+        "Contact and privacy questions"
+      ],
+      [
+        "p",
+        "Use GitHub Issues for questions, bug reports and suggestions. Include your xPaste and macOS versions, steps and results. Reports are public. Omit clipboard data, private screenshots, full logs, order numbers and account details."
+      ],
+      [
+        "p",
+        "https://github.com/Cocoon-break/xpaste/issues"
+      ]
+    ]
+  }
+}

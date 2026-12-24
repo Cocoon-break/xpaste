@@ -27,7 +27,6 @@ export type CardState =
   };
 
 const SOURCE_CHARS = 40;
-const SWITCH = { system: '换用系统翻译', openai: '换用 AI 翻译' };
 const btn = (act: string, label: string, extra = '') => `<button type="button" data-act="${act}"${extra}>${label}</button>`;
 
 /** 原文提示：空白折成一个空格，取前 40 个字，超出加“…” */
@@ -76,7 +75,7 @@ export function cardInner(s: Exclude<CardState, { kind: 'blocked' }>, wide?: boo
     // 下载语言包、去设置只在失败后出现；换用翻译中也有（M26 规则 16）
     const extra = (s.kind === 'fail' && s.errorKind === 'translatePack' ? btn('pack', '下载语言包') : '')
       + (s.kind === 'fail' && (s.errorKind === 'translateConfig' || s.errorKind === 'translateOs') ? btn('settings', '去设置') : '')
-      + (s.other && s.kind !== 'idle' ? btn('switch', SWITCH[s.other], ` data-engine="${s.other}"`) : '');
+      + (s.other && s.kind !== 'idle' ? btn('switch', s.other === 'system' ? '换用系统翻译' : '换用 AI 翻译', ` data-engine="${s.other}"`) : '');
     // 主按钮：还没翻译或原文、语言改过时“翻译”（原文为空时不可用）；否则复制译文，收完才可用，失败时不放（M26 规则 19、20）
     const key = wide ? mod : '↵';
     const go = s.kind === 'idle' || s.dirty

@@ -336,6 +336,11 @@ async fn system(text: &str, from: Option<Lang>, target: Lang) -> Result<String, 
 }
 
 pub(crate) fn build_client(loopback: bool, t: Timeouts) -> Result<reqwest::Client, Fail> {
+    // WebKit 启动需要沙盒网络权限。实验包不开放翻译、图片等外部接口。
+    // 测试二进制仍可连接单元测试起的本机模拟服务。
+    if cfg!(feature = "mas") && !(cfg!(test) && loopback) {
+        return Err(Fail::Config);
+    }
     let b = reqwest::Client::builder()
         .connect_timeout(t.connect)
         .read_timeout(t.read);
@@ -480,6 +485,12 @@ pub(crate) mod tests {
             "data: {}\n\n",
             serde_json::json!({"choices": [{"delta": {"content": s}}]})
         )
+    }
+
+    #[cfg(feature = "mas")]
+    #[test]
+    fn mas_rejects_remote_client() {
+        assert!(matches!(build_client(false, TIMEOUTS), Err(Fail::Config)));
     }
 
     /// 假服务：接一个连接，读完请求，按 `parts`（写之前先睡的毫秒数、字节）分几次写回；

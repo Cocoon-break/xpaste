@@ -61,6 +61,12 @@ pub struct NewNote {
 )]
 pub enum Pro {
     Unavailable,
+    #[cfg(feature = "mas-store")]
+    NotStarted,
+    #[cfg(feature = "mas-store")]
+    Purchased {
+        major: u32,
+    },
     Trial {
         days_left: u32,
     },

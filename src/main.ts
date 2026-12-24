@@ -1,4 +1,11 @@
+import { setUiLanguage } from './api/language';
+import { bindLocale, language, languageOf, rememberLanguage, uiLocale } from './locale.ts';
 import './styles.css';
+import { isFreeMas, isMas, isStore } from './channel';
+import { mountPrivacy } from './privacy';
+import { storeApi } from './api/store';
+import { storeMods, type StorePanel } from './store-ui';
+import { stylePickerMods, type StylePicker } from './line-style';
 import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import { pinsToggle } from './api/shot';
@@ -141,7 +148,9 @@ const instantly = (el: HTMLElement, on: boolean, fn: () => void) => {
     el.removeAttribute('data-instant');
   }
 };
-const hf = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const timeFormatter = () => new Intl.DateTimeFormat(uiLocale, { hour: '2-digit', minute: '2-digit', hour12: false });
+let hf = timeFormatter();
+bindLocale(() => { hf = timeFormatter(); });
 
 // —— 元素 ——
 const win = $('#win'), list = $('#list'), rowsEl = $('#rows'), ind = $('#ind'), q = $<HTMLInputElement>('#q'), clearQ = $('#clearQ');
@@ -707,8 +716,8 @@ function applyStyle(style: PanelStyle) {
 }
 
 // —— 预览 ——
-const MISSING = '原文件已移动或删除';
-const UNPLAYABLE = '无法在预览中播放这个格式';
+const missingText = () => '原文件已移动或删除';
+const unplayableText = () => '无法在预览中播放这个格式';
 
 /** `failed`：WebView 实际播放出错后，按不可播放重绘。 */
 function videoHTML(d: RecordDetail, failed = false): string {
@@ -723,7 +732,7 @@ function videoHTML(d: RecordDetail, failed = false): string {
     ? `<button type="button" class="poster" data-play aria-label="播放“${esc(d.title)}”">${inner}</button>`
     : `<div class="poster">${inner}</div>`;
   const chips = v ? videoChips(v).map((c) => `<span class="chip">${esc(c)}</span>`).join('') : '';
-  const note = src === null ? MISSING : playable ? '' : UNPLAYABLE;
+  const note = src === null ? missingText() : playable ? '' : unplayableText();
   return `<figure class="p-video">${poster}<figcaption>${esc(f.name)}</figcaption>${chips ? `<div class="chips">${chips}</div>` : ''}${note ? `<div class="fpath">${note}</div>` : ''}</figure>`;
 }
 
@@ -761,7 +770,7 @@ function bodyHTML(d: RecordDetail, snip = false): string {
       return `<pre class="p-code" translate="no"><code>${text.split('\n').map((l) => `<span class="ln">${ph(l, hlCode) || ' '}</span>`).join('')}</code></pre>${trunc}`;
     case 'image': {
       const im = d.image;
-      if (!im) return `<div class="p-empty">${MISSING}</div>`;
+      if (!im) return `<div class="p-empty">${missingText()}</div>`;
       const wh = im.w && im.h ? ` width="${im.w}" height="${im.h}"` : '';
       // 二维码区块在图片上方：长图时不用滚到底才看到码的内容；文字区块仍在图片下方（M22 规则 14）
       return `<div class="qr-slot">${qrBlockHTML(d.qr, svg)}</div><figure class="p-img"><span class="qr-wrap"><img src="${esc(im.src)}"${wh} alt="${esc(d.title)}"><span class="qr-boxes">${qrBoxesHTML(d.qr)}</span></span></figure><div class="ocr-slot">${ocrBlockHTML(d)}</div>`;
@@ -772,7 +781,7 @@ function bodyHTML(d: RecordDetail, snip = false): string {
       const row = (f: FileEntry, i: number) => `<div class="p-file"><span class="big">${svg(d.kind)}</span><div><div class="fname">${esc(f.name)}</div><code class="fpath">${esc(f.path)}</code>
           <div class="chips">${f.ext ? `<span class="chip">${esc(f.ext.toUpperCase())}</span>` : ''}${d.kind === 'video' && d.durationSec !== null ? `<span class="chip">${fmtDur(d.durationSec)}</span>` : ''}<span class="chip">${fmtBytes(f.size)}</span></div>
           ${d.kind === 'file' ? `<div><button class="btn sm" type="button" data-reveal="${i}"${f.exists ? '' : ' disabled'}>${reveal}</button></div>` : ''}
-          ${f.exists ? '' : `<div class="fpath">${MISSING}</div>`}</div></div>`;
+          ${f.exists ? '' : `<div class="fpath">${missingText()}</div>`}</div></div>`;
       // 视频：第一个文件用封面卡片（点击才建 <video>，掠过时不加载），其余沿用文件行
       if (d.kind === 'video' && d.files[0]) return videoHTML(d) + d.files.slice(1).map((f, i) => row(f, i + 1)).join('');
       // 文件列表里的图片也识别文字：区块挂在文件行之后（没识别过的文件记录 ocrBlockHTML 为空）
@@ -935,7 +944,7 @@ function splitRun(paste: boolean) {
     splitSave(sp.id, cuts, sp.overlap).then(
       (names) => (fin(), toast(`已存到截图文件夹：${names[0]} 等 ${names.length} 张`)),
       // 后端的 FileMissing 文案带“无法粘贴”，存盘时按种类换成规格文案
-      (err: AppError) => (fin(), toast(err.kind === 'fileMissing' ? MISSING : err.message, { icon: 'copy' })),
+      (err: AppError) => (fin(), toast(err.kind === 'fileMissing' ? missingText() : err.message, { icon: 'copy' })),
     );
   }
 }
@@ -1224,7 +1233,7 @@ function doTranslate(id: number, again = false, engine?: Engine) {
     (t) => end({ ok: true, ...t }),
     (err: AppError) => {
       // 别处已在翻译这条（同一条只跑一个请求）：增量照样会到；已换用：被这次之后的请求接替
-      if (err.kind === 'invalid' && (err.message === '正在翻译' || err.message === '已换用')) return;
+      if (err.kind === 'invalid' && (err.reason === 'translating' || err.reason === 'superseded')) return;
       end({ ok: false, error: err.message, engine: trs.get(id)?.engine ?? tag });
       // 未配置、系统太旧：去设置的“翻译”标签；缺语言包：就地下载，装好后用系统翻译重试（M26 规则 13、17）
       const action = err.kind === 'translateConfig' || err.kind === 'translateOs' ? { label: '去设置', run: openTrSettings }
@@ -1235,7 +1244,7 @@ function doTranslate(id: number, again = false, engine?: Engine) {
   );
 }
 // 已有一个语言包在下载：后端拒绝第二个，静默忽略
-const packBusy = (e: AppError) => e.kind === 'invalid' && e.message === '正在下载语言包';
+const packBusy = (e: AppError) => e.kind === 'invalid' && e.reason === 'downloadingPack';
 // 面板里点“下载语言包”：用那次识别出的源语言和实际目标语言；只有最后一次点的结果触发重试
 let packSeq = 0;
 function downloadPack(id: number, err: AppError) {
@@ -1261,7 +1270,7 @@ function paintSpCollapsed(c: boolean) {
   spToggle.setAttribute('aria-expanded', String(!c));
   spToggle.setAttribute('aria-label', c ? '展开复制频谱' : '收起复制频谱');
 }
-const SP_DESC = '过去 24 小时';
+const spDescText = () => '过去 24 小时';
 // stat = false：缩放 / 平移只换时间窗，不重算统计（设计 §4.8）
 function renderSpectrum(freshId?: number, stat = true) {
   spNow = Date.now();
@@ -1272,7 +1281,7 @@ function renderSpectrum(freshId?: number, stat = true) {
     const { count, peak } = spectrumStat([...S.records.values()].filter((r) => !isLib(r)), spNow);
     $('#spStat').textContent = `24 小时内复制 ${fmtInt(count)} 次${peak ? ` · 最忙 ${peak.hour} 点（${peak.n} 次）` : ''}`;
   }
-  $('#spDesc').textContent = spWin ? winLabel(spWin, hf.format) : SP_DESC;
+  $('#spDesc').textContent = spWin ? winLabel(spWin, hf.format) : spDescText();
   const span = spWin ? spanOf(spWin) : 0;
   for (const b of spPresets.querySelectorAll<HTMLElement>('[data-span]')) b.classList.toggle('on', +b.dataset.span! === span);
   if (spCollapsed()) return;
@@ -1973,7 +1982,7 @@ function openFromMenu(id: number) {
       if (d?.kind === 'link') return openUrl((d.text ?? '').trim());
       if (d?.files[0]) return revealFile(d.files[0].path);
     })
-    .catch((err: AppError) => toast(err.kind === 'fileMissing' ? MISSING : err.message));
+    .catch((err: AppError) => toast(err.kind === 'fileMissing' ? missingText() : err.message));
 }
 
 function paintPause() {
@@ -2094,7 +2103,7 @@ const cfDlg = $<HTMLDialogElement>('#confirm'), cfOk = $<HTMLButtonElement>('#cf
 // 失焦时只有片段对话框开着（写了一半的内容不能丢）、Alfred 导入对话框开着或正在选文件夹 / 文件（系统的选择窗口会抢焦点）才不隐藏，
 // 设置、确认框开着照常隐藏（M04 规则 3）。
 // 每次 showModal 之后与每个 close 事件里按 DOM 实际状态同步。引导不算：其中“授权”要切去系统设置，照旧失焦隐藏
-const keepDlgs = [...document.querySelectorAll<HTMLDialogElement>('#settings, #confirm, #snippet, #alfred')];
+const keepDlgs = [...document.querySelectorAll<HTMLDialogElement>('#settings, #confirm, #snippet, #alfred, #privacy')];
 let picking = false;
 const syncDialogOpen = () =>
   void setDialogOpen(keepDlgs.some((d) => d.open), picking || $<HTMLDialogElement>('#snippet').open || $<HTMLDialogElement>('#alfred').open)
@@ -2166,7 +2175,7 @@ async function confirmClear(): Promise<string | null> {
 
 // —— 设置 ——
 const clearNote = $('#clearNote'), logNote = $('#logNote');
-const LOG_NOTE = '遇到问题时导出，发给开发者协助排查；不含剪切板内容';
+const logNoteText = () => '遇到问题时导出，发给开发者协助排查；不含剪切板内容';
 const dlg = $<HTMLDialogElement>('#settings'), form = $<HTMLFormElement>('#settingsForm'), hotkeyIn = $<HTMLInputElement>('#hotkey');
 const hotkeyHelp = $('#hotkeyHelp'), retainIn = $<HTMLSelectElement>('#retain'), limitIn = $<HTMLInputElement>('#limit'), limitErr = $('#limitErr');
 const frequentIn = $<HTMLInputElement>('#frequentIn'), frequentErr = $('#frequentErr');
@@ -2174,6 +2183,12 @@ const ignoreIn = $<HTMLInputElement>('#ignore'), sensitiveIn = $<HTMLInputElemen
 const moveTopIn = $<HTMLInputElement>('#moveTop'), autostartIn = $<HTMLInputElement>('#autostart'), updCheckIn = $<HTMLInputElement>('#updateCheck');
 const updRow = $('#updRow'), updVer = $('#updVer'), updCur = $('#updCur'), updBtn = $('#updBtn');
 let updUrl = '';
+if (isMas) {
+  autostartIn.closest('label')!.hidden = true;
+  updCheckIn.closest('label')!.hidden = true;
+  $('#trApi').hidden = true;
+  mountPrivacy(syncDialogOpen);
+}
 const ocrOnIn = $<HTMLInputElement>('#ocrOn'), ocrBackfillIn = $<HTMLInputElement>('#ocrBackfill'), fileTextIn = $<HTMLInputElement>('#fileText');
 const ocrProgressEl = $('#ocrProgress'), ocrUnsupportedEl = $('#ocrUnsupported');
 const permRow = $('#permRow'), permState = $('#permState'), permBtn = $<HTMLButtonElement>('#permBtn');
@@ -2189,8 +2204,9 @@ function popSel(sel: HTMLSelectElement) {
   return sel;
 }
 for (const sel of [retainIn, recQualityIn, recFpsIn]) popSelect(sel, dlg);
-const DOUBLE_PERM = '双击修饰键需要辅助功能权限，授权后生效';
-const HOTKEY_IDLE = '点击输入框，然后按下新的组合键', OPT_IDLE = '点击输入框后按下新的组合键；按 ⌫ 清空表示不启用';
+const doublePermText = () => '双击修饰键需要辅助功能权限，授权后生效';
+const hotkeyIdleText = () => '点击输入框，然后按下新的组合键';
+const optIdle = () => '点击输入框后按下新的组合键；按 ⌫ 清空表示不启用';
 let pendingHotkey = '', dlgReturn: HTMLElement | null = null, closeTimer = 0, saving = false;
 
 // 分标签（M15 规则 5）：本次运行内记住上次停留的标签，不落盘。内容即时切换；
@@ -2223,7 +2239,7 @@ const paintStErr = () => stTabs.forEach((t, j) => t.toggleAttribute('data-err', 
 
 // 截图、录屏、翻译快捷键录制框（M15、M24、M26 规则 18）：同唤起快捷键，另可按不带修饰键的 ⌫ / Delete 清空，表示不启用。
 // idle：不在录制时的说明；taps：还能录连按两下修饰键（只有片段快捷键，M25 规则 13）
-function optHotkey(id: string, idle = OPT_IDLE, taps = false) {
+function optHotkey(id: string, idle = optIdle, taps = false) {
   const input = $<HTMLInputElement>(`#${id}`), help = $(`#${id}Help`);
   const f = {
     input,
@@ -2237,7 +2253,7 @@ function optHotkey(id: string, idle = OPT_IDLE, taps = false) {
     reset(h: string) {
       f.pending = h;
       input.value = hotkeyLabel(h, S.platform.os);
-      f.setHelp(idle);
+      f.setHelp(idle());
     },
     record(h: string) {
       f.pending = h;
@@ -2246,9 +2262,12 @@ function optHotkey(id: string, idle = OPT_IDLE, taps = false) {
       fx(input, [{ transform: 'scale(.98)' }, { transform: 'scale(1)' }], { duration: 300, easing: EASE_SPRING });
     },
   };
+  bindLocale(() => {
+    if (!help.classList.contains('err')) f.setHelp(idle());
+  });
   const tapHint = () => (S.platform.os === 'macos' ? '⌥ / ⌘ / ⌃ / ⇧' : 'Alt / Ctrl / Shift');
   input.addEventListener('focus', () => f.setHelp(taps ? `请按下组合键，或连按两下 ${tapHint()}；⌫ 清空…` : '请按下组合键，至少包含一个修饰键；⌫ 清空…'));
-  input.addEventListener('blur', () => f.setHelp(idle));
+  input.addEventListener('blur', () => f.setHelp(idle()));
   recordKeys(input, f.setHelp, f.record, () => {
     f.pending = '';
     input.value = '';
@@ -2294,15 +2313,15 @@ function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record
   });
 }
 const shotKey = optHotkey('shotHotkey'), recKey = optHotkey('recHotkey');
-const trKey = optHotkey('trHotkey', '在任何应用里选中文字后按下，译文显示在鼠标旁');
-const pinsKey = optHotkey('pinsHotkey', '全局快捷键，默认不设；按 ⌫ 清空表示不启用');
-const lineKey = optHotkey('lineHotkey', '把最近复制的一条挂到晾衣绳上；面板开着时挂选中的那条');
-const beltKey = optHotkey('beltHotkey', '打开或关闭传送带；面板开着时，把选中的记录放上去（多选则按选中的先后）');
-const beltBackKey = optHotkey('beltBackHotkey', '退回上一件：带子往回走一格');
-const memeKey = optHotkey('memeHotkey', '打开空白的表情包制作窗口；面板里选中记录时按 ⌘E 带着它打开');
-const editKey = optHotkey('editHotkey', '框屏幕上的图，或用刚复制的图');
-const mixerKey = optHotkey('mixerHotkey', '打开或关闭搅拌机；面板开着时，把选中的记录放进去');
-const snippetKey = optHotkey('snippetHotkey', '按下直接打开面板的“片段”分类。点击输入框后按下新的组合键，或连按两下同一个修饰键；按 ⌫ 清空表示不启用', true);
+const trKey = optHotkey('trHotkey', () => '在任何应用里选中文字后按下，译文显示在鼠标旁');
+const pinsKey = optHotkey('pinsHotkey', () => '全局快捷键，默认不设；按 ⌫ 清空表示不启用');
+const lineKey = optHotkey('lineHotkey', () => '把最近复制的一条挂到晾衣绳上；面板开着时挂选中的那条');
+const beltKey = optHotkey('beltHotkey', () => '打开或关闭传送带；面板开着时，把选中的记录放上去（多选则按选中的先后）');
+const beltBackKey = optHotkey('beltBackHotkey', () => '退回上一件：带子往回走一格');
+const memeKey = optHotkey('memeHotkey', () => '打开空白的表情包制作窗口；面板里选中记录时按 ⌘E 带着它打开');
+const editKey = optHotkey('editHotkey', () => '框屏幕上的图，或用刚复制的图');
+const mixerKey = optHotkey('mixerHotkey', () => '打开或关闭搅拌机；面板开着时，把选中的记录放进去');
+const snippetKey = optHotkey('snippetHotkey', () => '按下直接打开面板的“片段”分类。点击输入框后按下新的组合键，或连按两下同一个修饰键；按 ⌫ 清空表示不启用', true);
 // 自动展开（M25 规则 14）：开着但没有辅助功能权限时多一行“前往授权”（Windows 不需要，accessibilityGranted 恒为真）
 const autoExpandIn = $<HTMLInputElement>('#autoExpand'), autoPermRow = $('#autoPermRow');
 const paintAutoHelp = () => {
@@ -2323,7 +2342,9 @@ const proOffBtn = $<HTMLButtonElement>('#proOffBtn'), proOffErr = $('#proOffErr'
 // 激活、解绑、停用进行中：状态行写着在做什么，按钮都不可点
 let proBusy = '';
 // 状态行是 live region：文字没变就不重写，免得读屏重复播报。没授权时显示输入框和购买入口，已授权时只显示停用
+let storePanel: StorePanel | undefined;
 function paintProStatus() {
+  if (isStore) return paintProHome();
   const t = proBusy || proLine(S.line.pro);
   if (proStatusEl.textContent !== t) proStatusEl.textContent = t;
   const c = proControls(S.line.pro, S.line.canBuy);
@@ -2378,7 +2399,7 @@ function setPro(p: LineView['pro']) {
 }
 function activatePro() {
   const code = proCodeIn.value.trim();
-  if (!code || proBusy) return;
+  if (isMas || !code || proBusy) return;
   setProBusy('正在激活…');
   // 进行中按钮不可点，焦点会丢：结束后放到换上来的“停用”上，没成放回输入框
   void proActivate(code).then((p) => {
@@ -2396,7 +2417,7 @@ function activatePro() {
 /** 解绑列表里的一台，成了就用同一个授权码重新激活；没成（比如解绑次数用完）写在同一处，列表留着 */
 function unbindPro(id: number, devices: BoundDevice[]) {
   const code = proCodeIn.value.trim();
-  if (!code || proBusy) return;
+  if (isMas || !code || proBusy) return;
   setProBusy('正在解绑…');
   void proUnbind(code, id).then(() => {
     setProBusy('');
@@ -2441,19 +2462,15 @@ function activateFromLink() {
     activatePro();
   }, () => {});
 }
-proActBtn.addEventListener('click', activatePro);
-proOffBtn.addEventListener('click', () => void deactivatePro());
-proBuyBtn.addEventListener('click', () => void proBuy().catch((err: AppError) => paintProErr(err.message)));
+if (!isMas) {
+  proActBtn.addEventListener('click', activatePro);
+  proOffBtn.addEventListener('click', () => void deactivatePro());
+  proBuyBtn.addEventListener('click', () => void proBuy().catch((err: AppError) => paintProErr(err.message)));
+}
 
-// 晾衣绳样式选择器只在带 pro/ 的构建里有；没有时 glob 为空，这一项一直隐藏。
-// 类型在这里写一份，不引用 pro/ 里的文件：公开源码里没有它，tsc 也得过
-type StylePicker = { set(value: LineStyle, locked: boolean): void };
-const stylePickerMods = import.meta.glob<{
-  mountStylePicker(el: HTMLElement, value: LineStyle, locked: boolean, onChange: (v: LineStyle) => void): StylePicker;
-}>('../pro/web/style/picker.ts');
 // 草稿只在保存时写回，取消丢弃；试用结束时选择器锁住
 let draftLineStyle: LineStyle, stylePicker: StylePicker | undefined, stylePickerLoading = false;
-const lineLocked = () => S.line.pro.state === 'expired';
+const lineLocked = () => S.line.pro.state === 'expired' || S.line.pro.state === 'notStarted';
 /** 打开设置时调：第一次载入选择器挂上去，之后把草稿和锁定状态交给它 */
 function paintLineStyle() {
   if (stylePicker) return stylePicker.set(draftLineStyle, lineLocked());
@@ -2471,7 +2488,7 @@ const beltOnIn = $<HTMLInputElement>('#beltOn'), beltAutoIn = $<HTMLSelectElemen
 popSelect(beltAutoIn, dlg);
 const lineOnIn = $<HTMLInputElement>('#lineOn'), linePinIn = $<HTMLInputElement>('#linePin'), lineSideEl = $('#lineSide'), lineSideHintEl = $('#lineSideHint');
 const lineSideIns = [...lineSideEl.querySelectorAll<HTMLInputElement>('input')];
-const LINE_SIDE_HELP: Record<LineSide, string> = { top: '鼠标碰到屏幕顶端放下', left: '鼠标碰到屏幕左侧边缘放下', right: '鼠标碰到屏幕右侧边缘放下' };
+const LINE_SIDE_HELP = (): Record<LineSide, string> => ({ top: '鼠标碰到屏幕顶端放下', left: '鼠标碰到屏幕左侧边缘放下', right: '鼠标碰到屏幕右侧边缘放下' });
 let draftLineEnabled = true, draftLineSide: LineSide = 'top', draftLinePinned = false, lineHintSeq = 0;
 function paintLineOn() {
   lineOnIn.checked = draftLineEnabled;
@@ -2482,7 +2499,7 @@ function paintLineOn() {
 /** 位置说明下面是程序坞提示：后端按当前屏幕算，为空不显示；连点几下只认最后一次的结果 */
 function paintLineSide() {
   for (const i of lineSideIns) i.checked = i.value === draftLineSide;
-  $('#lineSideHelp').textContent = LINE_SIDE_HELP[draftLineSide];
+  $('#lineSideHelp').textContent = LINE_SIDE_HELP()[draftLineSide];
   // 先藏起上一个位置的提示，读到新的再显示；读不到就一直不显示
   lineSideHintEl.hidden = true;
   const seq = ++lineHintSeq;
@@ -2499,13 +2516,13 @@ lineOnIn.addEventListener('change', () => {
 linePinIn.addEventListener('change', () => void (draftLinePinned = linePinIn.checked));
 // 晾衣绳出现、收起的快慢：只改表单里的选择，随“保存设置”生效
 const PACES: Pace[] = ['fast', 'normal', 'slow'];
-const PACE_HELP: Record<'lineAppear' | 'lineLeave', Record<Pace, string>> = {
-  lineAppear: { fast: '鼠标碰到边缘停 0.1 秒就放下', normal: '鼠标碰到边缘停 0.2 秒放下', slow: '停 0.5 秒才放下，鼠标划过边缘不放下' },
-  lineLeave: { fast: '鼠标离开 0.25 秒就收起', normal: '鼠标离开 0.35 秒收起', slow: '鼠标离开 0.8 秒才收起' },
-};
 const draftPace: Record<'lineAppear' | 'lineLeave', Pace> = { lineAppear: 'normal', lineLeave: 'normal' };
 const paceSegs = [...document.querySelectorAll<HTMLElement>('[data-pace-seg]')];
 function paintPace() {
+  const PACE_HELP: Record<'lineAppear' | 'lineLeave', Record<Pace, string>> = {
+    lineAppear: { fast: '鼠标碰到边缘停 0.1 秒就放下', normal: '鼠标碰到边缘停 0.2 秒放下', slow: '停 0.5 秒才放下，鼠标划过边缘不放下' },
+    lineLeave: { fast: '鼠标离开 0.25 秒就收起', normal: '鼠标离开 0.35 秒收起', slow: '鼠标离开 0.8 秒才收起' },
+  };
   for (const seg of paceSegs) {
     const k = seg.id as keyof typeof draftPace;
     for (const b of seg.querySelectorAll<HTMLElement>('[data-pace]')) {
@@ -2541,7 +2558,9 @@ const healthOnIn = $<HTMLInputElement>('#healthOn'), healthRestIn = $<HTMLInputE
 const healthMin = healthMinutes(import.meta.env.MODE === 'development');
 const minuteSel = (id: string, ms: number[]) => {
   const sel = $<HTMLSelectElement>(id);
-  sel.replaceChildren(...ms.map((m) => new Option(`${m} 分钟`, String(m))));
+  const minutes = (m: number) => `${m} 分钟`;
+  sel.replaceChildren(...ms.map((m) => new Option(minutes(m), String(m))));
+  bindLocale(() => ms.forEach((m, i) => { sel.options[i].text = minutes(m); }));
   return popSel(sel);
 };
 const healthRestMinIn = minuteSel('#healthRestMin', healthMin.rest), healthAwayMinIn = minuteSel('#healthAwayMin', healthMin.away);
@@ -2612,7 +2631,7 @@ $('#mixerRecipes').addEventListener('keydown', (e) => {
 });
 // 摘要里的配方数是打开的那几个
 const paintMixerSum = () => featSummary($('#proSumMixer'), mixerOnIn.checked, mixerKey.pending, `${draftRecipes.filter((r) => r.show).length} 个配方`);
-const LINE_SIDE_NAME: Record<LineSide, string> = { top: '顶部', left: '左侧', right: '右侧' };
+const LINE_SIDE_NAME = (): Record<LineSide, string> => ({ top: '顶部', left: '左侧', right: '右侧' });
 let proPage = 'proHome';
 function proGo(id: string, focus?: HTMLElement | null, animate = true) {
   const from = proPage;
@@ -2650,7 +2669,7 @@ function dimItem(el: HTMLElement, off: boolean) {
   el.classList.toggle('line-off', off);
   el.inert = off && !el.querySelector('[id$="Hotkey"]');
 }
-function paintProHome() {
+function paintLicense() {
   const c = proCard(S.line.pro, S.line.canBuy);
   proLicEl.dataset.tone = c.tone;
   $('#proLicTitle').textContent = c.title;
@@ -2661,9 +2680,13 @@ function paintProHome() {
   proLicManage.hidden = !c.manage;
   // 有站点地址就放，授权、试用、过期都一样
   $('#proMore').hidden = !S.line.canBuy;
+}
+function paintProHome() {
+  if (isStore) storePanel?.paint();
+  else paintLicense();
   lineOnQuick.checked = draftLineEnabled;
   beltOnQuick.checked = beltOnIn.checked;
-  featSummary($('#proSumLine'), draftLineEnabled, lineKey.pending, LINE_SIDE_NAME[draftLineSide] + (draftLinePinned ? ' · 一直显示' : ''));
+  featSummary($('#proSumLine'), draftLineEnabled, lineKey.pending, LINE_SIDE_NAME()[draftLineSide] + (draftLinePinned ? ' · 一直显示' : ''));
   featSummary($('#proSumBelt'), beltOnIn.checked, beltKey.pending, beltAutoIn.value === 'auto' ? '自动开启' : '手动开启');
   mixerOnQuick.checked = mixerOnIn.checked;
   paintMixerSum();
@@ -2672,7 +2695,7 @@ function paintProHome() {
   paintMemeCaption();
   $('#proFeatMeme').classList.toggle('off', !memeOnIn.checked);
   editOnQuick.checked = editOnIn.checked;
-  featSummary($('#proSumEdit'), editOnIn.checked, editKey.pending, draftEditMode === 'ai' ? '直接用 AI' : '先在本机改');
+  featSummary($('#proSumEdit'), editOnIn.checked, editKey.pending, isStore ? '本机改字' : draftEditMode === 'ai' ? '直接用 AI' : '先在本机改');
   $('#proFeatEdit').classList.toggle('off', !editOnIn.checked);
   $('#proFeatLine').classList.toggle('off', !draftLineEnabled);
   $('#proFeatBelt').classList.toggle('off', !beltOnIn.checked);
@@ -2714,7 +2737,7 @@ const memeProvEl = $('#memeProv'), memeFmtEl = $('#memeFmt');
 const memeUrlIn = $<HTMLInputElement>('#memeBaseUrl'), memeKeyIn = $<HTMLInputElement>('#memeApiKey'), memeModelIn = $<HTMLInputElement>('#memeModel');
 const memeUrlErr = $('#memeBaseUrlErr'), memeResult = $('#memeTestResult'), memeTestBtn = $<HTMLButtonElement>('#memeTestBtn'), memeImg = $<HTMLImageElement>('#memeTestImg');
 let memeProvider = 'openai', memeFormat: MemeFormat = 'openai';
-const paintMemeSum = () => featSummary($('#proSumMeme'), memeOnIn.checked, memeKey.pending, memeModelIn.value.trim() ? memeModelIn.value.trim() : '生图接口未配置');
+const paintMemeSum = () => featSummary($('#proSumMeme'), memeOnIn.checked, memeKey.pending, isStore ? '本机制作' : memeModelIn.value.trim() ? memeModelIn.value.trim() : '生图接口未配置');
 memeProvEl.replaceChildren(...[...MEME_PRESETS.map((p) => [p.key, p.label]), ['custom', '自定义']].map(([k, t]) => {
   const b = document.createElement('button');
   b.type = 'button';
@@ -2868,25 +2891,27 @@ editClearBtn.addEventListener('click', () => void (async () => {
   if (err) paintEditClearErr(`没清成：${err.message}`);
   else if (left === null) editRecentEl.textContent = '已清空';
 })());
-proLicCode.addEventListener('click', () => proGo('proLicPage', proCodeIn));
-proLicManage.addEventListener('click', () => proGo('proLicPage'));
-proLicBuy.addEventListener('click', () => void proBuy().catch((err: AppError) => {
-  proGo('proLicPage', null);
-  paintProErr(err.message);
-}));
-$('#proMore').addEventListener('click', () => void proSite().catch((err: AppError) => toast(err.message, { icon: 'x' })));
-// 续费：后端带上存着的授权码打开购买页。出错写在授权页：已授权时输入框藏着，写在停用按钮下面
-proLicRenew.addEventListener('click', () => void proRenew().catch((err: AppError) => {
-  proGo('proLicPage', null);
-  (S.line.pro.state === 'licensed' ? paintProOffErr : paintProErr)(err.message);
-}));
-// 在输入框里按 Enter 是激活，不是保存设置
-proCodeIn.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' || e.isComposing) return;
-  e.preventDefault();
-  activatePro();
-});
-proCodeIn.addEventListener('input', () => paintProErr());
+if (!isMas) {
+  proLicCode.addEventListener('click', () => proGo('proLicPage', proCodeIn));
+  proLicManage.addEventListener('click', () => proGo('proLicPage'));
+  proLicBuy.addEventListener('click', () => void proBuy().catch((err: AppError) => {
+    proGo('proLicPage', null);
+    paintProErr(err.message);
+  }));
+  $('#proMore').addEventListener('click', () => void proSite().catch((err: AppError) => toast(err.message, { icon: 'x' })));
+  // 续费：后端带上存着的授权码打开购买页。出错写在授权页：已授权时输入框藏着，写在停用按钮下面
+  proLicRenew.addEventListener('click', () => void proRenew().catch((err: AppError) => {
+    proGo('proLicPage', null);
+    (S.line.pro.state === 'licensed' ? paintProOffErr : paintProErr)(err.message);
+  }));
+  // 在输入框里按 Enter 是激活，不是保存设置
+  proCodeIn.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    activatePro();
+  });
+  proCodeIn.addEventListener('input', () => paintProErr());
+}
 
 // 截图、录屏文件夹：设置里存空字符串表示默认文件夹，输入框只显示默认路径的写法。
 // 取消选择不改；选好的路径只在保存时写回。失败写在这一行下方（提示条会被设置框盖住）
@@ -2953,7 +2978,8 @@ function paintTrPack() {
   );
 }
 function paintTrEngine() {
-  $('#trEngineBox').hidden = $('#trSys').hidden = !trSupported();
+  $('#trEngineBox').hidden = isMas || !trSupported();
+  $('#trSys').hidden = !trSupported();
   for (const i of trEngineIns) i.checked = i.value === trEngine;
   setTrResult('');
   paintTrPack();
@@ -3276,17 +3302,17 @@ function openSettings() {
   if (!dlg.open) dlgReturn = document.activeElement as HTMLElement | null;
   clearNote.textContent = keptNote(memeOn());
   $('#keepHelp').textContent = keepHelp(memeOn());
-  logNote.textContent = LOG_NOTE;
-  snipNote.textContent = SNIP_NOTE;
+  logNote.textContent = logNoteText();
+  snipNote.textContent = snipNoteText();
   const hasSnip = counts(S.records, favMin()).snip > 0;
-  snipIoNote.textContent = hasSnip ? SNIP_IO_NOTE : '还没有片段可以导出';
+  snipIoNote.textContent = hasSnip ? snipIoNoteText() : '还没有片段可以导出';
   snipExportBtn.disabled = !hasSnip;
   const st = S.settings;
   draftStyle = st.panelStyle;
   paintStyle();
   pendingHotkey = st.hotkey;
   hotkeyIn.value = hotkeyLabel(st.hotkey, S.platform.os);
-  setHotkeyHelp(HOTKEY_IDLE);
+  setHotkeyHelp(hotkeyIdleText());
   shotKey.reset(st.shotHotkey);
   recKey.reset(st.recHotkey);
   trKey.reset(st.translateHotkey);
@@ -3311,10 +3337,10 @@ function openSettings() {
   memeTestBtn.disabled = false;
   paintMemeIface();
   $('#memeStats').textContent = '';
-  void memeLibraryStats().then(([n, b]) => ($('#memeStats').textContent = memeStatsText(n, b)), (e: AppError) => void info(`读取表情包库统计失败 kind=${e.kind}`));
+  if (!isFreeMas) void memeLibraryStats().then(([n, b]) => ($('#memeStats').textContent = memeStatsText(n, b)), (e: AppError) => void info(`读取表情包库统计失败 kind=${e.kind}`));
   editKey.reset(st.editHotkey);
   editOnIn.checked = st.editEnabled;
-  draftEditMode = st.editMode;
+  draftEditMode = isStore ? 'local' : st.editMode;
   for (const i of editModeEl.querySelectorAll('input')) i.checked = i.value === draftEditMode;
   paintEditClearErr();
   mixerKey.reset(st.mixerHotkey);
@@ -3325,7 +3351,7 @@ function openSettings() {
   mixerOnIn.checked = st.mixerEnabled;
   draftRecipes = st.mixerRecipes;
   recipes.reset();
-  if (S.line.available && !mixerDefs.length)
+  if (!isMas && S.line.available && !mixerDefs.length)
     void mixerDefaults().then((d) => {
       mixerDefs.push(...d);
       recipes.render();
@@ -3354,7 +3380,8 @@ function openSettings() {
   proGo('proHome', null, false);
   paintProHome();
   // 试用可能在面板开着时到期（没有广播），打开设置时重新取一次
-  if (S.line.available)
+  if (isStore && S.line.available) void storePanel?.refresh();
+  if (!isMas && S.line.available)
     void proStatus().then((p) => {
       S.line.pro = p;
       paintProStatus();
@@ -3376,11 +3403,11 @@ function openSettings() {
     if (h.pins) pinsKey.setHelp(taken('贴图'), true);
     if (h.line && S.line.available) lineKey.setHelp(taken('便签'), true);
     if (h.belt && S.line.available) beltKey.setHelp(taken('传送带'), true);
-    if (h.mixer && S.line.available) mixerKey.setHelp(taken('搅拌机'), true);
+    if (!isMas && h.mixer && S.line.available) mixerKey.setHelp(taken('搅拌机'), true);
     if (h.meme && S.line.available) memeKey.setHelp(taken('表情包'), true);
     if (h.edit && S.line.edit) editKey.setHelp(taken('改字'), true);
     if (h.snippets) snippetKey.setHelp(taken('片段'), true);
-    if (h.snippetsPerm) snippetKey.setHelp(DOUBLE_PERM, true);
+    if (h.snippetsPerm) snippetKey.setHelp(doublePermText(), true);
   }, (e: AppError) => void info(`读取快捷键状态失败 kind=${e.kind}`));
   shotDir.pending = st.shotDir;
   shotDir.paint();
@@ -3416,10 +3443,10 @@ function openSettings() {
   );
   sensitiveIn.checked = st.skipSensitive;
   moveTopIn.checked = st.moveToTop;
-  autostartIn.checked = st.launchAtLogin;
-  updCheckIn.checked = st.updateCheck;
+  autostartIn.checked = !isMas && st.launchAtLogin;
+  updCheckIn.checked = !isMas && st.updateCheck;
   // 官方构建总有这一行，按钮打开更新窗口；源码构建本次运行发现了新版本才有，按钮打开 Release 页（M28 规则 4、8）
-  void updateAvailable().then((u) => {
+  if (!isMas) void updateAvailable().then((u) => {
     updRow.hidden = !u;
     if (!u) return;
     updVer.textContent = u.version ? `新版本 ${u.version}` : '检查更新';
@@ -3479,7 +3506,7 @@ dlg.addEventListener('click', (e) => {
   if ((e.target as Element).closest('[data-close]') || (e.target === dlg && downOnBackdrop)) closeSettings();
 });
 hotkeyIn.addEventListener('focus', () => setHotkeyHelp('请按下组合键，至少包含一个修饰键…'));
-hotkeyIn.addEventListener('blur', () => setHotkeyHelp(HOTKEY_IDLE));
+hotkeyIn.addEventListener('blur', () => setHotkeyHelp(hotkeyIdleText()));
 recordKeys(hotkeyIn, setHotkeyHelp, recordHotkey);
 function recordHotkey(h: string) {
   pendingHotkey = h;
@@ -3505,9 +3532,9 @@ async function submitSettings() {
   frequentIn.setAttribute('aria-invalid', String(frequent === null));
   paintStErr();
   // 接口地址不论默认用哪种都校验：“AI 翻译”一组常驻显示（M26 规则 6）
-  const urlErr = baseUrlError(trBaseIn.value);
+  const urlErr = isMas ? null : baseUrlError(trBaseIn.value);
   paintTrUrlErr(urlErr);
-  const memeUrlBad = baseUrlError(memeUrlIn.value);
+  const memeUrlBad = isMas ? null : baseUrlError(memeUrlIn.value);
   paintMemeUrlErr(memeUrlBad);
   // 切到第一个出错的标签（按标签顺序），聚焦其中出错的控件
   if (limit === null || frequent === null || urlErr || memeUrlBad) return showStControl(stPanes.map((p) => p.querySelector<HTMLElement>('[aria-invalid="true"]')).find(Boolean)!);
@@ -3536,8 +3563,9 @@ async function submitSettings() {
   try {
     // 设置开着时试用可能到期：保存前再取一次 Pro 状态，到期了锁住选择器，样式不改，其余照常保存
     let styleKept = false;
-    if (S.line.available) {
-      S.line.pro = await proStatus().catch(() => S.line.pro);
+    if (!isFreeMas && S.line.available) {
+      if (isStore) await storePanel?.refresh();
+      else S.line.pro = await proStatus().catch(() => S.line.pro);
       paintProStatus();
       const old = S.settings.lineStyle;
       if (lineLocked() && (Object.keys(old) as (keyof LineStyle)[]).some((k) => s.lineStyle[k] !== old[k])) {
@@ -3569,12 +3597,12 @@ async function submitSettings() {
     const needPerm = isDoubleTap(s.snippetHotkey) && !(await accessibilityGranted().catch(() => true));
     closeSettings();
     if (styleChanged) applyStyle(s.panelStyle);
-    if (needPerm) toast(`设置已保存；${DOUBLE_PERM}`, { action: { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message)) } });
-    else toast(styleKept ? '设置已保存；试用已结束，晾衣绳样式没有改' : '设置已保存');
+    if (needPerm) toast(`设置已保存；${doublePermText()}`, { action: { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message)) } });
+    else toast(styleKept ? (isStore ? '设置已保存，晾衣绳样式需解锁 Pro 才能更改' : '设置已保存；试用已结束，晾衣绳样式没有改') : '设置已保存');
   } catch (e) {
     const err = e as AppError;
     // 快捷键被占用或校验不过（与唤起相同等）写在对应录制框下方；先聚焦再写错误：focus 处理器会改帮助文字
-    const at = errorControl(err.kind, err.message);
+    const at = errorControl(err.kind, err.reason);
     if (at === 'hotkey') {
       showStControl(hotkeyIn);
       setHotkeyHelp(err.message, true);
@@ -3597,7 +3625,7 @@ const snipDlg = $<HTMLDialogElement>('#snippet'), snipNameIn = $<HTMLInputElemen
 const snipNameErr = $('#snipNameErr'), snipTextErr = $('#snipTextErr'), snipTextField = $('#snipTextField'), snipNote = $('#snipNote');
 const snipKwIn = $<HTMLInputElement>('#snipKw'), snipKwErr = $('#snipKwErr'), snipKwHelp = $('#snipKwHelp');
 const snipAutoIn = $<HTMLInputElement>('#snipAuto'), snipAutoNote = $('#snipAutoNote'), snipAutoRow = $('#snipAutoRow');
-const SNIP_NOTE = snipNote.textContent!;
+const snipNoteText = () => '搜索名字或关键词就能粘贴出对应的内容；改名、改内容与删除在面板的“片段”分类里';
 // text：打开时的内容，提交时没改就不发（改内容会重新识别类型并清掉链接标题）
 let snipFor: { mode: SnipMode; id: number | null; text: string } = { mode: 'new', id: null, text: '' };
 let snipReturn: HTMLElement | null = null, snipTimer = 0, snipSaving = false, snipOverSettings = false;
@@ -3760,9 +3788,9 @@ async function submitSnippet() {
       }
     }
   } catch (e) {
-    // 后端再校验一遍：写在对应控件下方，其余错误走提示条。先认关键词再认自动展开（重名的提示里带着别的片段名字，什么字都可能有）
+    // 后端再校验一遍：写在对应控件下方，其余错误走提示条。由后端标识具体字段，避免从翻译后的文案猜测
     const err = e as AppError, m = err.message;
-    const at = m.startsWith('关键词') ? 'kw' : m.includes('自动展开') ? 'auto' : m.includes('名字') ? 'name' : m.includes('内容') ? 'text' : null;
+    const at = err.reason;
     if (at === 'auto') {
       snipAutoNote.className = 'err';
       snipAutoNote.textContent = m;
@@ -3790,7 +3818,7 @@ async function submitSnippet() {
 $('#stNewSnip').addEventListener('click', () => void openSnippet('new', undefined, 'settings'));
 // 片段备份（M25 规则 11）：系统的保存 / 打开窗口会抢走面板的焦点，期间失焦不隐藏（同选文件夹）；结果写在这一行里
 const snipIoNote = $('#snipIoNote'), snipExportBtn = $<HTMLButtonElement>('#snipExportBtn');
-const SNIP_IO_NOTE = snipIoNote.textContent!;
+const snipIoNoteText = () => '导出成一个文件，换电脑或重装后导入；也能导入 Alfred 的片段';
 function snipIo(run: () => Promise<string | null>) {
   picking = true;
   syncDialogOpen();
@@ -3972,10 +4000,10 @@ function paintOb() {
   obDlg.querySelectorAll<HTMLElement>('[data-step]').forEach((el) => (el.hidden = el.dataset.step !== step));
   obDots.querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', obSteps[i] === step));
   obDots.setAttribute('aria-label', `第 ${obSteps.indexOf(step) + 1} 步，共 ${obSteps.length} 步`);
-  obNext.textContent = last ? '完成' : '下一步';
-  obNext.disabled = !last && !obOk;
+  obNext.textContent = step === 'privacy' ? '同意并继续' : last ? '完成' : '下一步';
+  obNext.disabled = step !== 'privacy' && !last && !obOk;
   obSkip.hidden = last;
-  obSkip.textContent = step === 'hotkey' ? '跳过这一步' : '跳过';
+  obSkip.textContent = step === 'privacy' ? '不同意并退出' : step === 'hotkey' ? '跳过这一步' : '跳过';
   paintObOk(false);
   clearInterval(obPoll);
   if (step === 'accessibility' && !obOk) {
@@ -3986,12 +4014,12 @@ function paintOb() {
   (step === 'accessibility' && !obOk ? $('#obGrant') : obNext.disabled ? obDlg : obNext).focus();
 }
 function startOnboarding() {
-  obSteps = onboardSteps(S.platform.os);
+  obSteps = onboardSteps(S.platform.os, isMas);
   obStep = obSteps[0];
   obOk = false;
   obDots.innerHTML = obSteps.map(() => '<i></i>').join('');
   $('#obKey').textContent = hotkeyLabel(S.settings.hotkey, S.platform.os);
-  obAuto.checked = S.settings.launchAtLogin;
+  obAuto.checked = !isMas && S.settings.launchAtLogin;
 }
 function openOnboard() {
   if (!obStep || obDlg.classList.contains('is-shown')) return;
@@ -4007,28 +4035,41 @@ function openOnboard() {
 function obAdvance(skip: boolean) {
   // 结束后的 150ms 收起途中还能点到按钮
   if (!obStep) return;
+  if (obStep === 'privacy' && skip) return void finishOnboard();
   const n = nextStep(obSteps, obStep);
   if (!n) return void finishOnboard();
-  if (!skip && !obOk) return;
+  if (obStep !== 'privacy' && !skip && !obOk) return;
   obStep = n;
   obOk = false;
   paintOb();
 }
 async function finishOnboard() {
   if (!obStep) return;
+  if (isMas) {
+    const agreed = obStep !== 'privacy';
+    try {
+      await finishOnboarding(agreed);
+    } catch (e) {
+      toast((e as AppError).message);
+      return;
+    }
+    if (!agreed) return;
+  }
   obStep = null;
   clearInterval(obPoll);
   obDlg.classList.remove('is-shown');
   clearTimeout(obTimer);
   obTimer = window.setTimeout(() => obDlg.close(), reduced.matches ? 0 : 150);
-  const s = { ...S.settings, launchAtLogin: obAuto.checked };
-  try {
-    await saveSettings(s);
-    S.settings = s;
-  } catch (e) {
-    void info(`引导：保存开机启动失败 kind=${(e as AppError).kind}`);
+  if (!isMas) {
+    const s = { ...S.settings, launchAtLogin: obAuto.checked };
+    try {
+      await saveSettings(s);
+      S.settings = s;
+    } catch (e) {
+      void info(`引导：保存开机启动失败 kind=${(e as AppError).kind}`);
+    }
   }
-  await finishOnboarding().catch((e: AppError) => void info(`引导：结束引导失败 kind=${e.kind}`));
+  if (!isMas) await finishOnboarding().catch((e: AppError) => void info(`引导：结束引导失败 kind=${e.kind}`));
 }
 obDlg.addEventListener('close', () => {
   if (obDlg.open) return;
@@ -4295,12 +4336,16 @@ await onSettingsChanged((s) => {
   S.settings = s;
 });
 // 托盘“设置…”：后端已先唤起面板
+if (isStore) {
+  const mod = await Object.values(storeMods)[0]();
+  storePanel = await mod.mountStore({ api: storeApi, current: () => S.line.pro, update: setPro, confirm });
+}
 // 晾衣绳“试用已结束”提示条上的“输入授权码”：载荷 pro，切到“Pro”标签
 // 设置已开着也切过去，并聚焦授权码输入框
 // 搅拌机 ⋯ 菜单的“编辑配方…”（mixer）、存成配方后的“改名字”（mixer:<名字>）：进 Pro → 搅拌机页，后者展开那个配方
 await onOpenSettings((tab) => {
   if (tab === 'translate') return openTrSettings();
-  if (tab?.startsWith('mixer') && S.line.available) {
+  if (!isMas && tab?.startsWith('mixer') && S.line.available) {
     openSettingsAt('st-tab-pro');
     if (!dlg.open) return;
     selectStTab(stTabs.findIndex((t) => t.id === 'st-tab-pro'), false);
@@ -4313,20 +4358,25 @@ await onOpenSettings((tab) => {
     openSettingsAt('st-tab-pro');
     if (!dlg.open) return;
     selectStTab(stTabs.findIndex((t) => t.id === 'st-tab-pro'), false);
-    return memeOnIn.checked ? proGo('proMemePage') : goImageApi();
+    return isStore || memeOnIn.checked ? proGo('proMemePage') : goImageApi();
   }
   // 托盘“改字设置…”、改字窗口里的“去设置”
   if (tab === 'edit' && S.line.edit) return goEditSettings();
   if (tab !== 'pro' || !S.line.available) return openSettings();
   openSettingsAt('st-tab-pro');
+  if (isStore) {
+    selectStTab(stTabs.findIndex((t) => t.id === 'st-tab-pro'), false);
+    proGo('proHome', null);
+    return storePanel?.focus();
+  }
   showStControl(proActField.hidden ? proOffBtn : proCodeIn);
 });
 // 官网付款成功页用 xpaste://activate?code=… 拉起：后端已唤起面板
-await onProLink(activateFromLink);
+if (!isMas) await onProLink(activateFromLink);
 // 设置对话框开着时提示条被它盖住，结果同样写进“历史记录”行内：先切到“记录”标签，
 // 如同点了行内的“清空历史…”（确认框关闭后焦点回到这个按钮）
 // 制作窗口里点了“存进表情包”（M33 规则 10）：后端已关掉窗口、唤起面板；切到“表情包”分类，选中刚存的
-await onMemeReveal((id) => {
+if (!isFreeMas) await onMemeReveal((id) => {
   if (!memeOn()) return;
   S.memeSrc = 'all';
   // 防御：存进表情包的成品没有套编号，这里总是收回；万一刚存的在一套里，摊开它才选得中
@@ -4338,14 +4388,14 @@ await onMemeReveal((id) => {
 // AI 任务：先订阅后端发来的整份列表，再取一次当前的；事件先到过就丢掉取回的快照（它可能更旧）。
 // Pro 不可用时取不到，不显示任务格（官网演示里没有这个命令，取回空）
 let tasksHeard = false;
-await onMemeTasks((ts) => {
+if (!isMas) await onMemeTasks((ts) => {
   tasksHeard = true;
   setMemeTasks(ts);
 });
-void memeTasks().then((ts) => tasksHeard || setMemeTasks(ts ?? []), () => {});
+if (!isMas) void memeTasks().then((ts) => tasksHeard || setMemeTasks(ts ?? []), () => {});
 // 制作窗口关掉、后端已唤起面板：返回面板时分类不动、选回原来那一条，留了草稿提示一句；
 // 贴过去没成（没有辅助功能权限等）时照面板粘贴的降级提示
-await onMemeBack(({ draft, reason }) => {
+if (!isFreeMas) await onMemeBack(({ draft, reason }) => {
   const id = selBeforeShown;
   // 原来选中的在收回去的一套里：摊开它才选得回
   const set = id === null ? null : (S.records.get(id)?.meme?.set ?? null);
@@ -4364,7 +4414,7 @@ await onMemeBack(({ draft, reason }) => {
   } else if (draft) toast('刚才的改动留成了草稿，下次空白打开能接着做');
 });
 // 改字关着时从系统的“打开方式”进来：后端已唤起面板
-await onTeOff(() => toast('改字没有开启', { icon: 'editText', action: { label: '去设置', run: goEditSettings } }));
+if (!isFreeMas) await onTeOff(() => toast('改字没有开启', { icon: 'editText', action: { label: '去设置', run: goEditSettings } }));
 await onConfirmClear(() => {
   if (dlg.open) showStControl($('#clearBtn'));
   void confirmClear().then((m) => m && dlg.open && (clearNote.textContent = m));
@@ -4432,7 +4482,7 @@ await onHotkeyPressed((role) => {
 });
 // 面板可见时按了便签快捷键（后端只发给面板）：焦点在便签录制框里就写入，在别的录制框里提示冲突，
 // 否则挂选中的那条（没有选中挂最新一条）
-await onLineHangSelected(() => {
+if (!isFreeMas) await onLineHangSelected(() => {
   // 同 onHotkeyPressed：便签快捷键被自己的全局注册拦下，也算收到了主键
   hotkeyGot = true;
   if (hkOn(lineKey.input)) return lineKey.record(S.settings.lineHotkey);
@@ -4442,7 +4492,7 @@ await onLineHangSelected(() => {
   hangRecord(S.sel);
 });
 // 面板可见时按了传送带的“放上”快捷键：焦点在传送带快捷键录制框里就写入，否则放选中的（或多选的）
-await onBeltPutSelected(() => {
+if (!isFreeMas) await onBeltPutSelected(() => {
   hotkeyGot = true;
   if (hkOn(beltKey.input)) return beltKey.record(S.settings.beltHotkey);
   if (hkOn(hotkeyIn)) return setHotkeyHelp('不能与传送带快捷键相同', true);
@@ -4451,7 +4501,7 @@ await onBeltPutSelected(() => {
   putOnBelt(S.sel);
 });
 // 面板可见时按了搅拌机快捷键：同传送带，焦点在它的录制框里就写入，否则放选中的（或多选的）进杯子
-await onMixerPutSelected(() => {
+if (!isMas) await onMixerPutSelected(() => {
   hotkeyGot = true;
   if (hkOn(mixerKey.input)) return mixerKey.record(S.settings.mixerHotkey);
   if (hkOn(hotkeyIn)) return setHotkeyHelp('不能与搅拌机快捷键相同', true);
@@ -4460,7 +4510,7 @@ await onMixerPutSelected(() => {
   putInMixer(S.sel);
 });
 // 便签或 Pro 状态变了：重画已挂刻线，设置开着时“Pro”状态行跟着变
-await onLineChanged((v) => {
+if (!isFreeMas) await onLineChanged((v) => {
   S.line = v;
   paintRows();
   paintProStatus();
@@ -4469,6 +4519,69 @@ await onLineChanged((v) => {
 
 // 页面重载时对话框都已关闭：先复位后端标志（重载前若有对话框开着，它会停在 true；读取失败也照样复位）
 syncDialogOpen();
+if (isMas) {
+  const picker = $<HTMLSelectElement>('#uiLanguage');
+  $('#languageRow').hidden = false;
+  picker.value = language;
+  popSelect(picker, dlg);
+  let pending = Promise.resolve();
+  function syncLanguage() {
+    // 按选择顺序同步原生菜单，避免旧请求覆盖较新的选择。
+    const next = languageOf(picker.value);
+    pending = pending.then(async () => {
+      try {
+        await setUiLanguage(next);
+        if (language !== next) {
+          try {
+            rememberLanguage(next);
+          } catch (error) {
+            await setUiLanguage(language);
+            throw error;
+          }
+        }
+        picker.value = language;
+      } catch {
+        picker.value = language;
+        toast('无法保存界面语言');
+      }
+    });
+  }
+  picker.addEventListener('change', syncLanguage);
+  window.addEventListener('languagechange', () => { if (language === 'system') syncLanguage(); });
+  syncLanguage();
+  window.addEventListener('xpaste-language-changed', () => {
+    picker.value = language;
+    if (!S.settings.hotkey) return;
+    paintSearchMode();
+    renderTabs(true);
+    renderList();
+    renderPreview();
+    renderSpectrum();
+    paintPause();
+    if (!dlg.open) return;
+    selectStTab(stTab);
+    paintTheme(true);
+    paintStyle();
+    paintPace();
+    $('#fileTextHelp').textContent = fileTextHelp(S.platform.os);
+    pollOcr();
+    if (!hotkeyHelp.classList.contains('err')) setHotkeyHelp(hotkeyIdleText());
+    paintProHome();
+    paintHealth();
+    paintAutoHelp();
+    if (S.line.available) paintLineSide();
+    paintTrEngine();
+    paintTrPack();
+    shotDir.paint();
+    recDir.paint();
+    clearNote.textContent = keptNote(memeOn());
+    $('#keepHelp').textContent = keepHelp(memeOn());
+    logNote.textContent = logNoteText();
+    snipNote.textContent = snipNoteText();
+    snipIoNote.textContent = snipExportBtn.disabled ? '还没有片段可以导出' : snipIoNoteText();
+    void paintPerm();
+  });
+}
 const b = await bootstrap().catch((e: AppError) => {
   // 之后的每次 renderList 都显示这条，不被空列表文案覆盖
   bootError = e?.message || String(e);
@@ -4483,7 +4596,7 @@ paintSpCollapsed(b.settings.spectrumCollapsed);
 S.platform = b.platform;
 S.paused = b.paused;
 // 订阅后到达的 line-changed 比快照新，快照不覆盖它
-if (!S.line.available) S.line = b.line;
+if (!isFreeMas && !S.line.available) S.line = b.line;
 $('#st-tab-pro').hidden = $('#st-pro').hidden = !S.line.available;
 // 改字还没在这一端发布的正式构建：设置页没有改字一行
 $('#proFeatEdit').hidden = !S.line.edit;
@@ -4661,7 +4774,7 @@ function putOnBelt(id: number | null, multi = [...S.multi]) {
 }
 // 搅拌机在这个构建里、且用户开着：行上才有放进杯子的按钮
 function mixerOn() {
-  return S.line.available && S.settings.mixerEnabled;
+  return !isMas && S.line.available && S.settings.mixerEnabled;
 }
 // 放进搅拌机：同 putOnBelt；放不下的由搅拌机自己提示，搅拌机没开就顺便打开
 function putInMixer(id: number | null, multi = [...S.multi]) {
@@ -4907,7 +5020,7 @@ trBtn.addEventListener('click', () => S.sel !== null && doTranslate(S.sel));
 // 设置对话框留在确认框下面；列表与频谱由 records-removed 刷新
 $('#clearBtn').addEventListener('click', () => void confirmClear().then((m) => m && (clearNote.textContent = m)));
 // 成功时后端已在访达 / 资源管理器里选中文件，面板随之失焦隐藏；结果仍写进行内，下次打开设置时复原
-updBtn.addEventListener('click', () => void (updUrl ? openUrl(updUrl) : updateOpen()).catch((err: AppError) => toast(err.message)));
+if (!isMas) updBtn.addEventListener('click', () => void (updUrl ? openUrl(updUrl) : updateOpen()).catch((err: AppError) => toast(err.message)));
 $('#logBtn').addEventListener('click', () => void exportLogs().then(
   (name) => (logNote.textContent = `已导出到“下载”文件夹：${name}`),
   (e) => (logNote.textContent = `导出失败：${(e as AppError).message}`),
@@ -5014,7 +5127,7 @@ pbody.addEventListener('click', (e) => {
   if (rv) {
     const f = S.detail?.files[Number(rv.dataset.reveal)];
     // 后端的 fileMissing 文案是“无法粘贴”，这里按 kind 给自己的文案
-    if (f) revealFile(f.path).catch((err: AppError) => toast(err.kind === 'fileMissing' ? MISSING : err.message));
+    if (f) revealFile(f.path).catch((err: AppError) => toast(err.kind === 'fileMissing' ? missingText() : err.message));
     return;
   }
   const qb = t.closest<HTMLElement>('[data-qr]');
@@ -5136,7 +5249,7 @@ for (const a of document.getAnimations()) if (a instanceof CSSTransition) a.fini
 // 用户看到的第一帧就是完整列表，不会先空白再出现
 void frontendReady().catch((e: AppError) => info(`frontend_ready 失败：${e?.message || e}`));
 // 应用是被激活链接拉起来的：那时面板还没订阅事件，这里补取一次
-activateFromLink();
+if (!isMas) activateFromLink();
 void document.fonts?.ready.then(() => {
   renderTabs(true);
   moveInd({ instant: true });

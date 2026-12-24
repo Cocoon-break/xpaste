@@ -51,19 +51,17 @@ test('其他键不处理', () => {
 test('保存失败的快捷键错误落到对应录制框（出错标签跟着控件走）', () => {
   assert.equal(errorControl('hotkeyTaken', '该快捷键已被其他应用占用，请换一个'), 'hotkey');
   assert.equal(errorControl('shotHotkeyTaken', '截图快捷键已被其他应用占用，请换一个'), 'shotHotkey');
-  assert.equal(errorControl('invalidSettings', '截图快捷键不能与唤起快捷键相同'), 'shotHotkey');
+  assert.equal(errorControl('invalidSettings', 'shotHotkey'), 'shotHotkey');
   assert.equal(errorControl('recHotkeyTaken', '录屏快捷键已被其他应用占用，请换一个'), 'recHotkey');
-  assert.equal(errorControl('invalidSettings', '录屏快捷键不能与截图快捷键相同'), 'recHotkey');
-  assert.equal(errorControl('invalidSettings', '录屏快捷键至少需要包含 Mod 或 Alt'), 'recHotkey');
+  assert.equal(errorControl('invalidSettings', 'recHotkey'), 'recHotkey');
   assert.equal(errorControl('translateHotkeyTaken', '翻译快捷键已被其他应用占用，请换一个'), 'trHotkey');
   assert.equal(errorControl('mixerHotkeyTaken', '搅拌机快捷键已被其他应用占用，请换一个'), 'mixerHotkey');
-  assert.equal(errorControl('invalidSettings', '搅拌机快捷键不能与传送带快捷键相同'), 'mixerHotkey');
-  assert.equal(errorControl('invalidSettings', '翻译快捷键不能与录屏快捷键相同'), 'trHotkey');
-  assert.equal(errorControl('invalidSettings', '翻译快捷键至少需要包含 Mod 或 Alt'), 'trHotkey');
+  assert.equal(errorControl('invalidSettings', 'mixerHotkey'), 'mixerHotkey');
+  assert.equal(errorControl('invalidSettings', 'trHotkey'), 'trHotkey');
   assert.equal(errorControl('lineHotkeyTaken', '便签快捷键已被其他应用占用，请换一个'), 'lineHotkey');
-  assert.equal(errorControl('invalidSettings', '便签快捷键不能与唤起快捷键相同'), 'lineHotkey');
+  assert.equal(errorControl('invalidSettings', 'lineHotkey'), 'lineHotkey');
   assert.equal(errorControl('pinsHotkeyTaken', '贴图快捷键已被其他应用占用，请换一个'), 'pinsHotkey');
-  assert.equal(errorControl('invalidSettings', '贴图快捷键不能与翻译快捷键相同'), 'pinsHotkey');
+  assert.equal(errorControl('invalidSettings', 'pinsHotkey'), 'pinsHotkey');
   // 其余错误走提示条
   assert.equal(errorControl('invalidSettings', '请输入 2 到 99 之间的整数'), null);
   assert.equal(errorControl('internal', '录屏快捷键'), null);
@@ -71,14 +69,12 @@ test('保存失败的快捷键错误落到对应录制框（出错标签跟着�
 
 test('errorControl：传送带快捷键冲突', () => {
   assert.equal(errorControl('beltHotkeyTaken', '传送带快捷键已被其他应用占用，请换一个'), 'beltHotkey');
-  assert.equal(errorControl('invalidSettings', '退回快捷键至少需要包含 Mod 或 Alt'), 'beltBackHotkey');
-  assert.equal(errorControl('invalidSettings', '退回快捷键不能与传送带快捷键相同'), 'beltBackHotkey');
+  assert.equal(errorControl('invalidSettings', 'beltBackHotkey'), 'beltBackHotkey');
 });
 
 test('errorControl：改字快捷键冲突', () => {
   assert.equal(errorControl('editHotkeyTaken', '改字快捷键已被其他应用占用，请换一个'), 'editHotkey');
-  assert.equal(errorControl('invalidSettings', '改字快捷键不能与表情包快捷键相同'), 'editHotkey');
-  assert.equal(errorControl('invalidSettings', '改字快捷键至少需要包含 Mod 或 Alt'), 'editHotkey');
+  assert.equal(errorControl('invalidSettings', 'editHotkey'), 'editHotkey');
   assert.equal(errorControl('invalidSettings', '改字方式只能是先在本机改或直接用 AI'), null);
 });
 
@@ -121,8 +117,7 @@ test('清空“最近改过”之前先确认', () => {
 
 test('片段快捷键错误定位', () => {
   assert.equal(errorControl('snippetHotkeyTaken', ''), 'snippetHotkey');
-  assert.equal(errorControl('invalidSettings', '片段快捷键不能与唤起快捷键相同'), 'snippetHotkey');
-  assert.equal(errorControl('invalidSettings', '片段快捷键至少需要包含 Mod 或 Alt'), 'snippetHotkey');
+  assert.equal(errorControl('invalidSettings', 'snippetHotkey'), 'snippetHotkey');
 });
 
 test('“健康”标签在“翻译”后面、“Pro”前面，控件齐全', () => {

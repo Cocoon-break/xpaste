@@ -246,7 +246,10 @@ fn launch(
     // 遮罩已撤下，此后的失败都要通知，不能静默（M24 规则 9）；io::Error 的描述不带路径
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log::warn!("rec 创建录屏文件夹失败：{e}");
-        notify(app, "录屏失败");
+        notify(
+            app,
+            crate::locale::text("录屏失败", "Screen recording failed."),
+        );
         return Err(e.into());
     }
     let stamp = xpaste_core::capture::local_stamp(crate::clock::now_ms());
@@ -284,7 +287,10 @@ fn launch(
             log::warn!("rec 开始失败：{e}");
             frame_out(app);
             hide_frame_after_fade(app, Instant::now());
-            notify(app, "录屏失败");
+            notify(
+                app,
+                crate::locale::text("录屏失败", "Screen recording failed."),
+            );
             return Err(AppError::Invalid("录屏失败".into()));
         }
     };
@@ -324,7 +330,13 @@ fn microphone_allowed(app: &AppHandle) -> bool {
     };
     if !ok {
         log::info!("rec 麦克风权限未开启，本次不录麦克风");
-        notify(app, "麦克风权限未开启，本次录屏没有麦克风声音");
+        notify(
+            app,
+            crate::locale::text(
+                "麦克风权限未开启，本次录屏没有麦克风声音",
+                "Microphone access is off. This recording will not include your voice.",
+            ),
+        );
     }
     ok
 }
@@ -390,6 +402,7 @@ pub fn hold_exit(app: &AppHandle) -> bool {
 
 /// 装好更新后重启（M28）。tauri 对重启请求不理 `prevent_exit`，录制中直接 `request_restart` 会丢掉没写完的文件：
 /// 录制中同 `hold_exit` 先停止、写完文件，等完再重启；那次重启请求不再拦（`EXIT_DEFERRED`），照常存贴图。
+#[cfg(feature = "direct")]
 pub fn restart(app: &AppHandle) {
     if !finish_then(app, AppHandle::request_restart) {
         app.request_restart();
@@ -457,7 +470,15 @@ fn wrap_up(app: &AppHandle, (recorder, path, copy): Taken<Recorder>, interrupted
     };
     // 中断多半是显示器拔掉了，边框所在的屏可能已经不在：同失败一样另发系统通知
     let ok = !interrupted && notice != "录屏失败";
-    frame_result(app, &notice, ok);
+    frame_result(
+        app,
+        if notice == "录屏失败" {
+            crate::locale::text("录屏失败", "Screen recording failed.")
+        } else {
+            &notice
+        },
+        ok,
+    );
 }
 
 /// 文件引用写剪切板，不标记为自身写入：监听器照常把它作为视频记录入库（M01 规则 5 的例外，同截图复制）。
@@ -664,19 +685,34 @@ pub fn tray_title(elapsed: Duration) -> String {
 pub fn outcome_notice(outcome: &RecordOutcome, copied: bool, interrupted: bool) -> String {
     let RecordOutcome::Saved { duration_ms, .. } = *outcome else {
         return if interrupted {
-            "录屏中断，没有录到画面"
+            crate::locale::text(
+                "录屏中断，没有录到画面",
+                "Screen recording stopped before any video was captured.",
+            )
         } else {
-            "录屏太短，没有保存"
+            crate::locale::text("录屏太短，没有保存", "The recording was too short to save.")
         }
         .into();
     };
     let t = clock(Duration::from_millis(duration_ms));
     if interrupted {
-        format!("录屏中断，已保存录到的部分 · {t}")
+        format!(
+            "{} · {t}",
+            crate::locale::text(
+                "录屏中断，已保存录到的部分",
+                "Recording interrupted. Saved the captured portion"
+            )
+        )
     } else if copied {
-        format!("录屏已保存并复制 · {t}")
+        format!(
+            "{} · {t}",
+            crate::locale::text("录屏已保存并复制", "Recording saved and copied")
+        )
     } else {
-        format!("录屏已保存 · {t}")
+        format!(
+            "{} · {t}",
+            crate::locale::text("录屏已保存", "Recording saved")
+        )
     }
 }
 
@@ -708,11 +744,14 @@ mod tests {
         );
         assert_eq!(
             outcome_notice(&RecordOutcome::Empty, true, false),
-            "录屏太短，没有保存"
+            crate::locale::text("录屏太短，没有保存", "The recording was too short to save.")
         );
         assert_eq!(
             outcome_notice(&RecordOutcome::Empty, false, true),
-            "录屏中断，没有录到画面"
+            crate::locale::text(
+                "录屏中断，没有录到画面",
+                "Screen recording stopped before any video was captured."
+            )
         );
         assert_eq!(
             outcome_notice(&saved(65_000), true, true),

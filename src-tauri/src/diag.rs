@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "direct")]
 use std::time::{Duration, SystemTime};
 
 use tauri::{AppHandle, Manager};
@@ -14,6 +15,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 /// 崩溃报告只收最近 30 天的
+#[cfg(feature = "direct")]
 const CRASH_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// 导出并在文件管理器里选中，返回文件名。
@@ -24,12 +26,16 @@ pub fn export(app: &AppHandle) -> Result<String, AppError> {
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
     let path = app.path().download_dir()?.join(&name);
-    let mut files = list(
+    let files = list(
         &app.state::<AppState>().data_dir.join("logs"),
         "logs",
         |_| true,
     );
-    files.extend(crash_reports(app));
+    #[cfg(feature = "direct")]
+    let files = files
+        .into_iter()
+        .chain(crash_reports(app))
+        .collect::<Vec<_>>();
     let crashes = files.iter().filter(|f| f.0.starts_with("crash/")).count();
     let info = format!(
         "xPaste {ver}\n平台 {} {}\n系统版本 {}\n导出时间 {}\n",
@@ -58,6 +64,7 @@ fn list(dir: &Path, prefix: &str, keep: impl Fn(&str) -> bool) -> Vec<(String, P
         .collect()
 }
 
+#[cfg(feature = "direct")]
 fn recent(p: &Path) -> bool {
     fs::metadata(p)
         .and_then(|m| m.modified())
@@ -66,6 +73,7 @@ fn recent(p: &Path) -> bool {
 
 /// macOS：`~/Library/Logs/DiagnosticReports/xpaste-*.ips`（含 ObjC 异常这类 panic 钩子抓不到的崩溃）。
 #[cfg(target_os = "macos")]
+#[cfg(feature = "direct")]
 fn crash_reports(app: &AppHandle) -> Vec<(String, PathBuf)> {
     let Ok(home) = app.path().home_dir() else {
         return vec![];
@@ -79,6 +87,7 @@ fn crash_reports(app: &AppHandle) -> Vec<(String, PathBuf)> {
 
 /// Windows：错误报告目录里 `AppCrash_xpaste.exe_*` 各自的 `Report.wer`，包内改名为 `<目录名>.wer`。
 #[cfg(windows)]
+#[cfg(feature = "direct")]
 fn crash_reports(app: &AppHandle) -> Vec<(String, PathBuf)> {
     let Ok(local) = app.path().local_data_dir() else {
         return vec![];
