@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { engineLabel, otherEngine, staleDelta, translatable, trAfterDelta, trAfterEnd, trBlockHTML } from './translate.ts';
+import { invalidateRecordTranslation, requestLanguages, retrySource, targetFields, acceptsDelta, sameLanguage, canRetryPack, engineLabel, otherEngine, staleDelta, translatable, trAfterDelta, trAfterEnd, trBlockHTML } from './translate.ts';
 
 test('可翻译的类型', () => {
   const r = (kind: string, ocrState = 0) => ({ kind, ocrState }) as any;
@@ -83,4 +83,56 @@ test('标题行与换用按钮', () => {
   assert.match(h, new RegExp(`title="AI（${long}）"`));
   assert.match(h, new RegExp(`AI（${'x'.repeat(24)}…）`));
   assert.match(trBlockHTML({ text: 'a', lang: 'en', engine: '', state: 'done' }, false, null), /<span>译文 · English<\/span>/);
+});
+
+test('系统目标与旧字段同步，切换界面不影响手选', () => {
+  assert.deepEqual(targetFields('system', 'ja', ['en-GB']), {translatePrimary:'system', translateLang:'en', translateSecondary:'ja'});
+  assert.equal(targetFields('ja', '', ['en-GB']).translateLang, 'ja');
+});
+test('同条日文切换到中文时丢弃旧英文增量和不匹配的语言对', () => {
+  const req = {n: 2, source:'ja', target:'zh-Hans'};
+  assert.equal(acceptsDelta(req, 1, 'ja', 'en'), false);
+  assert.equal(acceptsDelta(req, 2, 'ja', 'en'), false);
+  assert.equal(acceptsDelta(req, 2, 'ja', 'zh-Hans'), true);
+  assert.equal(acceptsDelta(undefined, 2, 'ja', 'zh-Hans'), false);
+});
+
+test('法语目标在设备不可用时仍保留，卡片与面板可手选近似语言', () => {
+  assert.equal(targetFields('system', 'en', ['fr-CA']).translateLang, 'fr');
+  assert.equal(targetFields('fr', 'en', ['en-US']).translateLang, 'fr');
+  const h = trBlockHTML({text: '', lang: '', engine: 'system', state: 'fail'}, false, null);
+  for (const code of ['fr','es','pt','it','de']) assert.equal(h.split(`value="${code}"`).length, 3);
+});
+
+test('简繁视作同类，未指定第二语言允许保存', () => {
+  assert.ok(sameLanguage('zh-Hans', 'zh-Hant'));
+  assert.ok(!sameLanguage('en', ''));
+});
+test('缺包提示只允许原请求和当前选择重试', () => {
+  assert.ok(canRetryPack(9, 9, 'es', 'en', 'es', 'en'));
+  assert.ok(!canRetryPack(9, 10, 'es', 'en', 'es', 'en'));
+  assert.ok(!canRetryPack(9, 9, 'es', 'en', 'pt', 'en'));
+});
+
+test('下载后内置来源沿用已识别的代码，其他来源保持系统自动识别', () => {
+  assert.equal(retrySource('fr'), 'fr');
+  assert.equal(retrySource('pl'), '');
+});
+
+test('翻译中换引擎沿用手选语言，控件存在时允许改回自动', () => {
+  const pending = { source: 'fr', target: 'ja' };
+  assert.deepEqual(requestLanguages(undefined, undefined, pending), pending);
+  assert.deepEqual(requestLanguages('', 'en', pending), { source: '', target: 'en' });
+});
+
+test('重识别保留同文的翻译请求，原文变化只作废自己的下载重试', () => {
+  const requests = new Map([[1, 'in flight'], [2, 'other']]);
+  const translations = new Map([[1, 'busy'], [2, 'done']]);
+  assert.equal(invalidateRecordTranslation(1, false, requests, translations, 1), false);
+  assert.equal(requests.get(1), 'in flight');
+  assert.equal(translations.get(1), 'busy');
+  assert.equal(invalidateRecordTranslation(1, true, requests, translations, 2), false);
+  assert.deepEqual([...requests.keys()], [2]);
+  assert.deepEqual([...translations.keys()], [2]);
+  assert.equal(invalidateRecordTranslation(2, true, requests, translations, 2), true);
 });

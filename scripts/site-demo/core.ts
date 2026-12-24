@@ -44,6 +44,8 @@ export const settings: Settings = {
   translateApiKey: '',
   translateModel: '',
   translateLang: 'en',
+  translatePrimary: 'system', translateSecondary: null, ocrLanguage: 'auto', pinyinMode: 'auto',
+  searchMatchCase: false, searchFoldAccents: false, expansionMatchCase: true, snippetDateFormat: 'iso',
   translateHotkey: 'Alt+Shift+T', pinsHotkey: '', restorePins: true,
   lineHotkey: '',
   lineStyle: { rope: 'jute', thick: 'mid', peg: 'plastic', paper: 'parch', edge: 'auto' },
@@ -137,7 +139,7 @@ const APP_PY: Record<string, string[]> = {
 const handlers: Record<string, (a: any) => unknown> = {
   bootstrap: (): Bootstrap => ({
     settings,
-    platform: { os: q.get('os') === 'windows' ? 'windows' : 'macos', material: 'glass', macosMajor: 26 },
+    platform: { os: q.get('os') === 'windows' ? 'windows' : 'macos', material: 'glass', macosMajor: 26, ocrLanguages: [] },
     records: RECORDS.map(summary),
     firstRun: false,
     paused: false,

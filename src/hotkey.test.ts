@@ -99,3 +99,29 @@ test('录制框里连按两下修饰键', () => {
   // 按住时的重复按下不改状态
   assert.equal(run([[ev(true, 'Alt'), 0], [ev(true, 'Alt', { repeat: true }), 30], [up('Alt'), 80], [ev(true, 'Alt'), 200]]), 'Double+Alt');
 });
+
+test('布局只改变 macOS 键帽，Option 字符和死键仍按物理键注册', () => {
+  for (const [code, key, cap, protocol] of [
+    ['KeyY', 'y', 'Y', 'Y'], ['KeyY', 'z', 'Z', 'Y'], ['KeyQ', 'a', 'A', 'Q'],
+    ['KeyE', 'Dead', 'E', 'E'], ['KeyC', 'ç', 'C', 'C'], ['Quote', 'ä', 'Ä', "'"],
+    ['Digit2', 'é', 'É', '2'], ['Backslash', ']', ']', '\\'],
+  ]) {
+    const ev = { code, key, meta: false, alt: true, shift: false, ctrl: false };
+    assert.equal(hotkeyFromEvent(ev, 'macos'), 'Alt+' + protocol);
+    assert.equal(hotkeyLabel('Alt+' + protocol, 'macos', { [protocol]: cap }), '⌥ + ' + cap);
+  }
+});
+
+test('Windows 按注册使用的 VK 保存，AltGr 输入不抢占快捷键', () => {
+  const ev = { key: 'z', code: 'KeyY', ctrl: true, alt: false, shift: false, meta: false, keyCode: 90 };
+  assert.equal(hotkeyFromEvent(ev, 'windows'), 'CommandOrControl+Z');
+  assert.equal(hotkeyFromEvent({ ...ev, key: 'm', code: 'Semicolon', keyCode: 77 }, 'windows'), 'CommandOrControl+M');
+  assert.equal(hotkeyFromEvent({ ...ev, alt: true, altGraph: true }, 'windows'), null);
+});
+
+test('组字和长按重复都不录制', () => {
+  const ev = { key: 'e', code: 'KeyE', ctrl: false, alt: true, shift: false, meta: false };
+  for (const extra of [{ isComposing: true }, { repeat: true }, { keyCode: 229 }, { key: 'Process' }]) {
+    assert.equal(hotkeyFromEvent({ ...ev, ...extra }, 'macos'), null);
+  }
+});

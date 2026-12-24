@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canInlinePlay, esc, FILTERS, fmtBytes, fmtDur, fmtFps, hl, isFav, isHttpUrl, rel, truncate, videoChips } from './format.ts';
+import { formatCount, clockFormatter, canInlinePlay, esc, FILTERS, fmtBytes, fmtDur, fmtFps, hl, isFav, isHttpUrl, rel, truncate, videoChips } from './format.ts';
 
 test('hl 转义正则元字符并高亮', () => {
   assert.equal(hl('a.b c++ (x)', 'c++'), 'a.b <mark>c++</mark> (x)');
@@ -64,4 +64,49 @@ test('FILTERS 顺序：片段在常用之后', () =>
 test('isFav 对片段恒为 false', () => {
   assert.equal(isFav({ uses: 99, snippetBody: 'x' }, 3), false);
   assert.equal(isFav({ uses: 3, snippetBody: null }, 3), true);
+});
+
+test('数量按完整短语变形，数字沿用用户地区', () => {
+  const ctx = { ui: 'en-US' as const, region: 'en-US', preferred: [], hour12: true };
+  assert.equal(formatCount('exported', 1, ctx) + 'A.B', 'Exported 1 snippet to A.B');
+  assert.equal(formatCount('imported', 2, ctx), 'Imported 2 snippets');
+  assert.deepEqual([0, 1, 2, 1000].map(n => formatCount('items', n, ctx)), ['0 items', '1 item', '2 items', '1,000 items']);
+  assert.equal(formatCount('used', 1, ctx), 'Used once');
+  assert.equal(formatCount('used', 2, ctx), 'Used 2 times');
+  assert.equal(formatCount('minutes', 1, ctx), '1 minute');
+  assert.equal(formatCount('remaining', 1, ctx), '1 day remaining');
+  assert.equal(formatCount('items', 1000, { ...ctx, region: 'de-DE' }), '1.000 items');
+  assert.equal(formatCount('used', 1, { ...ctx, ui: 'zh-CN' }), '用过 1 次');
+});
+
+test('时钟尊重地区和小时制覆盖', () => {
+  for (const region of ['en-US', 'en-GB', 'en-AU', 'zh-CN']) {
+    for (const hour12 of [true, false]) {
+      const clock = clockFormatter({ region, hour12 });
+      assert.equal(clock.resolvedOptions().hour12, hour12);
+      for (const h of [0, 12, 23]) {
+        const parts = clock.formatToParts(new Date(2026, 2, 8, h));
+        assert.equal(parts.some(p => p.type === 'dayPeriod'), hour12);
+        assert.equal(Number(parts.find(p => p.type === 'hour')!.value), hour12 ? h % 12 || 12 : h);
+      }
+    }
+  }
+});
+
+test('英文批量提示与设置说明在单数和复数之间切换', () => {
+  const ctx = { ui: 'en-US' as const, region: 'en-US', hour12: false, preferred: [] };
+  for (const key of ['recipes', 'cannotMerge', 'enabledSnippets'] as const) {
+    for (const n of [0, 1, 2, 1000]) {
+      const result = formatCount(key, n, ctx);
+      assert.ok(result.includes(n.toLocaleString('en-US')));
+      assert.doesNotMatch(result, /#|\$\{|\b1 (recipes|items|enabled snippets)\b/);
+    }
+  }
+});
+
+test('大小写转换扩大字符时高亮完整原字，偏移不影响后续命中', () => {
+  assert.equal(hl('İstanbul', 'i'), '<mark>İ</mark>stanbul');
+  assert.equal(hl('😀İİi', 'i'), '😀<mark>İ</mark><mark>İ</mark><mark>i</mark>');
+  assert.equal(hl('AİB', '\u0307'), 'A<mark>İ</mark>B');
+  assert.equal(hl('İstanbul', 'i', { searchMatchCase: true, searchFoldAccents: false }), 'İstanbul');
 });

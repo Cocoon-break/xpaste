@@ -64,6 +64,14 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// 带位置的识别，第二项是识别时长边最多多少像素；`Ok(None)` 是没有能用的引擎
+pub type Reader = dyn Fn(&[u8], u32) -> Result<Option<Vec<OcrLine>>, OcrError> + Send + Sync;
+
+pub fn reader(preference: &str) -> Arc<Reader> {
+    let languages = xpaste_platform::OcrLanguages::new(preference);
+    Arc::new(move |png, side| languages.lines(png, side))
+}
+
+#[cfg(test)]
 pub type Ocr = fn(&[u8], u32) -> Result<Option<Vec<OcrLine>>, OcrError>;
 
 /// 跑 `f`，它 panic 了当 None，免得等它结果的一直等下去。只在开发构建里有用：正式构建是 `panic = "abort"`，
@@ -76,6 +84,7 @@ pub fn or_none<T>(what: &str, f: impl FnOnce() -> Option<T>) -> Option<T> {
     })
 }
 
+#[cfg(test)]
 pub fn ocr(png: &[u8], max_side: u32) -> Result<Option<Vec<OcrLine>>, OcrError> {
     xpaste_platform::ocr_lines(png, max_side)
 }
@@ -127,7 +136,10 @@ const RETRY_WAIT: Duration = if cfg!(test) {
 
 /// 读字，返回再读了几次。引擎偶尔对着同一张图一直出错：让平台层缩小一点再读（坐标由它换回来）。自己缩图没有用，
 /// 小图会被它放回同样大小。超时、没有引擎、解不开的不再读
-fn recognize(img: &TeImg, ocr: Ocr) -> (Result<Option<Vec<OcrLine>>, OcrError>, u32) {
+fn recognize(
+    img: &TeImg,
+    ocr: impl Fn(&[u8], u32) -> Result<Option<Vec<OcrLine>>, OcrError>,
+) -> (Result<Option<Vec<OcrLine>>, OcrError>, u32) {
     let Ok(png) = crate::img_meta::encode_png(img.w, img.h, &img.px, None) else {
         return (Err(OcrError::Decode), 0);
     };
@@ -148,7 +160,10 @@ fn recognize(img: &TeImg, ocr: Ocr) -> (Result<Option<Vec<OcrLine>>, OcrError>, 
 }
 
 impl Read {
-    fn new(img: &TeImg, ocr: Ocr) -> Read {
+    fn new(
+        img: &TeImg,
+        ocr: impl Fn(&[u8], u32) -> Result<Option<Vec<OcrLine>>, OcrError>,
+    ) -> Read {
         let (got, again) = recognize(img, ocr);
         let failed = matches!(got, Err(OcrError::Decode));
         let unread = matches!(got, Err(OcrError::Engine(_) | OcrError::Timeout));
@@ -221,7 +236,7 @@ pub struct Live {
     read: OnceLock<Read>,
     /// 没读成的，要改之前再读的那次
     again: OnceLock<Read>,
-    ocr: OnceLock<Ocr>,
+    ocr: OnceLock<Arc<Reader>>,
     st: Mutex<St>,
     /// 最近一次算的本机做法
     local: Mutex<Option<(Spot, Option<Arc<TeLocal>>)>>,
@@ -275,12 +290,17 @@ impl Live {
     }
 
     /// 读字、判断给不给改，耗时
+    #[cfg(test)]
     pub fn start(&self, ocr: Ocr) {
+        self.start_reader(Arc::new(ocr));
+    }
+
+    pub fn start_reader(&self, ocr: Arc<Reader>) {
         let t = Instant::now();
-        let _ = self.ocr.set(ocr);
+        let ocr = self.ocr.get_or_init(|| ocr);
         // 读字出错（panic）的当读不出来：不许改，页面提示这张图读不出来
         match or_none("读字", || {
-            Some(self.read.get_or_init(|| Read::new(&self.img, ocr)))
+            Some(self.read.get_or_init(|| Read::new(&self.img, ocr.as_ref())))
         }) {
             Some(r) => r.log("读字", t),
             None => self.no_reading(),
@@ -291,13 +311,13 @@ impl Live {
     /// 读成了告诉页面，又没读成就和没有引擎一样
     fn sure(&self) -> &Read {
         if self.read.wait().unread
-            && let Some(&ocr) = self.ocr.get()
+            && let Some(ocr) = self.ocr.get()
         {
             let mut mine = false;
             let r = self.again.get_or_init(|| {
                 mine = true;
                 let t = Instant::now();
-                let r = Read::new(&self.img, ocr);
+                let r = Read::new(&self.img, ocr.as_ref());
                 r.log("再读一次", t);
                 r
             });
@@ -1357,7 +1377,13 @@ pub fn local_patch(
 }
 
 /// 改好的那一行再读一次，和要写的不一样为真。没有引擎、没读出字的不算
-pub fn misread(img: &TeImg, line: &TeQuad, paste: &TePaste, new: &str, ocr: Ocr) -> bool {
+pub fn misread(
+    img: &TeImg,
+    line: &TeQuad,
+    paste: &TePaste,
+    new: &str,
+    ocr: impl Fn(&[u8], u32) -> Result<Option<Vec<OcrLine>>, OcrError>,
+) -> bool {
     // 只拷这一行附近的一块
     let edge = |k: usize, n: u32| {
         let v = line.iter().map(|p| p[k]);

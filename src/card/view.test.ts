@@ -140,3 +140,23 @@ test('缺语言包时给几种原文语言，点了按它重翻（M26 规则 19�
   assert.doesNotMatch(cardHTML(st({ kind: 'fail', error: 'x', errorKind: 'translate', alt: ['en'] })), /c-alt/);
   assert.doesNotMatch(cardHTML(st({ kind: 'done', text: 'Hi' }), true), /data-act="from"/);
 });
+
+test('法语到英语显示实际方向，纠正为葡语时不能下载旧语言包', () => {
+  const pair = {source: 'fr', target: 'en', state: 'download'} as const;
+  const card = st({ kind: 'fail', pair, errorKind: 'translatePack', source: 'Bonjour' });
+  const h = cardHTML(card, true);
+  assert.match(h, /Français → English/);
+  assert.match(h, /data-act="pack"/);
+  const corrected = cardHTML(st({kind:'fail', pair, errorKind:'translatePack', dirty:true, from:'pt'}), true);
+  assert.doesNotMatch(corrected, /data-act="pack"/);
+  assert.match(corrected, /value="pt" selected>Português/);
+  assert.match(corrected, /value="es">Español/);
+});
+
+test('截图卡片可手选语言重试，不在遮罩上触发下载', () => {
+  const html = cardInner({ ...base, kind:'fail', shot:true, errorKind:'translatePack' });
+  assert.match(html, /data-act="source"/);
+  assert.match(html, /data-act="lang"/);
+  assert.match(html, /data-act="retry"/);
+  assert.doesNotMatch(html, /data-act="pack"/);
+});

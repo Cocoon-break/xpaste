@@ -384,8 +384,12 @@ pub fn show(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
         log::info!("网页未就绪，唤起（{trigger:?}）等就绪后显示");
         return;
     }
+    #[cfg(target_os = "macos")]
+    let foreground = xpaste_platform::current_paste_window();
+    #[cfg(windows)]
+    let foreground = xpaste_platform::foreground_window();
     app.state::<AppState>().previous_window.store(
-        paste_target(trigger, xpaste_platform::foreground_window()),
+        paste_target(trigger, foreground),
         std::sync::atomic::Ordering::Relaxed,
     );
     show_panel(app, t0, trigger);

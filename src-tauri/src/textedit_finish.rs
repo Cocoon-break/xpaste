@@ -135,7 +135,7 @@ fn pin_fail(e: AppError) -> AppError {
 trait Sink {
     fn write(&self, flavors: &[Flavor]) -> Result<u64, PlatformError>;
     /// 关窗口、贴过去，返回贴成没有（没贴成的自己提示）。窗口里已经不是这张图时不关也不贴，返回 None
-    fn paste(&self) -> Option<bool>;
+    fn paste(&self, clip_seq: u64) -> Option<bool>;
     fn pin_at(&self, rect: Rect, png: &[u8]) -> Result<(), AppError>;
     /// 贴图已经关了返回 false
     fn pin_replace(&self, n: u64, png: &[u8]) -> Result<bool, AppError>;
@@ -159,25 +159,42 @@ fn deliver(
     // 按普通写入：成品照常进历史
     let copy = |png| {
         let flavors = xpaste_platform::png_flavors(png);
-        crate::clipboard::write_own_via(state, &flavors, "改字", |f| sink.write(f))
+        crate::clipboard::write_own_via(state, &flavors, "改字", |f| sink.write(f)).inspect(|seq| {
+            crate::clipboard::generated_image(*seq, xpaste_core::capture::GeneratedKind::Edited)
+        })
     };
     let saved = |p: &Path, then| {
         let name = p.file_name().unwrap_or_default().to_string_lossy();
-        FinishOut::new(format!("已存成 {name}，原文件没动"), then)
+        FinishOut::new(
+            if crate::locale::english() {
+                format!("Saved as {name}. The original is unchanged.")
+            } else {
+                format!("已存成 {name}，原文件没动")
+            },
+            then,
+        )
     };
     Ok(match (act, src, target) {
         (Finish::Paste, _, Some(_)) => {
-            copy(png()?)?;
-            match sink.paste() {
+            let seq = copy(png()?)?;
+            match sink.paste(seq) {
                 Some(true) => FinishOut::NONE,
                 Some(false) => FinishOut::NONE.undone(),
-                None => FinishOut::new(COPIED, Then::Stay).undone(),
+                None => FinishOut::new(
+                    crate::locale::text(COPIED, "Copied the edited image."),
+                    Then::Stay,
+                )
+                .undone(),
             }
         }
         (Finish::SaveBeside, Source::File(p), _) => {
             match store::write_beside(p, &out.img, icc, out.ai) {
                 Ok(p) => saved(&p, Then::Close),
-                Err(SaveFail::Dir) => FinishOut::new(DIR, Then::SaveAs).undone(),
+                Err(SaveFail::Dir) => FinishOut::new(
+                    crate::locale::text(DIR, "Choose another folder to save this image."),
+                    Then::SaveAs,
+                )
+                .undone(),
                 Err(e) => return Err(e.into()),
             }
         }
@@ -189,12 +206,19 @@ fn deliver(
                 AppError::Io(e) => SaveFail::from(e).into(),
                 e => e,
             })?;
-            let copied = if copied { "并复制" } else { "" };
-            FinishOut::new(format!("已保存{copied} · {name}"), Then::Stay)
+            let status = if copied {
+                crate::locale::text("已保存并复制", "Saved and copied")
+            } else {
+                crate::locale::text("已保存", "Saved")
+            };
+            FinishOut::new(format!("{status} · {name}"), Then::Stay)
         }
         (Finish::Repin, Source::Shot { rect, .. }, _) => {
             sink.pin_at(*rect, &png()?).map_err(pin_fail)?;
-            FinishOut::new(REPINNED, Then::Close)
+            FinishOut::new(
+                crate::locale::text(REPINNED, "Restored the floating image."),
+                Then::Close,
+            )
         }
         (Finish::ReplacePin, Source::Pin { n }, _) => {
             let png = png()?;
@@ -206,12 +230,21 @@ fn deliver(
                 }
             } else {
                 copy(png)?;
-                FinishOut::new(PIN_GONE, Then::Close)
+                FinishOut::new(
+                    crate::locale::text(
+                        PIN_GONE,
+                        "The floating image has closed. Copied the edited image.",
+                    ),
+                    Then::Close,
+                )
             }
         }
         _ => {
             copy(png()?)?;
-            FinishOut::new(COPIED, Then::Close)
+            FinishOut::new(
+                crate::locale::text(COPIED, "Copied the edited image."),
+                Then::Close,
+            )
         }
     })
 }
@@ -227,10 +260,10 @@ impl Sink for Real<'_> {
         xpaste_platform::write(flavors)
     }
 
-    fn paste(&self) -> Option<bool> {
+    fn paste(&self, clip_seq: u64) -> Option<bool> {
         let o = textedit::shut_if(self.seq)?;
         textedit_window::hide(self.app, o.back);
-        Some(crate::meme::paste_into(self.app, o.back, "改字"))
+        Some(crate::meme::paste_into(self.app, o.back, clip_seq, "改字"))
     }
 
     fn pin_at(&self, rect: Rect, png: &[u8]) -> Result<(), AppError> {
@@ -242,7 +275,11 @@ impl Sink for Real<'_> {
     }
 
     fn save_shot(&self, png: Vec<u8>) -> Result<(String, bool), AppError> {
-        let o = crate::shot::save(self.app, png)?;
+        let o = crate::shot::save_generated(
+            self.app,
+            png,
+            xpaste_core::capture::GeneratedKind::Edited,
+        )?;
         Ok((o.file.unwrap_or_default(), o.copied))
     }
 }
@@ -352,7 +389,8 @@ mod tests {
             self.clip.borrow_mut().push(f[0].data.clone());
             Ok(11)
         }
-        fn paste(&self) -> Option<bool> {
+        fn paste(&self, clip_seq: u64) -> Option<bool> {
+            assert_eq!(clip_seq, 11);
             self.note("paste".into());
             self.pasted
         }

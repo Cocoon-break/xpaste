@@ -79,10 +79,16 @@ pub fn parse_file(bytes: &[u8]) -> Result<SnippetFile, AppError> {
 /// 关键词不合法、或与已有片段、本次先导入的片段重名时清空关键词与自动展开，名字记入 `cleared`（M25 规则 12）。
 ///
 /// `taken` 是所有未删除片段（含图片、文件片段）已占用的关键词。
-pub fn plan_import(
+#[cfg(test)]
+fn plan_import(items: &[SnippetItem], existing: &[SnippetItem], taken: &[String]) -> ImportPlan {
+    plan_import_with_case(items, existing, taken, true)
+}
+
+fn plan_import_with_case(
     items: &[SnippetItem],
     existing: &[SnippetItem],
     taken: &[String],
+    match_case: bool,
 ) -> ImportPlan {
     let mut have: Vec<SnippetItem> = existing.to_vec();
     let mut plan = ImportPlan {
@@ -114,7 +120,15 @@ pub fn plan_import(
                 Ok(None) => {}
                 Ok(Some(k))
                     if !taken.contains(&k)
-                        && !have.iter().any(|e| e.keyword.as_deref() == Some(&k)) =>
+                        && !have.iter().any(|e| {
+                            e.keyword.as_ref().is_some_and(|key| {
+                                key == &k
+                                    || (!match_case
+                                        && e.auto_expand
+                                        && it.auto_expand
+                                        && key.eq_ignore_ascii_case(&k))
+                            })
+                        }) =>
                 {
                     it.keyword = Some(k);
                 }
@@ -206,13 +220,19 @@ fn create_planned(
     state: &AppState,
     items: &[SnippetItem],
 ) -> Result<ImportReport, AppError> {
+    let match_case = state.settings().expansion_match_case;
     let ImportPlan {
         items: create,
         skipped,
         mut invalid,
         cleared,
         invalid_keywords,
-    } = plan_import(items, &existing(state)?, &state.store().snippet_keywords()?);
+    } = plan_import_with_case(
+        items,
+        &existing(state)?,
+        &state.store().snippet_keywords()?,
+        match_case,
+    );
     // 计划里已挑掉不合规的；这里再被拒绝的（理应没有）一并算进不合规
     let mut imported = 0;
     for it in create {
@@ -337,6 +357,29 @@ mod tests {
             keyword: None,
             auto_expand: false,
         }
+    }
+
+    #[test]
+    fn import_keeps_text_on_case_conflicts() {
+        let old = [kit("签名", "old", Some(";sig"))];
+        let items = [
+            kit("新签名", "one", Some(";SIG")),
+            kit("会议", "two", Some(";meet")),
+            kit("新会议", "three", Some(";MEET")),
+        ];
+        let p = plan_import_with_case(&items, &old, &[], false);
+        assert_eq!(p.cleared, ["新签名", "新会议"]);
+        assert_eq!(p.invalid, 0);
+        assert_eq!(p.items.len(), 3);
+        assert_eq!(p.items[0].text, "one");
+        assert!(p.items[0].keyword.is_none() && !p.items[0].auto_expand);
+        assert!(p.items[1].auto_expand);
+        assert!(p.items[2].keyword.is_none() && !p.items[2].auto_expand);
+        assert!(
+            plan_import_with_case(&items, &old, &[], true)
+                .cleared
+                .is_empty()
+        );
     }
 
     fn kit(n: &str, t: &str, k: Option<&str>) -> SnippetItem {

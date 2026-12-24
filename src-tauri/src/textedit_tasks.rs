@@ -18,7 +18,7 @@ use crate::gen_slots::{self, Slots, Who};
 use crate::imagegen::{self, EditReq, ImageCfg, ImgFail};
 use crate::state::AppState;
 use crate::textedit;
-use crate::textedit_job::{self as job, Draft, GONE, LOCKED, Late, Live, MISREAD, Ocr, Spot, lock};
+use crate::textedit_job::{self as job, Draft, GONE, LOCKED, Late, Live, MISREAD, Spot, lock};
 use crate::textedit_store as store;
 use crate::translate::Fail;
 
@@ -330,7 +330,7 @@ impl Tasks {
 /// 跑任务要用到的外部
 pub struct Env {
     pub dir: PathBuf,
-    pub ocr: Ocr,
+    pub ocr: Arc<job::Reader>,
 }
 
 /// 当场拒绝过遮罩的接口（地址加模型）。只在内存里：重开应用后最多多试一次，不把接口地址写到盘上
@@ -422,7 +422,12 @@ async fn work(
             Err(e) => return Err((imagegen::edit_reason(&e), None)),
         }
     };
-    let (live, s, edit, ocr) = (spec.live.clone(), spec.spot.clone(), spec.edit, env.ocr);
+    let (live, s, edit, ocr) = (
+        spec.live.clone(),
+        spec.spot.clone(),
+        spec.edit,
+        env.ocr.clone(),
+    );
     let pasted = blocking(move || {
         let started = Instant::now();
         let late = |paste, note, placed| Late {
@@ -438,7 +443,7 @@ async fn work(
             // 范围外面一圈碰到签名：留着看，不放上去
             Ok(p) if live.spoils_locked(&p) => (Some(LOCKED), Some(late(p, LOCKED, false))),
             Ok(p) => {
-                let wrong = job::misread(&live.img, &line, &p, &s.new, ocr);
+                let wrong = job::misread(&live.img, &line, &p, &s.new, ocr.as_ref());
                 (None, Some(late(p, if wrong { MISREAD } else { "" }, true)))
             }
             Err(_) => (
@@ -553,10 +558,17 @@ pub fn pump(app: &AppHandle) {
         log::info!("改字 任务 {id} 开始");
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let cfg = crate::meme_gen::image_cfg(&app.state::<AppState>().settings());
+            let (cfg, preference) = {
+                let state = app.state::<AppState>();
+                let settings = state.settings();
+                (
+                    crate::meme_gen::image_cfg(&settings),
+                    settings.ocr_language.clone(),
+                )
+            };
             let env = Env {
                 dir: textedit::dir(&app),
-                ocr: job::ocr,
+                ocr: job::reader(&preference),
             };
             if run(t, &env, &cfg, id, spec).await
                 && let Some(n) = textedit::missed()
@@ -577,7 +589,7 @@ pub mod tests {
     use crate::imagegen::Format;
     use crate::imagegen::tests::{Reply, Req, b64, fake, json_reply};
     use crate::textedit_job::tests::*;
-    use crate::textedit_job::{Read, no};
+    use crate::textedit_job::{Ocr, Read, no};
     use crate::textedit_store::{Align, By, NO_PICK};
     use serde_json::json;
     use std::net::TcpListener;
@@ -624,7 +636,7 @@ pub mod tests {
     fn env(dir: &Path, ocr: Ocr) -> Env {
         Env {
             dir: dir.into(),
-            ocr,
+            ocr: Arc::new(ocr),
         }
     }
 

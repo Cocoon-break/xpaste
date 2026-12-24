@@ -69,7 +69,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetLastInputInfo, INPUT, INPUT_0,
     INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, LASTINPUTINFO, MAPVK_VK_TO_VSC, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW,
-    SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_INSERT, VK_LBUTTON,
+    SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL, VK_INSERT, VK_LBUTTON,
     VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU,
     VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
@@ -941,37 +941,72 @@ pub fn fullscreen_app() -> bool {
     )
 }
 
-/// 把 `target` 切回前台（最多等 100 ms），再发 Ctrl+V。
-pub fn paste(target: Option<isize>) -> Result<(), PlatformError> {
-    if let Some(h) = target {
-        activate_window(h);
-        let hwnd = HWND(h as *mut _);
-        // SAFETY: 只读查询
-        unsafe {
-            let mut waited = 0;
-            while GetForegroundWindow() != hwnd {
-                if waited >= 100 {
-                    return Err(PlatformError::Clipboard("前台窗口切换超时".into()));
+/// 调用方在隐藏自有窗口之前已请求激活目标。这里仅等待，绝不再次抢回前台。
+/// UIA 仅在阻塞线程调用，焦点对象不跨线程传递。
+pub fn paste_with_cursor(
+    target: Option<isize>,
+    cursor_back: usize,
+    still_current: impl Fn() -> bool,
+) -> Result<(), PlatformError> {
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomation2};
+    let unavailable = || PlatformError::Input("无法核验粘贴目标".into());
+    let window = target.filter(|h| *h != 0).ok_or_else(unavailable)?;
+    if !crate::wait_until(|| current_paste_window() == target, 10, 150) {
+        return Err(unavailable());
+    }
+    let (focus, false) = native_focus().ok_or_else(unavailable)? else {
+        return Err(unavailable());
+    };
+    let _com = ComGuard::init().ok_or_else(unavailable)?;
+    // SAFETY: 所有 UIA 对象都在本线程创建并先于 _com 销毁。
+    unsafe {
+        let uia = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            .map_err(|_| unavailable())?;
+        if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+            let _ = u2.SetConnectionTimeout(200);
+            let _ = u2.SetTransactionTimeout(200);
+        }
+        let field = uia.GetFocusedElement().map_err(|_| unavailable())?;
+        let verified = || {
+            field.CurrentIsEnabled().is_ok_and(|b| b.as_bool())
+                && field.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool())
+                && field.CurrentIsPassword().is_ok_and(|b| !b.as_bool())
+                && uia
+                    .GetFocusedElement()
+                    .and_then(|f| uia.CompareElements(&field, &f))
+                    .is_ok_and(|b| b.as_bool())
+                && can_paste(Some(window)) == PasteBlock::None
+                && native_focus() == Some((focus, false))
+                && current_paste_window() == target
+        };
+        crate::manual_paste_checked(
+            verified,
+            || {
+                let ctrl_down = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+                crate::wait_until(
+                    || !modifiers_down(),
+                    10,
+                    crate::paste_release_timeout_ms(ctrl_down),
+                )
+            },
+            &still_current,
+            || {
+                if modifiers_down() || current_paste_window() != target {
+                    return Err(unavailable());
                 }
-                thread::sleep(Duration::from_millis(10));
-                waited += 10;
+                let v = VIRTUAL_KEY(u16::from(b'V'));
+                send_ctrl(key(v, false), key(v, true))
+            },
+        )?;
+        // 粘贴已成功，光标定位失败不能提示用户重复粘贴。沿用同一 UIA 控件核验。
+        if cursor_back > 0 {
+            thread::sleep(Duration::from_millis(50));
+            if verified() && !modifiers_down() && still_current() {
+                let _ = send_left(cursor_back);
             }
         }
+        Ok(())
     }
-    // SendInput 和此刻按着的键叠在一起：Shift+Enter（粘贴为纯文本）时 Shift 还没松，目标收到的是 Ctrl+Shift+V，
-    // 有的应用里不是粘贴。等 Shift、Alt、Win 松开（按着的 Ctrl 不碍事），最多 300 ms，等不到照常发
-    crate::wait_until(
-        || {
-            // SAFETY: 纯查询；最高位为 1 表示按着
-            [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
-                .iter()
-                .all(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } >= 0)
-        },
-        10,
-        300,
-    );
-    let v = VIRTUAL_KEY(u16::from(b'V'));
-    send_ctrl(key(v, false), key(v, true))
 }
 
 /// 发 Ctrl 按下、`down`、`up`、Ctrl 松开。
@@ -1020,12 +1055,126 @@ fn ext_key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     }
 }
 
-/// 发 `n` 次退格，删掉用户打的关键词（M25 规则 14）。注入的按键打字监听不算。
-pub fn send_backspaces(n: usize) -> Result<(), PlatformError> {
-    let inputs: Vec<_> = (0..n)
-        .flat_map(|_| [key(VK_BACK, false), key(VK_BACK, true)])
-        .collect();
-    send_inputs(&inputs)
+/// 在展开线程上用 UIA 的独立范围预览关键词，避免按码点模拟 Shift+Left 误选前文。
+pub fn replace_keyword(
+    keyword: &str,
+    exact: bool,
+    target: isize,
+    valid: impl Fn() -> bool,
+) -> Result<(), PlatformError> {
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationTextPattern,
+        TextPatternRangeEndpoint_End as End, TextPatternRangeEndpoint_Start as Start,
+        TextUnit_Character, UIA_TextPatternId,
+    };
+    let unavailable = || PlatformError::Input("无法核验关键词范围".into());
+    let _com = ComGuard::init().ok_or_else(unavailable)?;
+    // SAFETY: 对象在同一个 COM 线程内使用，先于 _com 释放。只读取光标前的候选范围。
+    unsafe {
+        let uia = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            .map_err(|_| unavailable())?;
+        if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+            let _ = u2.SetConnectionTimeout(200);
+            let _ = u2.SetTransactionTimeout(200);
+        }
+        let field = uia.GetFocusedElement().map_err(|_| unavailable())?;
+        if !field.CurrentIsPassword().is_ok_and(|v| !v.as_bool()) {
+            return Err(unavailable());
+        }
+        let pattern: IUIAutomationTextPattern = field
+            .GetCurrentPatternAs(UIA_TextPatternId)
+            .map_err(|_| unavailable())?;
+        let selection = || {
+            let ranges = pattern.GetSelection().ok()?;
+            if ranges.Length().ok()? != 1 {
+                return None;
+            }
+            ranges.GetElement(0).ok()
+        };
+        let original = selection().ok_or_else(unavailable)?;
+        if original.CompareEndpoints(Start, &original, End).ok() != Some(0) {
+            return Err(unavailable());
+        }
+        let candidate = original.Clone().map_err(|_| unavailable())?;
+        let n = keyword.chars().count() as i32;
+        let boundary = || {
+            let document = pattern.DocumentRange().ok()?;
+            if candidate.CompareEndpoints(Start, &document, Start).ok()? == 0 {
+                return Some(crate::keyword_boundary(None));
+            }
+            let left = candidate.Clone().ok()?;
+            left.MoveEndpointByRange(End, &candidate, Start).ok()?;
+            if left
+                .MoveEndpointByUnit(Start, TextUnit_Character, -1)
+                .ok()?
+                != -1
+            {
+                return None;
+            }
+            let text = left.GetText(-1).ok()?.to_string();
+            Some(crate::keyword_boundary(Some(&text)))
+        };
+        let matches = || {
+            boundary() == Some(true)
+                && candidate
+                    .GetText(keyword.encode_utf16().count() as i32 + 1)
+                    .is_ok_and(|t| crate::keyword_matches(&t.to_string(), keyword, exact))
+        };
+        if n == 0
+            || candidate
+                .MoveEndpointByUnit(Start, TextUnit_Character, -n)
+                .ok()
+                != Some(-n)
+            || !matches()
+        {
+            return Err(unavailable());
+        }
+        let same_field = || {
+            uia.GetFocusedElement()
+                .and_then(|f| uia.CompareElements(&field, &f))
+                .is_ok_and(|b| b.as_bool())
+        };
+        crate::replace_checked(
+            || {
+                same_field()
+                    && field.CurrentIsPassword().is_ok_and(|v| !v.as_bool())
+                    && current_paste_window() == Some(target)
+                    && !modifiers_down()
+                    && valid()
+            },
+            || {
+                selection().is_some_and(|r| r.Compare(&original).is_ok_and(|b| b.as_bool()))
+                    && valid()
+                    && candidate.Select().is_ok()
+            },
+            || {
+                same_field()
+                    && selection().is_some_and(|r| r.Compare(&candidate).is_ok_and(|b| b.as_bool()))
+            },
+            || {
+                if !matches()
+                    || !same_field()
+                    || !selection()
+                        .is_some_and(|r| r.Compare(&candidate).is_ok_and(|b| b.as_bool()))
+                    || !valid()
+                {
+                    return Err(unavailable());
+                }
+                paste_selection(target)
+            },
+            || {
+                let _ = original.Select();
+            },
+        )
+    }
+}
+
+/// 自动展开不主动切换窗口。调用方已等修饰键松开，此处再次核对，避免等待中切换目标。
+pub fn paste_selection(target: isize) -> Result<(), PlatformError> {
+    if modifiers_down() || current_paste_window() != Some(target) {
+        return Err(PlatformError::Input("粘贴目标或修饰键已变化".into()));
+    }
+    send_ctrl(key(VK_V, false), key(VK_V, true))
 }
 
 /// 用户按着修饰键时发 ← 是否照样只是 ←（M25 规则 15）：`SendInput` 注入的键会和按着的 Ctrl、Shift 合起来，
@@ -1046,30 +1195,41 @@ pub fn send_left(n: usize) -> Result<(), PlatformError> {
 /// 在展开线程上调（不在钩子回调里，也不在界面线程上）；UIA 对象在本次调用里建、用完即放，不缓存、不跨线程；
 /// 超时压到 200 ms，目标应用挂起也不会久等。个别不报告密码属性的应用认不出（待真机验证）。
 pub fn secure_input_on() -> bool {
+    native_focus().is_some_and(|(_, password)| password) || uia_focus_is_password()
+}
+
+/// 焦点句柄与 Win32 密码样式。手动回贴遇到查询失败时须停止。
+fn native_focus() -> Option<(HWND, bool)> {
     use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GWL_STYLE, GetGUIThreadInfo};
     // SAFETY: 纯查询；pid、info、类名缓冲区都是本地变量，cbSize 已填。GetClassNameW 只读窗口类，不向窗口发消息
-    let edit = unsafe {
+    unsafe {
         let fg = GetForegroundWindow();
         if fg.is_invalid() {
-            return false;
+            return None;
         }
         let mut pid = 0u32;
         let tid = GetWindowThreadProcessId(fg, Some(&mut pid as *mut u32));
-        if pid == GetCurrentProcessId() {
-            return false;
+        if tid == 0 || pid == GetCurrentProcessId() {
+            return None;
         }
         let mut info = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
         let mut class = [0u16; 256];
-        GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.is_invalid() && {
-            let len = GetClassNameW(info.hwndFocus, &mut class).max(0) as usize;
-            let style = GetWindowLongW(info.hwndFocus, GWL_STYLE) as u32;
-            crate::is_password_edit(style, &String::from_utf16_lossy(&class[..len]))
+        GetGUIThreadInfo(tid, &mut info).ok()?;
+        if info.hwndFocus.is_invalid() {
+            return None;
         }
-    };
-    edit || uia_focus_is_password()
+        let len = GetClassNameW(info.hwndFocus, &mut class);
+        if len <= 0 {
+            return None;
+        }
+        let style = GetWindowLongW(info.hwndFocus, GWL_STYLE) as u32;
+        let password =
+            crate::is_password_edit(style, &String::from_utf16_lossy(&class[..len as usize]));
+        Some((info.hwndFocus, password))
+    }
 }
 
 /// UI Automation 焦点元素是不是密码框；失败算 false。COM 对象先于 `ComGuard` 释放。
@@ -1126,6 +1286,51 @@ pub fn ime_composing_likely() -> bool {
     };
     ask(IMC_GETOPENSTATUS).is_some_and(|open| open != 0)
         && ask(IMC_GETCONVERSIONMODE).is_some_and(|m| m as u32 & IME_CMODE_NATIVE.0 != 0)
+}
+
+/// 发键前必须核对真实前台窗口，不取缓存的最后一个外部窗口。
+pub fn current_paste_window() -> Option<isize> {
+    // SAFETY: 只读系统查询。
+    let hwnd = unsafe { GetForegroundWindow() };
+    (!hwnd.is_invalid()).then_some(hwnd.0 as isize)
+}
+
+/// 取前台线程而非钩子线程的输入布局。钩子内部只做本地查询。
+pub fn typing_context() -> Option<(isize, String)> {
+    // SAFETY: 前台窗口句柄只用于系统查询。
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(hwnd, None));
+        Some((hwnd.0 as isize, format!("{:p}", layout.0)))
+    }
+}
+
+/// RegisterHotKey 以 VK 注册；OEM 虚拟键的键帽随布局变化。
+pub fn keyboard_layout() -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    // SAFETY: 仅查询前台布局；0x4 使 ToUnicodeEx 不改变死键状态。
+    unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        for (vk, key) in (0x30..=0x39)
+            .chain(0x41..=0x5a)
+            .chain(0xba..=0xc0)
+            .chain(0xdb..=0xde)
+            .zip(r#"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ;=,-./`[\]'"#.chars())
+        {
+            let mut buf = [0u16; 8];
+            let n = ToUnicodeEx(vk, 0, &[0; 256], &mut buf, 0x4, Some(layout));
+            if let Some(slice) = buf.get(..n.unsigned_abs() as usize)
+                && let Ok(cap) = String::from_utf16(slice)
+                && let Some(label) = crate::keycap(&cap)
+            {
+                map.insert(key.to_string(), label);
+            }
+        }
+    }
+    map
 }
 
 /// Windows 不给模式 ID。
@@ -1492,7 +1697,11 @@ pub fn translate_supported() -> bool {
     false
 }
 
-pub fn translate_pack(_target: &str) -> PackStatus {
+pub fn translate_detect(_text: &str) -> Option<String> {
+    None
+}
+
+pub fn translate_pack(_source: &str, _target: &str) -> PackStatus {
     PackStatus::Unsupported
 }
 

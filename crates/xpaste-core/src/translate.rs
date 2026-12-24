@@ -13,9 +13,21 @@ pub enum Lang {
     En,
     Ja,
     Ko,
+    Es,
+    Fr,
+    De,
+    It,
+    Pt,
 }
 
 impl Lang {
+    pub fn same_language(self, other: Self) -> bool {
+        self == other
+            || matches!(
+                (self, other),
+                (Self::ZhHans | Self::ZhHant, Self::ZhHans | Self::ZhHant)
+            )
+    }
     pub fn from_code(code: &str) -> Option<Lang> {
         Some(match code {
             "zh-Hans" => Lang::ZhHans,
@@ -23,6 +35,11 @@ impl Lang {
             "en" => Lang::En,
             "ja" => Lang::Ja,
             "ko" => Lang::Ko,
+            "es" => Lang::Es,
+            "fr" => Lang::Fr,
+            "de" => Lang::De,
+            "it" => Lang::It,
+            "pt" => Lang::Pt,
             _ => return None,
         })
     }
@@ -34,6 +51,11 @@ impl Lang {
             Lang::En => "en",
             Lang::Ja => "ja",
             Lang::Ko => "ko",
+            Lang::Es => "es",
+            Lang::Fr => "fr",
+            Lang::De => "de",
+            Lang::It => "it",
+            Lang::Pt => "pt",
         }
     }
 
@@ -45,6 +67,11 @@ impl Lang {
             Lang::En => "English",
             Lang::Ja => "日本語",
             Lang::Ko => "한국어",
+            Lang::Es => "Español",
+            Lang::Fr => "Français",
+            Lang::De => "Deutsch",
+            Lang::It => "Italiano",
+            Lang::Pt => "Português",
         }
     }
 
@@ -56,7 +83,60 @@ impl Lang {
             Lang::En => "English",
             Lang::Ja => "Japanese",
             Lang::Ko => "Korean",
+            Lang::Es => "Spanish",
+            Lang::Fr => "French",
+            Lang::De => "German",
+            Lang::It => "Italian",
+            Lang::Pt => "Portuguese",
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DirectionError {
+    NeedSource,
+    NeedSecondary,
+}
+
+pub fn resolve_direction(
+    source: Option<Lang>,
+    primary: Lang,
+    secondary: Option<Lang>,
+) -> Result<Lang, DirectionError> {
+    let source = source.ok_or(DirectionError::NeedSource)?;
+    let same = |l: Lang| source.same_language(l);
+    if same(primary) {
+        secondary
+            .filter(|&l| !same(l))
+            .ok_or(DirectionError::NeedSecondary)
+    } else {
+        Ok(primary)
+    }
+}
+
+impl Lang {
+    /// 系统偏好和识别器可能返回地区标识。配置和命令仍只接受规范代码。
+    pub fn from_locale(tag: &str) -> Option<Self> {
+        let tag = tag.replace('_', "-").to_ascii_lowercase();
+        let mut parts = tag.split('-');
+        let code = parts.next()?;
+        if code != "zh" {
+            return Self::from_code(code);
+        }
+        let mut traditional = false;
+        for part in parts {
+            match part {
+                "hans" => return Some(Self::ZhHans),
+                "hant" => return Some(Self::ZhHant),
+                "tw" | "hk" | "mo" => traditional = true,
+                _ => {}
+            }
+        }
+        Some(if traditional {
+            Self::ZhHant
+        } else {
+            Self::ZhHans
+        })
     }
 }
 
@@ -116,9 +196,12 @@ pub fn is_loopback(base_url: &str) -> bool {
     host == "localhost" || host == "::1" || host.starts_with("127.")
 }
 
-pub fn chat_body(model: &str, target: Lang, text: &str) -> Value {
+pub fn chat_body(model: &str, source: Option<Lang>, target: Lang, text: &str) -> Value {
+    let from = source
+        .map(|s| format!(" from {}", s.name_en()))
+        .unwrap_or_default();
     let system = format!(
-        "Translate the user's message into {}. Output only the translation. Keep line breaks and formatting. Keep code, commands, URLs, file paths and identifiers unchanged. Do not add explanations.",
+        "Translate the user's message{from} into {}. Output only the translation. Keep line breaks and formatting. Keep code, commands, URLs, file paths and identifiers unchanged. Do not add explanations.",
         target.name_en()
     );
     json!({
@@ -182,6 +265,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translate_locales_and_supported_pairs() {
+        for (tag, code) in [
+            ("fr_CA", "fr"),
+            ("es-419", "es"),
+            ("pt-BR", "pt"),
+            ("de-AT", "de"),
+            ("it-IT", "it"),
+        ] {
+            let lang = Lang::from_locale(tag).unwrap();
+            assert_eq!(lang.code(), code);
+            assert_eq!(Lang::from_code(code), Some(lang));
+            assert_eq!(resolve_direction(Some(lang), Lang::En, None), Ok(Lang::En));
+            assert_eq!(
+                resolve_direction(Some(Lang::En), Lang::En, Some(lang)),
+                Ok(lang)
+            );
+        }
+        assert_eq!(Lang::from_code("xx"), None);
+        assert_eq!(Lang::from_code("fr-CA"), None);
+        assert_eq!(Lang::from_locale("zh_HK"), Some(Lang::ZhHant));
+        assert_eq!(Lang::from_locale("zh-Hans-TW"), Some(Lang::ZhHans));
+    }
+
+    #[test]
+    fn direction_requires_source_and_distinct_secondary() {
+        use DirectionError::*;
+        use Lang::*;
+        for (src, primary, second, expected) in [
+            (Some(Ja), En, None, Ok(En)),
+            (Some(En), En, None, Err(NeedSecondary)),
+            (Some(En), En, Some(Ja), Ok(Ja)),
+            (Some(ZhHant), ZhHans, Some(En), Ok(En)),
+            (Some(ZhHant), ZhHans, Some(ZhHant), Err(NeedSecondary)),
+            (None, En, Some(Ja), Err(NeedSource)),
+        ] {
+            assert_eq!(resolve_direction(src, primary, second), expected);
+        }
+    }
+
+    #[test]
     fn resolve_target_follows_design_rules() {
         use Lang::*;
         assert_eq!(resolve_target("The build failed", ZhHans), ZhHans);
@@ -232,8 +355,20 @@ mod tests {
     }
 
     #[test]
+    fn chat_body_uses_manual_source() {
+        let body = chat_body("m", Some(Lang::Fr), Lang::En, "pain");
+        assert!(
+            body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("from French into English")
+        );
+        assert_eq!(body["messages"][1]["content"], "pain");
+    }
+
+    #[test]
     fn chat_body_shape() {
-        let v = chat_body("gpt-4o-mini", Lang::ZhHans, "hi");
+        let v = chat_body("gpt-4o-mini", None, Lang::ZhHans, "hi");
         assert_eq!(v["model"], "gpt-4o-mini");
         assert_eq!(v["stream"], true);
         assert_eq!(v["temperature"], 0);

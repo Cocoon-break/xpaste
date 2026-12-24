@@ -42,7 +42,8 @@ use objc2_foundation::{
 };
 use objc2_vision::{
     VNBarcodeSymbologyQR, VNDetectBarcodesRequest, VNGenerateForegroundInstanceMaskRequest,
-    VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
+    VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedTextObservation, VNRequest,
+    VNRequestTextRecognitionLevel,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use xpaste_core::{AppInfo, Flavor, Snapshot, VideoMeta};
@@ -75,6 +76,14 @@ unsafe extern "C" {
         attribute: &CFString,
         value: *mut *const CFType,
     ) -> i32;
+    fn AXValueCreate(kind: u32, value: *const c_void) -> Option<NonNull<CFType>>;
+    fn AXUIElementSetAttributeValue(element: &CFType, name: &CFString, value: &CFType) -> i32;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: &CFType,
+        name: &CFString,
+        param: &CFType,
+        value: *mut *const CFType,
+    ) -> i32;
     fn AXValueGetValue(value: &CFType, the_type: u32, value_ptr: *mut c_void) -> u8;
 }
 
@@ -85,6 +94,21 @@ const AX_SIZE: u32 = 2;
 // HIToolbox（由 Carbon 伞框架导出）：安全输入、当前输入源（M25 规则 14）。TISInputSourceRef 是 CFType
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> Option<NonNull<CFType>>;
+    static kTISPropertyUnicodeKeyLayoutData: Option<&'static CFString>;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(
+        layout: *const u8,
+        key: u16,
+        action: u16,
+        modifiers: u32,
+        keyboard: u32,
+        options: u32,
+        dead: *mut u32,
+        capacity: u32,
+        length: *mut u32,
+        chars: *mut u16,
+    ) -> i32;
     fn IsSecureEventInputEnabled() -> u8;
     fn TISCopyCurrentKeyboardInputSource() -> Option<NonNull<CFType>>;
     fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> *const c_void;
@@ -109,7 +133,8 @@ type TrCallback = extern "C" fn(ctx: *mut c_void, code: i32, out: *const c_char)
 
 // swift/translate.swift 编成的静态库，由 build.rs 链接（M26 规则 7）
 unsafe extern "C" {
-    fn xp_tr_pack(target: *const c_char) -> i32;
+    fn xp_tr_detect(text: *const c_char, out: *mut c_char, size: usize) -> bool;
+    fn xp_tr_pack(source: *const c_char, target: *const c_char) -> i32;
     fn xp_tr_translate(
         text: *const c_char,
         source: *const c_char,
@@ -532,18 +557,7 @@ fn num(w: &NSDictionary<NSString, AnyObject>, k: &str) -> Option<Retained<NSNumb
 
 /// 屏上（不含桌面）满足 `keep` 的窗口外框，由前到后（全局点，同 `pointer_position`）
 fn on_screen_windows(keep: impl Fn(&NSDictionary<NSString, AnyObject>) -> bool) -> Vec<WinRect> {
-    let option =
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(option, kCGNullWindowID) else {
-        return Vec::new();
-    };
-    autoreleasepool(|_| {
-        // SAFETY: CFArray 与 NSArray 免费桥接，元素都是 CFDictionary；list 在闭包内存活
-        let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe {
-            &*(objc2_core_foundation::CFRetained::as_ptr(&list)
-                .as_ptr()
-                .cast())
-        };
+    with_windows(|list| {
         list.iter()
             .filter(|w| keep(w))
             .filter_map(|w| {
@@ -561,6 +575,41 @@ fn on_screen_windows(keep: impl Fn(&NSDictionary<NSString, AnyObject>) -> bool) 
                 (r.w > 0.0 && r.h > 0.0).then_some(r)
             })
             .collect()
+    })
+}
+
+fn with_windows<T: Default>(
+    read: impl FnOnce(&NSArray<NSDictionary<NSString, AnyObject>>) -> T,
+) -> T {
+    let option =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(option, kCGNullWindowID) else {
+        return T::default();
+    };
+    autoreleasepool(|_| {
+        // SAFETY: CFArray 与 NSArray 免费桥接，元素都是 CFDictionary；list 在闭包内存活
+        let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe {
+            &*(objc2_core_foundation::CFRetained::as_ptr(&list)
+                .as_ptr()
+                .cast())
+        };
+        read(list)
+    })
+}
+
+/// 仅取前台外部应用最靠前的普通窗口编号，不读取窗口标题或内容。用于发键前核对，不激活窗口。
+pub fn current_paste_window() -> Option<isize> {
+    let pid = external_pid()?;
+    with_windows(|list| {
+        list.iter().find_map(|w| {
+            if num(&w, "kCGWindowOwnerPID")?.intValue() != pid
+                || num(&w, "kCGWindowLayer")?.intValue() != 0
+                || num(&w, "kCGWindowAlpha")?.doubleValue() <= 0.0
+            {
+                return None;
+            }
+            Some(num(&w, "kCGWindowNumber")?.longLongValue() as isize)
+        })
     })
 }
 
@@ -749,7 +798,7 @@ unsafe extern "C" {}
 const PDF_MAX_PAGES: usize = 50;
 
 /// 用系统的 PDFKit 读 PDF 里的文字（各页以换行连接），最多 `max_bytes` 字节、前 `PDF_MAX_PAGES` 页。
-/// 打不开、加密未解锁、扫描件（没有文字层）时返回 None。
+/// 打不开、加密未解锁时返回 None。成功读取但没有文字层时返回空字符串。
 pub fn pdf_text(path: &Path, max_bytes: usize) -> Option<String> {
     autoreleasepool(|_| {
         let cls = AnyClass::get(c"PDFDocument")?;
@@ -760,6 +809,11 @@ pub fn pdf_text(path: &Path, max_bytes: usize) -> Option<String> {
             let doc: Option<Retained<AnyObject>> = msg_send![obj, initWithURL: &*url];
             doc?
         };
+        // SAFETY: PDFDocument 的 isLocked 为只读 BOOL 属性。
+        let locked: bool = unsafe { msg_send![&*doc, isLocked] };
+        if locked {
+            return None;
+        }
         // SAFETY: pageCount 是只读属性（NSUInteger）
         let pages: usize = unsafe { msg_send![&*doc, pageCount] };
         let mut out = String::new();
@@ -770,7 +824,8 @@ pub fn pdf_text(path: &Path, max_bytes: usize) -> Option<String> {
             // SAFETY: i 小于 pageCount；pageAtIndex: 返回 PDFPage 或 nil，string 返回 NSString 或 nil
             let text: Option<Retained<NSString>> = unsafe {
                 let page: Option<Retained<AnyObject>> = msg_send![&*doc, pageAtIndex: i];
-                page.and_then(|p| msg_send![&*p, string])
+                let page = page?;
+                msg_send![&*page, string]
             };
             if let Some(t) = text {
                 if !out.is_empty() {
@@ -784,8 +839,7 @@ pub fn pdf_text(path: &Path, max_bytes: usize) -> Option<String> {
             end -= 1;
         }
         out.truncate(end);
-        let out = out.trim().to_string();
-        (!out.is_empty()).then_some(out)
+        Some(out.trim().to_string())
     })
 }
 
@@ -864,11 +918,98 @@ pub fn ocr_available() -> bool {
     true
 }
 
+fn text_request() -> Retained<VNRecognizeTextRequest> {
+    let request = VNRecognizeTextRequest::new();
+    request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+    request.setUsesLanguageCorrection(true);
+    // 固定第 2 版模型（macOS 11+，含简繁中英）：默认的第 3 版在 macOS 27.0.1（M1）上首次识别要 30 s 以上，
+    // 之后同进程内每次都报 e5rt 错误；不支持第 2 版的旧系统用默认版本
+    // SAFETY: 无参数的类方法，返回 NSIndexSet
+    let revisions: Retained<NSIndexSet> =
+        unsafe { msg_send![VNRecognizeTextRequest::class(), supportedRevisions] };
+    if revisions.containsIndex(TEXT_REVISION_2) {
+        // SAFETY: 系统声明支持的版本号
+        unsafe { request.setRevision(TEXT_REVISION_2) };
+    }
+    request
+}
+
+fn allowed_ocr_code(code: &str) -> bool {
+    matches!(
+        code,
+        "en-US" | "en-GB" | "zh-Hans" | "zh-Hant" | "ja-JP" | "ko-KR" | "en" | "ja" | "ko"
+    )
+}
+
+pub(super) fn supported_ocr() -> Vec<String> {
+    autoreleasepool(|_| {
+        let request = text_request();
+        // SAFETY: 只读查询，必须在设定模型版本和精度之后。
+        unsafe { request.supportedRecognitionLanguagesAndReturnError() }
+            .map(|langs| {
+                langs
+                    .iter()
+                    .map(|s| s.to_string())
+                    .filter(|s| allowed_ocr_code(s))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub(super) fn preferred_languages() -> Vec<String> {
+    autoreleasepool(|_| {
+        NSLocale::preferredLanguages()
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    })
+}
+
+// Vision 第 2 版把英文排在第一位时会把“预算 Budget”读成“ІЛ# Budget”。
+// 补读中文，仅替换位置相同且读出汉字的行。整条观察一起换，逐字框仍对应原文。
+type TextRow = Retained<VNRecognizedTextObservation>;
+
+fn restore_chinese(rows: &mut Vec<TextRow>, chinese: Vec<TextRow>) {
+    // SAFETY: 只读 Vision 返回的归一化坐标。
+    let rect = |row: &TextRow| unsafe { row.boundingBox() };
+    for row in chinese {
+        let Some(candidate) = row.topCandidates(1).firstObject() else {
+            continue;
+        };
+        if !candidate
+            .string()
+            .to_string()
+            .chars()
+            .any(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+        {
+            continue;
+        }
+        let r = rect(&row);
+        let overlaps =
+            |a: f64, w: f64, b: f64, h: f64| (a + w).min(b + h) - a.max(b) > w.min(h) * 0.5;
+        if let Some(i) = rows.iter().position(|original| {
+            let b = rect(original);
+            overlaps(r.origin.x, r.size.width, b.origin.x, b.size.width)
+                && overlaps(r.origin.y, r.size.height, b.origin.y, b.size.height)
+        }) {
+            rows[i] = row;
+        } else {
+            let at = rows
+                .iter()
+                .position(|original| rect(original).origin.y < r.origin.y)
+                .unwrap_or(rows.len());
+            rows.insert(at, row);
+        }
+    }
+}
+
 /// 建好 Vision 文字识别请求并执行，识别完把请求交给 `read` 取结果。
-/// accurate、语言校正、简繁中英；固定第 2 版模型。阻塞，只在工作线程调用。
+/// accurate、语言校正、任务的语言快照；固定第 2 版模型。阻塞，只在工作线程调用。
 fn run_text_request<T>(
     img: &image::RgbaImage,
-    read: impl FnOnce(&VNRecognizeTextRequest) -> T,
+    codes: &[String],
+    read: impl FnOnce(&[TextRow]) -> T,
 ) -> Result<T, OcrError> {
     let engine = |what: &str| OcrError::Engine(what.into());
     autoreleasepool(|_| {
@@ -901,43 +1042,41 @@ fn run_text_request<T>(
                 &NSDictionary::new(),
             )
         };
-        let request = VNRecognizeTextRequest::new();
-        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        request.setUsesLanguageCorrection(true);
-        // 固定第 2 版模型（macOS 11+，含简繁中英）：默认的第 3 版在 macOS 27.0.1（M1）上首次识别要 30 s 以上，
-        // 之后同进程内每次都报 e5rt 错误；不支持第 2 版的旧系统用默认版本
-        // SAFETY: 无参数的类方法，返回 NSIndexSet
-        let revisions: Retained<NSIndexSet> =
-            unsafe { msg_send![VNRecognizeTextRequest::class(), supportedRevisions] };
-        if revisions.containsIndex(TEXT_REVISION_2) {
-            // SAFETY: 系统声明支持的版本号
-            unsafe { request.setRevision(TEXT_REVISION_2) };
-        }
-        // 只设本机支持的语言；查询失败或都不支持时用系统默认
-        // SAFETY: 只读查询
-        if let Ok(supported) = unsafe { request.supportedRecognitionLanguagesAndReturnError() } {
-            let langs: Vec<_> = ["zh-Hans", "zh-Hant", "en-US"]
-                .into_iter()
-                .map(NSString::from_str)
-                .filter(|l| supported.containsObject(l))
-                .collect();
-            if !langs.is_empty() {
+        let recognize = |order: &[String]| -> Result<Vec<TextRow>, OcrError> {
+            let request = text_request();
+            if !order.is_empty() {
+                let langs: Vec<_> = order.iter().map(|s| NSString::from_str(s)).collect();
                 request.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
             }
+            let base: &VNRequest = &request;
+            handler
+                .performRequests_error(&NSArray::from_slice(&[base]))
+                .map_err(|e| OcrError::Engine(e.localizedDescription().to_string()))?;
+            Ok(request
+                .results()
+                .map(|obs| obs.iter().collect())
+                .unwrap_or_default())
+        };
+        let mut rows = recognize(codes)?;
+        if codes.first().is_some_and(|s| s.starts_with("en"))
+            && let Some(pos) = codes.iter().position(|s| s.starts_with("zh-"))
+        {
+            let mut chinese = codes.to_vec();
+            chinese[..=pos].rotate_right(1);
+            // 补读失败不丢弃已成功的英文结果。
+            if let Ok(other) = recognize(&chinese) {
+                restore_chinese(&mut rows, other);
+            }
         }
-        let base: &VNRequest = &request;
-        handler
-            .performRequests_error(&NSArray::from_slice(&[base]))
-            .map_err(|e| OcrError::Engine(e.localizedDescription().to_string()))?;
-        Ok(read(&request))
+        Ok(read(&rows))
     })
 }
 
-/// 文字识别子进程的命令行参数（M22 规则 16），后接模式 `text` | `lines` 与长边上限：
+/// 文字识别子进程的命令行参数（M22 规则 16），后接模式 `text` | `lines` 、长边上限与可选的语言代码：
 /// 应用的 `main` 见到它就只跑 `ocr_child_main`，不起界面、日志、数据库。
 pub const OCR_CHILD_ARG: &str = "--xpaste-ocr";
 
-/// 文字识别子进程本体（M22 规则 16）：`args` 为 `OCR_CHILD_ARG` 之后的模式与长边上限；从 `input` 读图，
+/// 文字识别子进程本体（M22 规则 16）：`args` 为 `OCR_CHILD_ARG` 之后的模式、长边上限及可选的语言代码；从 `input` 读图，
 /// 在本进程识别（不走兜底，不会再起子进程），结果的 JSON 写到 `output`：`text` 为 `Option<OcrText>`，
 /// `lines` 为 `Option<Vec<OcrLine>>`，外面再包一层 `Result`：成功为 `{"Ok":…}`，图解不开为 `{"Err":"decode"}`
 /// （父进程据此还原成解码失败，不当引擎错误）。参数不对、引擎报错返回错误，不写输出。
@@ -950,9 +1089,12 @@ pub fn ocr_child(
 ) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     let bad = || Error::from(ErrorKind::InvalidData);
-    let [mode, side] = args else {
+    let [mode, side, codes @ ..] = args else {
         return Err(bad());
     };
+    if codes.len() > 5 || !codes.iter().all(|code| allowed_ocr_code(code)) {
+        return Err(bad());
+    }
     let side: u32 = side.parse().map_err(|_| bad())?;
     let mut png = Vec::new();
     input.read_to_end(&mut png)?;
@@ -969,8 +1111,8 @@ pub fn ocr_child(
         out.flush()
     }
     match mode.as_str() {
-        "text" => write(output, ocr_png_bytes_local(&png, side)),
-        "lines" => write(output, ocr_lines_local(&png, side)),
+        "text" => write(output, ocr_png_bytes_local(&png, side, codes)),
+        "lines" => write(output, ocr_lines_local(&png, side, codes)),
         _ => Err(bad()),
     }
 }
@@ -1037,6 +1179,7 @@ fn ocr_in_child<T: serde::de::DeserializeOwned>(
     mode: &str,
     png: &[u8],
     max_side_px: u32,
+    codes: &[String],
 ) -> Result<T, OcrError> {
     let err = || OcrError::Engine("ocr child".into());
     let exe = std::env::current_exe().map_err(|e| {
@@ -1044,7 +1187,8 @@ fn ocr_in_child<T: serde::de::DeserializeOwned>(
         err()
     })?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.args([OCR_CHILD_ARG, mode, &max_side_px.to_string()]);
+    cmd.args([OCR_CHILD_ARG, mode, &max_side_px.to_string()])
+        .args(codes);
     let out = crate::run_child(
         cmd,
         png.to_vec(),
@@ -1071,20 +1215,36 @@ fn from_child<T: serde::de::DeserializeOwned>(out: &[u8]) -> Result<T, OcrError>
 /// Vision 文字识别。`png` 为图片文件字节（按内容识别格式）。本进程识别失效时改由子进程识别（M22 规则 16）。
 /// 阻塞，只在工作线程调用。
 pub fn ocr_png_bytes(png: &[u8], max_side_px: u32) -> Result<Option<OcrText>, OcrError> {
+    crate::OcrLanguages::new("auto").text(png, max_side_px)
+}
+
+pub(super) fn ocr_text_with(
+    png: &[u8],
+    max_side_px: u32,
+    codes: &[String],
+) -> Result<Option<OcrText>, OcrError> {
     with_fallback(
         &LOCAL_BROKEN,
-        || ocr_png_bytes_local(png, max_side_px),
-        || ocr_in_child("text", png, max_side_px),
+        || ocr_png_bytes_local(png, max_side_px, codes),
+        || ocr_in_child("text", png, max_side_px, codes),
     )
 }
 
 /// 带四角与逐字位置的识别，见 `ocr_lines_local`。本进程识别失效时改由子进程识别（M22 规则 16）。
 /// 阻塞，只在工作线程调用。
 pub fn ocr_lines(png: &[u8], max_side_px: u32) -> Result<Option<Vec<OcrLine>>, OcrError> {
+    crate::OcrLanguages::new("auto").lines(png, max_side_px)
+}
+
+pub(super) fn ocr_lines_with(
+    png: &[u8],
+    max_side_px: u32,
+    codes: &[String],
+) -> Result<Option<Vec<OcrLine>>, OcrError> {
     with_fallback(
         &LOCAL_BROKEN,
-        || ocr_lines_local(png, max_side_px),
-        || ocr_in_child("lines", png, max_side_px),
+        || ocr_lines_local(png, max_side_px, codes),
+        || ocr_in_child("lines", png, max_side_px, codes),
     )
 }
 
@@ -1092,18 +1252,14 @@ pub fn ocr_lines(png: &[u8], max_side_px: u32) -> Result<Option<Vec<OcrLine>>, O
 pub(crate) fn ocr_png_bytes_local(
     png: &[u8],
     max_side_px: u32,
+    codes: &[String],
 ) -> Result<Option<OcrText>, OcrError> {
     let img = crate::load_rgba(png, max_side_px)?;
-    let lines = run_text_request(&img, |request| {
-        request
-            .results()
-            .map(|obs| {
-                obs.iter()
-                    .filter_map(|o| o.topCandidates(1).firstObject())
-                    .map(|t| (t.string().to_string(), t.confidence()))
-                    .collect()
-            })
-            .unwrap_or_default()
+    let lines = run_text_request(&img, codes, |obs| {
+        obs.iter()
+            .filter_map(|o| o.topCandidates(1).firstObject())
+            .map(|t| (t.string().to_string(), t.confidence()))
+            .collect()
     })?;
     Ok(Some(crate::ocr_text(lines)))
 }
@@ -1113,13 +1269,11 @@ pub(crate) fn ocr_png_bytes_local(
 pub(crate) fn ocr_lines_local(
     png: &[u8],
     max_side_px: u32,
+    codes: &[String],
 ) -> Result<Option<Vec<OcrLine>>, OcrError> {
     let (img, (ow, oh)) = crate::load_scaled(png, max_side_px)?;
     let px = |p: NSPoint| [p.x as f32 * ow as f32, (1.0 - p.y as f32) * oh as f32];
-    let lines = run_text_request(&img, |request| {
-        let Some(obs) = request.results() else {
-            return Vec::new();
-        };
+    let lines = run_text_request(&img, codes, |obs| {
         obs.iter()
             .filter_map(|o| {
                 let cand = o.topCandidates(1).firstObject()?;
@@ -1338,9 +1492,22 @@ pub fn translate_supported() -> bool {
     })
 }
 
-/// 英语 ↔ `target` 的语言包状态；`target` 为 `en` 时查简体中文 ↔ 英语。阻塞（本机查询，很快）。
+pub fn translate_detect(text: &str) -> Option<String> {
+    let text = CString::new(text).ok()?;
+    let mut buf = [0; 64];
+    // SAFETY: 同步写入给定长度的缓冲区；成功时为 NUL 结尾的 UTF-8。
+    unsafe {
+        xp_tr_detect(text.as_ptr(), buf.as_mut_ptr(), buf.len())
+            .then(|| CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
+    }
+}
+
+/// 实际语言对的语言包状态。阻塞（本机查询，很快）。
 /// Translation 框架要靠主队列回调：只在工作线程调用，且主线程在跑事件循环；在主线程上调用会等 10 秒后返回 `Unsupported`。
-pub fn translate_pack(target: &str) -> PackStatus {
+pub fn translate_pack(source: &str, target: &str) -> PackStatus {
+    let Ok(source) = CString::new(source) else {
+        return PackStatus::Unsupported;
+    };
     let Ok(target) = CString::new(target) else {
         return PackStatus::Unsupported;
     };
@@ -1348,7 +1515,7 @@ pub fn translate_pack(target: &str) -> PackStatus {
         return PackStatus::Unsupported;
     }
     // SAFETY: 以 NUL 结尾的字符串，调用期间有效
-    match unsafe { xp_tr_pack(target.as_ptr()) } {
+    match unsafe { xp_tr_pack(source.as_ptr(), target.as_ptr()) } {
         0 => PackStatus::Installed,
         1 => PackStatus::Download,
         _ => PackStatus::Unsupported,
@@ -1414,7 +1581,7 @@ extern "C" fn on_prepared(ctx: *mut c_void, code: i32) {
     let _ = tx.send(code);
 }
 
-/// 弹出系统“下载翻译语言”确认，等用户选择及下载结束（M26 规则 17）。`source` 为空串时同 `translate_pack` 的语言对。
+/// 弹出系统“下载翻译语言”确认，等用户选择及下载结束（M26 规则 17）。
 /// `window` 是正在显示的 xPaste 窗口的 `NSWindow` 指针：确认框靠挂进它的 SwiftUI 视图弹出，隐藏窗口弹不出来。
 /// 阻塞、不设超时（下载时长由系统决定）；视图在主队列上挂，所以**只在工作线程调用**，且主线程在跑事件循环。
 /// 返回下载后的状态：装好了为 `Installed`，取消为 `Download`；确认框弹不出来为 `Err(Failed)`。
@@ -1456,6 +1623,39 @@ pub fn translate_prepare_cancel(window: usize) {
         // SAFETY: 只传一个整数，Swift 侧派到主队列处理
         unsafe { xp_tr_prepare_cancel(window) };
     }
+}
+
+/// 同一时刻生成两个占位符，避免跨午夜时日期和时间不一致。
+#[cfg(feature = "mas")]
+pub fn local_date_time(timestamp: f64) -> (String, String) {
+    use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle as Style};
+    autoreleasepool(|_| {
+        let date = NSDate::dateWithTimeIntervalSince1970(timestamp);
+        let format = |d, t| {
+            NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(&date, d, t).to_string()
+        };
+        (
+            format(Style::ShortStyle, Style::NoStyle),
+            format(Style::NoStyle, Style::ShortStyle),
+        )
+    })
+}
+
+/// 每次取当前地区与用户的小时制覆盖值，不从界面语言推断。
+#[cfg(feature = "mas")]
+pub fn system_locale() -> (Vec<String>, String, bool) {
+    autoreleasepool(|_| {
+        let preferred = preferred_languages();
+        let locale = NSLocale::currentLocale();
+        let region = locale.localeIdentifier().to_string();
+        let hour12 = objc2_foundation::NSDateFormatter::dateFormatFromTemplate_options_locale(
+            &NSString::from_str("j"),
+            0,
+            Some(&locale),
+        )
+        .is_some_and(|s| s.to_string().contains(['h', 'K']));
+        (preferred, region, hour12)
+    })
 }
 
 /// 商店版菜单跟随 macOS 为当前应用选定的首选语言。
@@ -1559,12 +1759,51 @@ pub fn can_paste(_target: Option<isize>) -> PasteBlock {
     }
 }
 
+/// 手动粘贴后定位光标时复核同一个 AX 控件。只在主线程访问和释放 AX 对象。
+pub struct CursorFocus(dispatch2::MainThreadBound<CFRetained<CFType>>);
+
+impl CursorFocus {
+    pub fn capture() -> Option<Self> {
+        let marker = objc2::MainThreadMarker::new()?;
+        let pid = external_pid()?;
+        // SAFETY: Create 返回的引用只交给 CFRetained 一次。
+        let app = unsafe { CFRetained::from_raw(AXUIElementCreateApplication(pid)?) };
+        ax_timeout(&app);
+        let field = ax_attr(&app, "AXFocusedUIElement")?;
+        Some(Self(dispatch2::MainThreadBound::new(field, marker)))
+    }
+
+    pub fn still_focused(&self) -> bool {
+        let Some(marker) = objc2::MainThreadMarker::new() else {
+            return false;
+        };
+        Self::capture().is_some_and(|now| self.0.get(marker) == now.0.get(marker))
+    }
+}
+
 /// 向当前前台应用发 ⌘V。须在主线程调用。
-pub fn paste(_target: Option<isize>) -> Result<(), PlatformError> {
+pub fn paste(
+    target: Option<isize>,
+    still_current: impl FnOnce() -> bool,
+) -> Result<(), PlatformError> {
+    if can_paste(target) != PasteBlock::None {
+        return Err(PlatformError::NoAccessibility);
+    }
+    if target.is_none() || target != current_paste_window() || secure_input_on() {
+        return Err(PlatformError::Input("粘贴目标已变化或正在安全输入".into()));
+    }
+    if !still_current() {
+        return Err(PlatformError::ClipboardChanged);
+    }
     for down in [true, false] {
         let event = CGEvent::new_keyboard_event(None, KEY_V, down)
             .ok_or_else(|| PlatformError::Clipboard("创建按键事件失败".into()))?;
         CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::EventSourceUserData,
+            EXPAND_MARK,
+        );
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     }
     Ok(())
@@ -2148,6 +2387,8 @@ pub fn watch_typing(
     if !accessibility_trusted() {
         return None;
     }
+    // 直接使用事件携带的窗口号，避免每键扫描 WindowServer 窗口列表。
+    let last_window = std::cell::Cell::new(None);
     let handler = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit 传来的事件在回调期间有效
         let event = unsafe { event.as_ref() };
@@ -2158,6 +2399,17 @@ pub fn watch_typing(
         }) {
             crate::KeyInput::Ignore
         } else {
+            let window = event.windowNumber();
+            if last_window
+                .replace(Some(window))
+                .is_some_and(|old| old != window)
+            {
+                on_key(crate::KeyInput::Reset);
+            }
+            if event.isARepeat() || secure_input_on() || ime_composing_likely() {
+                on_key(crate::KeyInput::Reset);
+                return;
+            }
             let f = event.modifierFlags();
             let chars = event
                 .characters()
@@ -2187,12 +2439,12 @@ pub fn watch_typing(
 
 /// 向前台应用连发 `n` 次某个键（按下、松开），不带修饰键（用户还按着 Shift 也不叠上），带上本进程的标记。
 /// 须在主线程调用。
-fn send_plain_key(key: u16, n: usize) -> Result<(), PlatformError> {
+fn send_marked_key(key: u16, n: usize, flags: CGEventFlags) -> Result<(), PlatformError> {
     for _ in 0..n {
         for down in [true, false] {
             let event = CGEvent::new_keyboard_event(None, key, down)
                 .ok_or_else(|| PlatformError::Clipboard("创建按键事件失败".into()))?;
-            CGEvent::set_flags(Some(&event), CGEventFlags(0));
+            CGEvent::set_flags(Some(&event), flags);
             CGEvent::set_integer_value_field(
                 Some(&event),
                 CGEventField::EventSourceUserData,
@@ -2204,17 +2456,135 @@ fn send_plain_key(key: u16, n: usize) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// 发 `n` 次退格（`kVK_Delete` = 51），删掉用户打的关键词（M25 规则 14）。须在主线程调用。
-pub fn send_backspaces(n: usize) -> Result<(), PlatformError> {
-    send_plain_key(51, n)
+/// AX 以 UTF-16 偏移描述选区。只读取光标前与关键词等长的文本，不读取整个控件。
+pub fn replace_keyword(
+    keyword: &str,
+    exact: bool,
+    target: isize,
+    valid: impl Fn() -> bool,
+) -> Result<(), PlatformError> {
+    use objc2_core_foundation::CFRange;
+    const AX_RANGE: u32 = 4; // kAXValueCFRangeType
+    let unavailable = || PlatformError::Input("无法核验关键词范围".into());
+    let pid = external_pid().ok_or_else(unavailable)?;
+    // SAFETY: Create/Copy 结果各交给 CFRetained 一次，范围读写指针指向对应的 CFRange。
+    unsafe {
+        let app = CFRetained::from_raw(AXUIElementCreateApplication(pid).ok_or_else(unavailable)?);
+        ax_timeout(&app);
+        let field = ax_attr(&app, "AXFocusedUIElement").ok_or_else(unavailable)?;
+        ax_timeout(&field);
+        let selection = || ax_attr(&field, "AXSelectedTextRange");
+        let original = selection().ok_or_else(unavailable)?;
+        let mut caret = CFRange {
+            location: 0,
+            length: 0,
+        };
+        let length = keyword.encode_utf16().count() as isize;
+        if length == 0
+            || AXValueGetValue(&original, AX_RANGE, (&raw mut caret).cast()) == 0
+            || caret.length != 0
+            || caret.location < length
+        {
+            return Err(unavailable());
+        }
+        let range = CFRange {
+            location: caret.location - length,
+            length,
+        };
+        let expected = CFRetained::from_raw(
+            AXValueCreate(AX_RANGE, (&raw const range).cast()).ok_or_else(unavailable)?,
+        );
+        let read_range = |r: &CFRange| {
+            let requested =
+                CFRetained::from_raw(AXValueCreate(AX_RANGE, (r as *const CFRange).cast())?);
+            let mut value = std::ptr::null();
+            if AXUIElementCopyParameterizedAttributeValue(
+                &field,
+                &CFString::from_static_str("AXStringForRange"),
+                &requested,
+                &mut value,
+            ) != 0
+            {
+                return None;
+            }
+            let text = CFRetained::from_raw(NonNull::new(value.cast_mut())?);
+            let s = text.downcast::<CFString>().ok()?.to_string();
+            (s.encode_utf16().count() as isize == r.length).then_some(s)
+        };
+        let boundary = || {
+            if range.location == 0 {
+                return crate::keyword_boundary(None);
+            }
+            // AX 使用 UTF-16 索引。向左读两个码元以覆盖代理对。
+            let n = range.location.min(2);
+            read_range(&CFRange {
+                location: range.location - n,
+                length: n,
+            })
+            .is_some_and(|s| crate::keyword_boundary(Some(&s)))
+        };
+        if !read_range(&range).is_some_and(|s| crate::keyword_matches(&s, keyword, exact))
+            || !boundary()
+        {
+            return Err(unavailable());
+        }
+        let same_field = || {
+            external_pid() == Some(pid)
+                && ax_attr(&app, "AXFocusedUIElement").as_ref() == Some(&field)
+        };
+        let at = |wanted: &CFRange| {
+            let mut actual = CFRange {
+                location: 0,
+                length: 0,
+            };
+            selection().is_some_and(|v| {
+                AXValueGetValue(&v, AX_RANGE, (&raw mut actual).cast()) != 0
+                    && actual.location == wanted.location
+                    && actual.length == wanted.length
+            })
+        };
+        let set = |v: &CFType| {
+            AXUIElementSetAttributeValue(
+                &field,
+                &CFString::from_static_str("AXSelectedTextRange"),
+                v,
+            ) == 0
+        };
+        crate::replace_checked(
+            || {
+                same_field()
+                    && !secure_input_on()
+                    && current_paste_window() == Some(target)
+                    && valid()
+            },
+            || at(&caret) && valid() && set(&expected),
+            || same_field() && at(&range),
+            || {
+                if !boundary()
+                    || !ax_attr(&field, "AXSelectedText")
+                        .and_then(|t| t.downcast::<CFString>().ok())
+                        .is_some_and(|t| crate::keyword_matches(&t.to_string(), keyword, exact))
+                    || !same_field()
+                    || !at(&range)
+                    || !valid()
+                {
+                    return Err(unavailable());
+                }
+                paste(Some(target), &valid)
+            },
+            || {
+                set(&original);
+            },
+        )
+    }
 }
 
 /// 发 `n` 次左方向键（`kVK_LeftArrow` = 123），把光标挪到 `{cursor}` 处（M25 规则 15）。须在主线程调用。
 pub fn send_left(n: usize) -> Result<(), PlatformError> {
-    send_plain_key(123, n)
+    send_marked_key(123, n, CGEventFlags(0))
 }
 
-/// 用户按着修饰键时发 ← 是否照样只是 ←（M25 规则 15）：`send_plain_key` 把标志显式设成 0，按着的键不叠上。
+/// 用户按着修饰键时发 ← 是否照样只是 ←（M25 规则 15）：`send_marked_key` 把标志显式设成 0，按着的键不叠上。
 /// 2026-12-16 真机：文本编辑里按着 ⌘、Shift 各发一次，光标都只左移（没跳到行首、没选中），所以不用等修饰键松开
 pub const PLAIN_KEYS_IGNORE_HELD_MODIFIERS: bool = true;
 
@@ -2222,6 +2592,98 @@ pub const PLAIN_KEYS_IGNORE_HELD_MODIFIERS: bool = true;
 pub fn secure_input_on() -> bool {
     // SAFETY: 无参数的只读查询
     unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+/// 应用运行期间持续接收输入源切换，切回原布局时也要打断尚未完成的关键词。
+pub fn watch_keyboard_layout(on_change: impl Fn() + Send + Sync + 'static) {
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        static NSTextInputContextKeyboardSelectionDidChangeNotification: &'static NSString;
+    }
+    let block = block2::RcBlock::new(move |_: NonNull<NSNotification>| on_change());
+    // SAFETY: 只在启动时安装一次，通知与观察者均在应用生命周期内有效。
+    unsafe {
+        std::mem::forget(
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSTextInputContextKeyboardSelectionDidChangeNotification),
+                None,
+                None,
+                &block,
+            ),
+        );
+    }
+}
+
+/// 与全局快捷键插件的 Carbon 键码一致，空位是 ISO 附加键、Return、Tab 和 Space。
+const CARBON_KEYS: &str = r#"ASDFHGZXCV BQWERYT123465=97-80]OU[IP LJ'K;\,/NM.  `"#;
+
+/// 取未按修饰键时的键帽。使用独立的死键状态，不消费用户尚未完成的重音。
+pub fn keyboard_layout() -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    if objc2::MainThreadMarker::new().is_none() {
+        return map;
+    }
+    // SAFETY: TIS 只在主线程查询，Copy 引用持有布局数据直到遍历结束。
+    unsafe {
+        let Some(source) = TISCopyCurrentKeyboardLayoutInputSource() else {
+            return map;
+        };
+        let source = CFRetained::from_raw(source);
+        let Some(prop) = kTISPropertyUnicodeKeyLayoutData else {
+            return map;
+        };
+        let data = TISGetInputSourceProperty(&source, prop).cast::<CFData>();
+        let Some(data) = data.as_ref() else {
+            return map;
+        };
+        let ptr = data.byte_ptr();
+        if ptr.is_null() {
+            return map;
+        }
+        let keyboard = u32::from(LMGetKbdType());
+        for (code, key) in CARBON_KEYS.chars().enumerate() {
+            if key == ' ' {
+                continue;
+            }
+            let mut buf = [0u16; 8];
+            let (mut dead, mut len) = (0, 0);
+            // kUCKeyActionDisplay，kUCKeyTranslateNoDeadKeysMask
+            if UCKeyTranslate(
+                ptr,
+                code as u16,
+                3,
+                0,
+                keyboard,
+                1,
+                &mut dead,
+                buf.len() as u32,
+                &mut len,
+                buf.as_mut_ptr(),
+            ) == 0
+                && let Some(slice) = buf.get(..len as usize)
+                && let Ok(cap) = String::from_utf16(slice)
+                && let Some(label) = crate::keycap(&cap)
+            {
+                map.insert(key.to_string(), label);
+            }
+        }
+    }
+    map
+}
+
+/// 主线程上的全局打字回调和发键前复核共用。只记录进程和输入源，不查询用户内容。
+pub fn typing_context() -> Option<(isize, String)> {
+    Some((external_pid()? as isize, input_mode_id()?))
+}
+
+fn external_pid() -> Option<i32> {
+    let pid = autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|a| a.processIdentifier())
+    })?;
+    other_front(pid, std::process::id())
 }
 
 /// 读当前键盘输入源的一个字符串属性。TIS 要在主线程上调（macOS 14 起在别的线程上调会断言），

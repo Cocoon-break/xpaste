@@ -21,10 +21,12 @@ pub fn name_matches(name: &str, q: &str) -> bool {
         return false;
     }
     let n = name.to_lowercase();
-    n.contains(&q)
-        || n.replace(' ', "").contains(&q)
-        // 拼音只认从名字第一个字起：xin 命中“微信”里的“信”不算（M29 规则 1）
-        || (is_pinyin_query(&q) && find(name, &q).is_some_and(|h| name.starts_with(&h)))
+    n.contains(&q) || n.replace(' ', "").contains(&q) || name_pinyin_matches(name, &q)
+}
+
+// 拼音只认从名字第一个字起：xin 命中“微信”里的“信”不算（M29 规则 1）
+pub(crate) fn name_pinyin_matches(name: &str, q: &str) -> bool {
+    is_pinyin_query(q) && find(name, q).is_some_and(|h| name.starts_with(&h))
 }
 
 /// 一个汉字：`reads[0]` 是默认读音，其后为去重后的其他读音。
@@ -141,7 +143,7 @@ pub fn index_text(s: &str) -> String {
 const MAX_SPLITS: usize = 32;
 
 /// 拼音查询的最长字母数（M05 规则 11）：切分按音节递归，深度随长度增长，粘贴超长字母串会撑爆线程栈
-const MAX_QUERY: usize = 64;
+pub(crate) const MAX_QUERY: usize = 64;
 
 /// `q` 的全部查询短语：每种音节切分一个 `'s1's2…'sk`（末段可为音节前缀），最后是大写的首字母短语。
 /// `q` 不是 3–64 个 ASCII 字母时为空。

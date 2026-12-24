@@ -198,7 +198,7 @@ pub struct Final {
 /// 写剪切板的函数（测试里换成假的）
 pub type Write<'a> = &'a mut dyn FnMut(&[Flavor]) -> Result<u64, PlatformError>;
 /// 贴到原来的应用：关窗口、交还前台、模拟粘贴，返回贴过去没有（测试里换成假的）
-pub type Paste<'a> = &'a mut dyn FnMut() -> bool;
+pub type Paste<'a> = &'a mut dyn FnMut(u64) -> bool;
 
 /// 已进库、但没能放进剪切板时给页面的话
 pub const CLIP_FAILED: &str = "存进表情包了，但没能放进剪切板，再点一次复制";
@@ -283,7 +283,7 @@ pub fn deliver(
     if let Err(e) = state.store().bump_use(id, top, crate::clock::now_ms()) {
         log::warn!("表情包 记使用次数失败 {id}：{e}");
     }
-    out.pasted = then == Then::Paste && paste();
+    out.pasted = then == Then::Paste && paste(seq);
     Ok(out)
 }
 
@@ -473,7 +473,7 @@ mod tests {
                 seen = f.iter().map(|f| f.format.clone()).collect();
                 Ok(42)
             },
-            &mut || panic!("复制不去粘贴"),
+            &mut |_| panic!("复制不去粘贴"),
         )
         .unwrap();
         assert_eq!((o.id, o.clip_error, o.pasted), (id, None, false));
@@ -546,7 +546,7 @@ mod tests {
             id,
             Then::Paste,
             &mut |_: &[Flavor]| Err(PlatformError::Clipboard("x".into())),
-            &mut || panic!("没放进剪切板不去粘贴"),
+            &mut |_| panic!("没放进剪切板不去粘贴"),
         )
         .unwrap();
         assert_eq!(
@@ -582,7 +582,8 @@ mod tests {
                 wrote = true;
                 Ok(43)
             },
-            &mut || {
+            &mut |seq| {
+                assert_eq!(seq, 43);
                 tried = true;
                 false
             },
@@ -601,7 +602,7 @@ mod tests {
                 .is_some()
         );
         // 贴过去了
-        let o = deliver(&state, id, Then::Paste, &mut |_| Ok(44), &mut || true).unwrap();
+        let o = deliver(&state, id, Then::Paste, &mut |_| Ok(44), &mut |_| true).unwrap();
         assert!(o.pasted);
         // 存进表情包：不碰剪切板
         let o = deliver(
@@ -609,7 +610,7 @@ mod tests {
             id,
             Then::Lib,
             &mut |_| panic!("不碰剪切板"),
-            &mut || panic!("不去粘贴"),
+            &mut |_| panic!("不去粘贴"),
         )
         .unwrap();
         assert_eq!((o.clip_error, o.pasted), (None, false));
@@ -617,7 +618,7 @@ mod tests {
         state.store().soft_delete(&[id], 5).unwrap();
         state.store().purge_all_soft_deleted().unwrap();
         assert_eq!(
-            deliver(&state, id, Then::Lib, &mut |_| Ok(1), &mut || true).err(),
+            deliver(&state, id, Then::Lib, &mut |_| Ok(1), &mut |_| true).err(),
             Some(GONE)
         );
     }
@@ -673,7 +674,7 @@ mod tests {
             assert!(gif.data.starts_with(b"GIF89a"));
         }
         assert!(crate::meme_gen::frame_png(&state, id, 1).is_some());
-        let o = deliver(&state, id, Then::Copy, &mut |_| Ok(1), &mut || false).unwrap();
+        let o = deliver(&state, id, Then::Copy, &mut |_| Ok(1), &mut |_| false).unwrap();
         assert_eq!(o.clip_error, None);
         state.store().soft_delete(&[id], 5).unwrap();
         state.store().purge_all_soft_deleted().unwrap();

@@ -45,7 +45,9 @@ pub enum AppError {
         from: String,
         to: String,
     },
-    #[error("系统翻译需要 macOS 26，请在设置里改用 OpenAI 兼容接口")]
+    #[error("系统翻译不支持 {from} → {to}")]
+    TranslateUnsupported { from: String, to: String },
+    #[error("系统翻译需要 macOS 26 或更高版本")]
     TranslateOs,
     /// 其余翻译错误，消息见 M26 规则 13
     #[error("{0}")]
@@ -97,18 +99,26 @@ impl AppError {
         if !english {
             return self.to_string();
         }
+        if let Self::Core(CoreError::InvalidSettings(message)) = self {
+            if let Some(keys) = message.strip_prefix("自动展开关键词冲突：") {
+                return format!("Conflicting snippet keywords: {keys}");
+            }
+            if message.starts_with("关键词“") {
+                return "Another snippet already uses this keyword.".into();
+            }
+        }
         use std::io::ErrorKind as K;
         let shortcut = match self {
             Self::HotkeyTaken => Some("Open xPaste"),
             Self::ShotHotkeyTaken => Some("Screenshot"),
             Self::RecHotkeyTaken => Some("Screen Recording"),
             Self::TranslateHotkeyTaken => Some("Translate"),
-            Self::LineHotkeyTaken => Some("Notes"),
-            Self::BeltHotkeyTaken => Some("Conveyor Belt"),
+            Self::LineHotkeyTaken => Some("Quick Notes"),
+            Self::BeltHotkeyTaken => Some("Paste Queue"),
             Self::MixerHotkeyTaken => Some("Mixer"),
-            Self::MemeHotkeyTaken => Some("Meme"),
-            Self::EditHotkeyTaken => Some("Edit Image Text"),
-            Self::PinsHotkeyTaken => Some("Pins"),
+            Self::MemeHotkeyTaken => Some("Meme Maker"),
+            Self::EditHotkeyTaken => Some("Edit Text in Images"),
+            Self::PinsHotkeyTaken => Some("Floating Images"),
             Self::SnippetHotkeyTaken => Some("Snippets"),
             _ => None,
         };
@@ -124,8 +134,23 @@ impl AppError {
                     "Download the language packs for {from} and {to} to use system translation."
                 );
             }
+            Self::TranslateUnsupported { from, to } => {
+                return format!("System translation does not support {from} → {to}.");
+            }
             Self::TranslateOs => "System translation requires macOS 26 or later.",
             Self::Translate(msg) => match msg.as_str() {
+                "翻译语言已更改，请重新翻译" => "The language changed. Translate again.",
+                "请选择原文语言" => "Choose the source language.",
+                "请选择不同的目标语言，可在设置中保存第二语言" => {
+                    "Choose another target language. You can save a second language in Settings."
+                }
+                "系统翻译不支持这种语言" => {
+                    "System translation does not support this language pair."
+                }
+                "旧译文的语言对不同或不完整，请重新翻译" => {
+                    "The previous translation has a different or incomplete language pair. Translate again."
+                }
+
                 "原文已改动，请重新翻译" => {
                     "The original text changed. Translate it again."
                 }
@@ -135,11 +160,11 @@ impl AppError {
                 _ => "Translation failed. Check your language settings and try again.",
             },
             Self::LineExpired => "Your trial has ended. Adding notes requires xPaste Pro.",
-            Self::LineDuplicate(_) => "This note is already on the line.",
+            Self::LineDuplicate(_) => "This item is already in Quick Notes.",
             Self::Line(msg) => match *msg {
-                "这个版本不含晾衣绳" => "Notes are unavailable in this version.",
+                "这个版本不含晾衣绳" => "Quick Notes is unavailable in this version.",
                 "绳子挂满了（12 张），先摘下几张" => {
-                    "The line holds up to 12 notes. Remove a note first."
+                    "Quick Notes holds up to 12 notes. Remove a note first."
                 }
                 "内容太大，便签里放不下" => "This content is too large for a note.",
                 "这张便签已经摘下了" => "This note was already removed.",
@@ -276,7 +301,7 @@ impl AppError {
             Self::TranslateConfig => "translateConfig",
             Self::TranslatePack { .. } => "translatePack",
             Self::TranslateOs => "translateOs",
-            Self::Translate(_) => "translate",
+            Self::Translate(_) | Self::TranslateUnsupported { .. } => "translate",
             #[cfg(feature = "direct")]
             Self::Update(_) => "update",
             Self::Line(_) | Self::License(_) => "line",
@@ -298,6 +323,19 @@ impl Serialize for AppError {
             s.serialize_field("reason", reason)?;
         }
         s.serialize_field("message", &self.display_message(crate::locale::english()))?;
+        if let Self::TranslatePack { from, to, .. } | Self::TranslateUnsupported { from, to } = self
+        {
+            use xpaste_platform::PackStatus;
+            let state = if matches!(self, Self::TranslatePack { .. }) {
+                PackStatus::Download
+            } else {
+                PackStatus::Unsupported
+            };
+            s.serialize_field(
+                "pair",
+                &crate::translate::TranslationPair::new(from, to, state),
+            )?;
+        }
         if let Self::TranslatePack { from, to, .. } = self {
             s.serialize_field("source", from)?;
             s.serialize_field("target", to)?;
@@ -350,6 +388,19 @@ mod tests {
     fn english_errors_keep_types_and_permission_guidance() {
         for (error, kind, hint) in [
             (AppError::ShotHotkeyTaken, "shotHotkeyTaken", "Screenshot"),
+            (AppError::LineHotkeyTaken, "lineHotkeyTaken", "Quick Notes"),
+            (AppError::BeltHotkeyTaken, "beltHotkeyTaken", "Paste Queue"),
+            (AppError::MemeHotkeyTaken, "memeHotkeyTaken", "Meme Maker"),
+            (
+                AppError::EditHotkeyTaken,
+                "editHotkeyTaken",
+                "Edit Text in Images",
+            ),
+            (
+                AppError::PinsHotkeyTaken,
+                "pinsHotkeyTaken",
+                "Floating Images",
+            ),
             (
                 AppError::License("授权".into()),
                 "line",
@@ -431,7 +482,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(e).unwrap(),
-            json!({"kind": "translatePack", "message": "系统翻译还没有English和简体中文的语言包", "source": "en", "target": "zh-Hans"})
+            json!({"kind": "translatePack", "message": "系统翻译还没有English和简体中文的语言包", "source": "en", "target": "zh-Hans","pair":{"source":"en","target":"zh-Hans","state":"download"}})
         );
         assert!(
             serde_json::to_value(AppError::TranslateOs)

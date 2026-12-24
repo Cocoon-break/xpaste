@@ -35,3 +35,16 @@ skills-lock.json
 *.p8
 *.pfx
 *.pkg
+
+# 开发环境、签名与本地历史
+.env
+.env.*
+*.key
+*.pem
+*.cer
+*.storekit
+*.keychain-db
+*.sqlite
+*.sqlite3
+*.db
+/.worktrees/

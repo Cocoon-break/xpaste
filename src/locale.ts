@@ -78,3 +78,56 @@ export function initPage(pages: Record<string, Record<string, string>>) {
   });
   window.addEventListener('languagechange', () => applyLanguage(language));
 }
+
+export type LocaleContext = {
+  ui: 'zh-CN' | 'en-US';
+  preferred: string[];
+  region: string;
+  hour12: boolean;
+};
+export type SystemLocale = Omit<LocaleContext, 'ui'>;
+
+export function localeContext(ui: LocaleContext['ui'], os: SystemLocale): LocaleContext {
+  // NSLocale 会附带 @calendar 等选项，Intl 需要 BCP 47 标签。
+  let region: string;
+  try {
+    region = new Intl.Locale(os.region.split('@')[0].replace(/_/g, '-')).baseName;
+  } catch {
+    region = new Intl.DateTimeFormat().resolvedOptions().locale;
+  }
+  return { ui, preferred: [...os.preferred], region, hour12: os.hour12 };
+}
+
+export function preferredTarget(preferred: string[]): string {
+  for (const tag of preferred) {
+    try {
+      const locale = new Intl.Locale(tag.replace(/_/g, '-'));
+      if (locale.language === 'zh') return locale.maximize().script === 'Hant' ? 'zh-Hant' : 'zh-Hans';
+      if (['en', 'ja', 'ko', 'es', 'fr', 'de', 'it', 'pt'].includes(locale.language)) return locale.language;
+    } catch { /* 略过无效标识，继续检查下一种系统语言。 */ }
+  }
+  return 'en';
+}
+
+let system: SystemLocale = {
+  preferred: [...(globalThis.navigator?.languages ?? [])],
+  region: new Intl.DateTimeFormat().resolvedOptions().locale,
+  hour12: new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12 ?? false,
+};
+export const currentLocale = () => localeContext(english ? 'en-US' : 'zh-CN', system);
+
+export function watchSystemLocale(read: () => Promise<SystemLocale>) {
+  let request = 0;
+  async function refresh() {
+    const id = ++request;
+    const next = await read().catch(() => null);
+    if (!next || id !== request || !Array.isArray(next.preferred) || typeof next.region !== 'string'
+      || typeof next.hour12 !== 'boolean' || JSON.stringify(next) === JSON.stringify(system)) return;
+    system = next;
+    for (const update of bindings) update();
+    window.dispatchEvent(new Event('xpaste-region-changed'));
+  }
+  window.addEventListener('focus', refresh);
+  window.addEventListener('languagechange', refresh);
+  void refresh();
+}

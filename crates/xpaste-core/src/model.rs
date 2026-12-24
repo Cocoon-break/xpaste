@@ -179,6 +179,14 @@ pub struct Settings {
     pub translate_model: String,
     /// 目标语言代码，见 `translate::Lang`
     pub translate_lang: String,
+    pub translate_primary: String,
+    pub translate_secondary: Option<String>,
+    pub ocr_language: String,
+    pub pinyin_mode: String,
+    pub search_match_case: bool,
+    pub search_fold_accents: bool,
+    pub expansion_match_case: bool,
+    pub snippet_date_format: String,
     /// 划词翻译全局快捷键；空字符串表示不启用（M15、M26 规则 18）
     pub translate_hotkey: String,
     /// 把最近复制或面板选中的记录挂上晾衣绳的全局快捷键；空字符串表示不启用
@@ -469,6 +477,14 @@ impl Default for Settings {
             translate_api_key: Secret::default(),
             translate_model: String::new(),
             translate_lang: "zh-Hans".into(),
+            translate_primary: "system".into(),
+            translate_secondary: None,
+            ocr_language: "auto".into(),
+            pinyin_mode: "auto".into(),
+            search_match_case: false,
+            search_fold_accents: false,
+            expansion_match_case: true,
+            snippet_date_format: "iso".into(),
             translate_hotkey: "Alt+Shift+T".into(),
             line_hotkey: "Alt+Shift+N".into(),
             line_style: LineStyle::default(),
@@ -609,6 +625,9 @@ impl Settings {
             })
         };
         let mut dropped = Vec::new();
+        let old_translation =
+            !stored.contains_key("translatePrimary") && !stored.contains_key("translateSecondary");
+        let old_pinyin = !stored.contains_key("pinyinMode");
         for (k, v) in stored {
             // 新版本才有的字段：旧版不认识，照旧忽略
             let Some(old) = merged.insert(k.clone(), v) else {
@@ -621,6 +640,20 @@ impl Settings {
             }
         }
         let mut s: Self = serde_json::from_value(Value::Object(merged))?;
+        if old_translation {
+            s.translate_primary.clone_from(&s.translate_lang);
+            s.translate_secondary = Some(
+                if s.translate_lang == "en" {
+                    "zh-Hans"
+                } else {
+                    "en"
+                }
+                .into(),
+            );
+        }
+        if old_pinyin {
+            s.pinyin_mode = "on".into();
+        }
         s.disable_clashing_hotkeys();
         Ok((s, dropped))
     }
@@ -1046,6 +1079,37 @@ impl Settings {
         if crate::translate::Lang::from_code(&self.translate_lang).is_none() {
             return fail("不支持这种翻译目标语言");
         }
+        let supported = |code: &str| crate::translate::Lang::from_code(code).is_some();
+        if (self.translate_primary != "system" && !supported(&self.translate_primary))
+            || self
+                .translate_secondary
+                .as_deref()
+                .is_some_and(|s| !supported(s))
+        {
+            return fail("不支持这种翻译目标语言");
+        }
+        if crate::translate::Lang::from_code(&self.translate_primary)
+            .zip(
+                self.translate_secondary
+                    .as_deref()
+                    .and_then(crate::translate::Lang::from_code),
+            )
+            .is_some_and(|(a, b)| a.same_language(b))
+        {
+            return fail("两种翻译语言不能相同");
+        }
+        if !matches!(
+            self.ocr_language.as_str(),
+            "auto" | "en" | "zh-Hans" | "zh-Hant" | "ja" | "ko"
+        ) {
+            return fail("不支持这种识别语言");
+        }
+        if !matches!(self.pinyin_mode.as_str(), "auto" | "on" | "off") {
+            return fail("拼音搜索选项无效");
+        }
+        if !matches!(self.snippet_date_format.as_str(), "iso" | "system") {
+            return fail("片段日期格式无效");
+        }
         // 接口地址不论默认用哪种都校验：设置里两组配置常驻显示（M26 规则 6）
         // 协议名不分大小写（同前端 baseUrlError）
         let url = self.translate_base_url.to_ascii_lowercase();
@@ -1157,6 +1221,8 @@ pub struct Snapshot {
     pub source: Option<AppInfo>,
     /// 应用层用系统接口从文件里读出的文字（PDF）：只进搜索文本，不显示、不参与去重（M05 规则 2）
     pub file_texts: Vec<String>,
+    /// 平台提取时至少有一个文件读取失败。预算耗尽而未尝试的文件不算失败。
+    pub file_texts_failed: bool,
 }
 
 impl fmt::Debug for Snapshot {
@@ -1200,6 +1266,8 @@ pub struct NewRecord {
     pub size: u64,
     pub meta: Option<serde_json::Value>,
     pub search_text: String,
+    /// 已获授权读取的文件文本，供区分大小写时核验。
+    pub search_original: Option<String>,
     pub app: Option<AppInfo>,
     pub flavors: Vec<Flavor>,
     pub bitmap: Option<Vec<u8>>,
@@ -1230,10 +1298,41 @@ pub mod ocr_state {
     pub const UNSUPPORTED: u8 = 5;
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PinyinMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SearchOptions {
+    pub match_case: bool,
+    pub fold_accents: bool,
+    pub pinyin: PinyinMode,
+}
+
+impl From<&Settings> for SearchOptions {
+    fn from(s: &Settings) -> Self {
+        Self {
+            match_case: s.search_match_case,
+            fold_accents: s.search_fold_accents,
+            pinyin: match s.pinyin_mode.as_str() {
+                "off" => PinyinMode::Off,
+                "on" => PinyinMode::On,
+                _ => PinyinMode::Auto,
+            },
+        }
+    }
+}
+
 /// 搜索命中。`snippet` 只在命中来自识别文字（标题不含关键词）时给出；`mark` 是拼音命中时被匹配到的原汉字（字面命中为 None）。不派生 `Debug`：片段是内容。
 #[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
+    /// 完全匹配、词首、子串和拼音依次为 0–3。
+    pub rank: u8,
     pub id: i64,
     pub snippet: Option<String>,
     pub mark: Option<String>,
@@ -1375,6 +1474,7 @@ pub struct RecordDetail {
     pub translation_lang: Option<String>,
     /// 翻译方式标签：`system` 或 `openai:{模型 ID}`（M26 规则 16）
     pub translation_engine: Option<String>,
+    pub translation_source: Option<String>,
     /// 识别出的二维码，从上到下、同一行从左到右（M22）
     pub qr: Vec<QrCode>,
 }
@@ -1648,6 +1748,15 @@ mod tests {
 
     #[test]
     fn translate_settings_are_trimmed_and_validated() {
+        assert!(
+            Settings {
+                translate_primary: "zh-Hant".into(),
+                translate_secondary: Some("zh-Hans".into()),
+                ..Settings::default()
+            }
+            .validate()
+            .is_err()
+        );
         let mut s = Settings {
             translate_api_key: " sk-1\n".into(),
             translate_model: " gpt ".into(),
@@ -1711,7 +1820,7 @@ mod tests {
         );
         assert!(
             Settings {
-                translate_lang: "fr".into(),
+                translate_lang: "xx".into(),
                 ..Default::default()
             }
             .validate()
@@ -2432,6 +2541,26 @@ mod tests {
     }
 
     #[test]
+    fn settings_language_upgrade() {
+        let (s, dropped) = Settings::from_json_lenient(r#"{"translateLang":"ja","hotkey":"Alt+Shift+J","retentionDays":30,"ocrLanguage":"broken"}"#).unwrap();
+        assert_eq!(dropped, ["ocrLanguage"]);
+        assert_eq!(s.translate_primary, "ja");
+        assert_eq!(s.translate_secondary.as_deref(), Some("en"));
+        assert_eq!(s.pinyin_mode, "on");
+        assert_eq!(s.ocr_language, "auto");
+        assert_eq!(s.hotkey, "Alt+Shift+J");
+        assert_eq!(s.retention_days, Some(30));
+        for cfg in [s, Settings::default()] {
+            assert_eq!(
+                Settings::from_json_lenient(&serde_json::to_string(&cfg).unwrap())
+                    .unwrap()
+                    .0,
+                cfg
+            );
+        }
+    }
+
+    #[test]
     fn settings_roundtrip_old_json() {
         let (s, dropped) = Settings::from_json_lenient(r#"{"maxRecords":1000}"#).unwrap();
         assert!(dropped.is_empty());
@@ -2810,6 +2939,7 @@ mod tests {
             translation: None,
             translation_lang: None,
             translation_engine: None,
+            translation_source: None,
             qr: vec![],
         };
         let out = format!("{d:?} {:?}", d.summary);

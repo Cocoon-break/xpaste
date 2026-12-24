@@ -164,7 +164,7 @@ export const onMemeToast = (cb: (text: string) => void): Promise<UnlistenFn> =>
 export const onMemeReveal = (cb: (id: number) => void): Promise<UnlistenFn> =>
   listen<number>('meme-reveal', (e) => cb(e.payload));
 /** 制作窗口关掉、唤起了面板（后端发给面板）：返回面板时 `draft` 为留了草稿；贴过去没成时 `reason` 是退成只复制的原因 */
-export interface MemeBack { draft: boolean; reason: 'needAccessibility' | 'elevated' | 'pasteFailed' | null }
+export interface MemeBack { draft: boolean; reason: 'needAccessibility' | 'elevated' | 'pasteFailed' | 'clipboardChanged' | null }
 export const onMemeBack = (cb: (p: MemeBack) => void): Promise<UnlistenFn> =>
   listen<MemeBack>('meme-back', (e) => cb(e.payload));
 /** 窗口关掉了（Esc、关闭按钮、设置里关掉开关）：页面清空 */

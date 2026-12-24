@@ -1,3 +1,5 @@
+import { formatCount } from './format.ts';
+import { english } from './locale.ts';
 // 设置“Pro”标签的状态行、显示哪些控件、已绑定设备的一行。纯函数。
 import type { Pro } from './api/line';
 
@@ -26,7 +28,7 @@ function renewable(p: Pro, now: number): boolean {
 /** 状态行：试用剩余天数、授权给谁（买断写适用的大版本，订阅写付费到哪天）、试用已结束（存着的授权用不了时直接写原因）；不含晾衣绳的版本为空 */
 export function proLine(p: Pro): string {
   switch (p.state) {
-    case 'trial': return `试用中，还剩 ${p.daysLeft} 天`;
+    case 'trial': return english ? formatCount('remaining', p.daysLeft) : `试用中，还剩 ${p.daysLeft} 天`;
     case 'licensed': return `已授权给 ${p.email}（${kindLabel(p)}）`;
     case 'expired': return p.reason ?? '试用已结束';
     default: return '';
@@ -44,7 +46,7 @@ export function proCard(p: Pro, canBuy: boolean, now = Date.now()): { tone: 'ok'
   const renew = canBuy && renewable(p, now);
   switch (p.state) {
     case 'licensed': return { tone: 'ok', title: `已授权 · ${kindLabel(p)}`, sub: p.email, buy: false, renew, code: false, manage: true };
-    case 'trial': return { tone: 'trial', title: `试用中 · 还剩 ${p.daysLeft} 天`, sub: '试用期内可以用全部 Pro 功能', buy: canBuy, renew, code: true, manage: false };
+    case 'trial': return { tone: 'trial', title: english ? formatCount('remaining', p.daysLeft) : `试用中 · 还剩 ${p.daysLeft} 天`, sub: '试用期内可以用全部 Pro 功能', buy: canBuy, renew, code: true, manage: false };
     default: return { tone: 'off', title: p.state === 'expired' ? p.reason ?? '试用已结束' : '', sub: '激活后照常使用全部 Pro 功能', buy: canBuy && !renew, renew, code: true, manage: false };
   }
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RecordSummary } from './api/types.ts';
-import { rel, type Filter } from './format.ts';
+import { hl, rel, type Filter } from './format.ts';
 import {
   armUndo, canUndo, collageable, counts, cycleFilter, ensureSelection, filterMemo, groupOf, groups, inFilter, isStale, isTextKind, extendRange, memeCategory, mergeable, nextSelection, kwRank, pruneMulti, putOrder, rangeIds, snippetTextChange, tabFilters, visible,
 } from './view.ts';
@@ -228,4 +228,45 @@ test('关键词完全匹配排第一、前缀其次，不分大小写（M25 规�
   assert.equal(kwRank(b, 'hsn'), 0); assert.equal(kwRank(a, 'hs'), 1); assert.equal(kwRank(c, 'hs'), 2); assert.equal(kwRank(a, ''), 2);
   // 没有搜索词时照旧按时间
   assert.deepEqual(visible(new Map([[1, a], [2, b], [3, c]]), 'snip', null, 0).map((r) => r.id), [3, 1, 2]);
+});
+
+test('夏令时开始和结束均按日历分组', () => {
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    for (const [month, day, hours] of [[2, 8, 23], [10, 1, 25]]) {
+      const yesterday = new Date(2026, month, day).getTime();
+      const now = new Date(2026, month, day + 1).getTime();
+      assert.equal(now - yesterday, hours * 3600000);
+      assert.equal(groupOf(mk(1, { copiedAt: yesterday }), 'all', now), '昨天');
+      assert.equal(rel(yesterday, now), '昨天');
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test('搜索只在同组按匹配等级排序，清空后恢复时间顺序', () => {
+  const now = Date.now();
+  const rows = ['js', 'JS Guide', 'node.js', '技术', '置顶', '更早'].map((title, i) =>
+    mk(i, { title, copiedAt: i === 5 ? 0 : now + i, pinned: i === 4 }));
+  const m = new Map(rows.map(r => [r.id, r]));
+  const ranks = new Map([0, 1, 2, 3, 3, 0].map((v, i) => [i, v]));
+  assert.deepEqual(visible(m, 'all', ranks, 3, 'js').map(r => r.id), [4, 0, 1, 2, 3, 5]);
+  assert.deepEqual(visible(m, 'all', null, 3).map(r => r.id), [4, 3, 2, 1, 0, 5]);
+});
+
+test('搜索高亮保留原文和组合重音，区分大小写，不剥离其他文字的标记', () => {
+  const options = { searchMatchCase: true, searchFoldAccents: true };
+  assert.equal(hl('Café Cafe\u0301 café <', 'Cafe', options), '<mark>Café</mark> <mark>Cafe\u0301</mark> café &lt;');
+  assert.equal(hl('ά', 'α', options), 'ά');
+});
+
+test('全部中的表情包按匹配等级排，表情包专页仍按使用次数排', () => {
+  const rows = [meme(1, { uses: 4 }), meme(2, { uses: 1 })];
+  const m = new Map(rows.map(r => [r.id, r]));
+  const ranks = new Map([[1, 3], [2, 0]]);
+  assert.deepEqual(visible(m, 'all', ranks, 3, 'js').map(r => r.id), [2, 1]);
+  assert.deepEqual(visible(m, 'meme', ranks, 3, 'js').map(r => r.id), [1, 2]);
 });

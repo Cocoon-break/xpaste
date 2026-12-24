@@ -7,7 +7,7 @@ import {
 } from '../api/card';
 import { error as logError } from '../api/log';
 import type { AppError, Engines } from '../api/types';
-import { LANG_LABEL, otherEngine, staleDelta, type Engine } from '../translate';
+import { LANG_LABEL, retrySource, otherEngine, staleDelta, type Engine } from '../translate';
 import { composing } from '../ime';
 import { cardHTML, type CardState } from './view';
 import { popSelect } from '../select-pop';
@@ -48,13 +48,13 @@ let downloading = false;
 let want: Engine | undefined;
 /** 这张卡片选的目标语言，空串为自动（M26 规则 20）；sent：上一次按什么原文和语言翻的，改过就是 dirty */
 let pick = '';
-let sent: { text: string; pick: string } | null = null;
+let sent: { text: string; pick: string; from: string } | null = null;
 /** 缺语言包后用户改选的原文语言，空串为系统识别（M26 规则 19）；只有系统翻译带上 */
 let from = '';
 
 const tr = (): Tr | null => (st.kind === 'blocked' ? null : st);
-const dirty = (s: Tr) => !sent || s.source !== sent.text || pick !== sent.pick;
-/** 缺语言包时可改选的原文语言：五种里去掉系统认出的那种和与目标同一种语言的（简繁算同一种） */
+const dirty = (s: Tr) => !sent || s.source !== sent.text || pick !== sent.pick || from !== sent.from;
+/** 缺语言包时可改选的原文语言：去掉系统认出的那种和与目标同一种语言的（简繁算同一种） */
 const base = (c: string) => c.split('-')[0];
 const altOf = (p: { source: string; target: string }) =>
   Object.keys(LANG_LABEL).filter((c) => c !== p.source && base(c) !== base(p.target));
@@ -67,7 +67,7 @@ const bodies = () => [...root.querySelectorAll<HTMLElement>('.c-body')];
 /** 目标语言下拉展开时卡片下面还要留出的高度 */
 let menuRoom = 0;
 /** 当前这张卡片上的目标语言下拉；每次重画先拆掉旧的 */
-let langPop: ReturnType<typeof popSelect> | null = null;
+let langPop: ReturnType<typeof popSelect>[] = [];
 
 addEventListener('xpaste-language-changed', () => {
   if (seq) render();
@@ -77,7 +77,7 @@ function render(pop = false) {
   const s = tr();
   // 另一种能用时就有换用按钮，翻译中也有（M26 规则 16）
   const view: CardState = s
-    ? { ...s, other: engines ? otherEngine(s.engine, engines) : null, pick, dirty: dirty(s), alt: pack ? altOf(pack) : undefined }
+    ? { ...s, other: engines ? otherEngine(s.engine, engines) : null, pick, from, dirty: dirty(s), alt: pack ? altOf(pack) : undefined }
     : st;
   // 新卡片（pop）不沿用上一张卡片的焦点：隐藏前点过的下拉框会被重新聚焦、画出焦点环
   const focused = pop ? undefined : (document.activeElement as HTMLElement | null)?.dataset.act;
@@ -85,13 +85,14 @@ function render(pop = false) {
   const ta = src(), caret = ta && [ta.selectionStart, ta.selectionEnd];
   root.innerHTML = cardHTML(view, wide, MOD);
   // 旧下拉随整块重画一起没了：拆掉它的监听；展开着的话 menuRoom 归零（下面的 fit 按新卡片量高度）
-  langPop?.destroy();
-  langPop = null;
+  for (const pop of langPop) pop.destroy();
   // 目标语言换成应用样式的下拉；弹层伸出卡片底部时窗口临时加高，收起后还原
-  const lang = root.querySelector<HTMLSelectElement>('select[data-act="lang"]');
-  if (lang) langPop = popSelect(lang, root, (px) => {
-    menuRoom = px;
-    fit();
+  langPop = [...root.querySelectorAll<HTMLSelectElement>('.c-to select')].map(lang => {
+    lang.id = 'card-' + lang.dataset.act;
+    return popSelect(lang, root, (px) => {
+      menuRoom = px;
+      fit();
+    });
   });
   if (pop) root.firstElementChild?.classList.add('pop-in');
   if (focused) root.querySelector<HTMLElement>(`[data-act="${focused}"]:not([hidden])`)?.focus();
@@ -134,6 +135,7 @@ installTips();
 
 void onCardShow((p) => {
   clearTimeout(timer);
+  if (p.seq < seq) return;
   seq = p.seq;
   lastH = 0;
   lastWide = wide = moved = false;
@@ -158,16 +160,16 @@ void onCardShow((p) => {
     src()?.setSelectionRange(draft.length, draft.length);
   } else {
     st = { kind: 'busy', source: p.source ?? '', engine: p.engine ?? '', text: '', noAccess: p.noAccess, elevated: p.elevated, other: null };
-    sent = { text: st.source, pick };
+    sent = { text: st.source, pick, from };
     render(true);
   }
-  void translateEngines().then((e) => { engines = e; render(); }, () => {});
+  void translateEngines().then((e) => { if (seq === p.seq) { engines = e; render(); } }, () => {});
 });
 
-// 增量不带 seq：只收翻译中的；重翻前已清空，旧请求的后端也不再发，路上迟到的按方式丢掉
-void onCardDelta((d, engine) => {
+void onCardDelta(({text: d, engine, seq: at, source, lang}) => {
+  if (seq !== at || (sent?.pick && sent.pick !== lang) || (sent?.from && sent.from !== source)) return;
   const s = tr();
-  if (s?.kind !== 'busy' || staleDelta(engine, want)) return;
+  if (s?.kind !== 'busy' || dirty(s) || staleDelta(engine, want)) return;
   const placeholder = !s.text;
   s.text += d;
   if (placeholder) return render();
@@ -179,11 +181,14 @@ void onCardDelta((d, engine) => {
 void onCardDone((p) => {
   const s = tr();
   if (!s || p.seq !== seq) return;
+  if (dirty(s)) { s.kind = 'idle'; s.text = ''; render(); return; }
   // 成功以完整译文为准；失败保留已收到的部分（标题为“翻译中断”）
+  s.pair = p.pair ?? p.error?.pair ?? undefined;
   if (p.ok) Object.assign(s, { kind: 'done', text: p.text ?? '', engine: p.engine, lang: p.lang ?? undefined });
   else {
     Object.assign(s, { kind: 'fail', engine: p.engine, error: p.error?.message ?? '翻译失败', errorKind: p.error?.kind });
-    pack = p.error?.kind === 'translatePack' ? { source: p.error.source ?? '', target: p.error.target ?? '' } : null;
+    if (p.error?.kind === 'translate') wide = true;
+    pack = s.pair?.state === 'download' ? s.pair : null;
   }
   render();
 });
@@ -199,15 +204,14 @@ async function go(engine?: Engine) {
   seq = at + 1;
   pack = null;
   want = e;
-  sent = { text: s.source, pick };
+  sent = { text: s.source, pick, from };
   Object.assign(s, {
-    kind: 'busy', text: '', error: undefined, errorKind: undefined, copied: false, lang: undefined,
+    kind: 'busy', pair: undefined, text: '', error: undefined, errorKind: undefined, copied: false, lang: undefined,
     engine: e === 'system' ? 'system' : e === 'openai' ? `openai:${engines?.model ?? ''}` : '',
   });
   render();
   try {
-    // 换用 AI 翻译时不带原文语言：AI 自己判断
-    const r = await cardTranslate(at, s.source, pick || null, (e === 'system' && from) || null, e);
+    const r = await cardTranslate(at, s.source, pick || null, from || null, e);
     if (r.seq === seq && st === s && s.kind === 'busy') { s.engine = r.engine; render(); }
   } catch {
     // 卡片已关闭或已被取代：窗口已撤下
@@ -235,12 +239,13 @@ async function copy() {
 /** 下载语言包（M26 规则 17）：装好后用系统翻译重试；取消或失败时把键盘拿回来（下载期间失焦被忽略，不拿回来 Esc 和点别处都不再生效） */
 async function downloadPack() {
   const s = tr();
-  if (!s || !pack || downloading) return;
+  if (!s || !pack || dirty(s) || downloading) return;
+  const pair = pack;
   const at = seq;
   let r: 'installed' | 'download' = 'download';
   downloading = true;
   try {
-    r = await translateDownload('tr-card', pack.source, pack.target);
+    r = await translateDownload('tr-card', pair.source, pair.target);
   } catch (e) {
     const err = e as AppError;
     // 已有一个语言包在下载（面板或设置里点的）：后端拒绝第二个，不报
@@ -249,7 +254,11 @@ async function downloadPack() {
     downloading = false;
   }
   if (at !== seq) return;
-  if (r === 'installed') void go('system');
+  if (r === 'installed' && !dirty(s)) {
+    from = retrySource(pair.source);
+    pick = pair.target;
+    void go('system');
+  }
   else void cardFocus(at);
 }
 
@@ -282,8 +291,9 @@ root.addEventListener('input', (e) => {
 });
 root.addEventListener('change', (e) => {
   const t = e.target as HTMLSelectElement;
-  if (!t.matches('select[data-act="lang"]')) return;
-  pick = t.value;
+  if (t.dataset.act === 'source') from = t.value;
+  else if (t.dataset.act === 'lang') pick = t.value;
+  else return;
   render();
 });
 

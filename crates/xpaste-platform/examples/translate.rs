@@ -27,7 +27,7 @@ fn run() {
     );
     println!(
         "translate_pack(zh-Hans): {:?}",
-        xpaste_platform::translate_pack("zh-Hans")
+        xpaste_platform::translate_pack("en", "zh-Hans")
     );
     // 中间几条是识别容易认错的源语言（test 认成法语、ok 认成波兰语、你好 认成繁体）：只装了简体中文 ↔ 英语时也应译出来；
     // 最后一条指定源语言（划词卡片上选的“原文”），不再识别

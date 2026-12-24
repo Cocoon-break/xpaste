@@ -158,13 +158,19 @@ pub async fn shot_translate_again(
     window: WebviewWindow,
     generation: u64,
     engine: Option<String>,
+    from: Option<String>,
+    target: Option<String>,
 ) -> Result<shot::ShotOutcome, AppError> {
+    let from = crate::commands::translate::parse_language(from)?;
+    let target = crate::commands::translate::parse_language(target)?;
     let i = index_of(&window)?;
     let engine = crate::commands::translate::parse_engine(engine.as_deref())?;
     // 等翻译是阻塞调用（block_on）
-    tauri::async_runtime::spawn_blocking(move || shot::translate_again(&app, generation, i, engine))
-        .await
-        .map_err(|_| AppError::Invalid("截图处理中断".into()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        shot::translate_again(&app, generation, i, engine, from, target)
+    })
+    .await
+    .map_err(|_| AppError::Invalid("截图处理中断".into()))?
 }
 
 /// 倒计时结束，开始录屏（M24）。`generation` 与 `index` 取自 `shot-begin` 载荷：只接受当前这一次截图、

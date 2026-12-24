@@ -39,3 +39,14 @@ test('copyToast：仅复制且首次进入常用时两句合并', () =>
     copyToast({ result: 'copiedOnly', reason: 'elevated' }, 'windows', 3),
     '这条已经用了 3 次，已加入“常用”；在目标应用中按 Ctrl + V 粘贴',
   ));
+
+test('剪切板变化时面板、常用和回贴都提示重新复制', () => {
+  const r = { result: 'copiedOnly', reason: 'clipboardChanged' } as const;
+  for (const os of ['macos', 'windows'] as const) {
+    const message = '剪切板内容可能已变化，请重新复制';
+    assert.equal(copyStatus(r, os), message);
+    assert.equal(copyToast(r, os, null), message);
+    assert.equal(copyToast(r, os, 3), message);
+    assert.equal(needsAccessibility(r), false);
+  }
+});

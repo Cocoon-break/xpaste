@@ -95,7 +95,7 @@ pub enum Entry {
 /// 打开窗口时记下的来处，关窗口时用
 #[derive(Clone, Debug, PartialEq)]
 pub struct Origin {
-    /// 打开前的前台窗口（只有 Windows 有），关掉时交还、贴过去时按它粘贴
+    /// 打开前的前台窗口，关掉时交还、贴过去时按它粘贴
     pub back: Option<isize>,
     /// 粘贴目标的应用名
     pub target: Option<String>,
@@ -144,13 +144,9 @@ pub fn arrive(
 /// `follow`（macOS）：贴的时候按给此刻最前面的应用，目标跟着换成它；从托盘打开的照旧没有目标。
 /// 不跟（Windows）：贴回打开时记下的那个窗口，不改
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn retarget(
-    o: &mut Origin,
-    follow: bool,
-    front: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+pub fn retarget(o: &mut Origin, follow: bool, front: impl FnOnce() -> Front) -> Option<String> {
     if follow && !o.tray {
-        o.target = front();
+        (o.back, o.target) = front();
     }
     o.target.clone()
 }
@@ -159,7 +155,7 @@ pub fn retarget(
 /// 先取前台应用名再拿锁写回，不拿着锁调 AppKit
 #[cfg(target_os = "macos")]
 pub fn refresh_target() -> Option<String> {
-    let front = front_name();
+    let front = foreground();
     let mut rt = rt();
     if !rt.open {
         return None;
@@ -174,12 +170,16 @@ pub fn refresh_target() -> Option<String> {
     rt.open.then(|| rt.origin.target.clone()).flatten()
 }
 
-/// 前台窗口（只有 Windows 有）和前台应用的名字
+/// 前台窗口和前台应用的名字
 pub(crate) type Front = (Option<isize>, Option<String>);
 
 /// 此刻的前台窗口和前台应用的名字（同采集时的来源应用名）
 pub(crate) fn foreground() -> Front {
-    foreground_of(xpaste_platform::foreground_window())
+    #[cfg(target_os = "macos")]
+    let window = xpaste_platform::current_paste_window();
+    #[cfg(windows)]
+    let window = xpaste_platform::foreground_window();
+    foreground_of(window)
 }
 
 /// 前台窗口已经记好时（截图遮罩进来之前记的）：它和应用的名字；macOS 上名字取此刻最前面的应用
@@ -188,7 +188,7 @@ pub(crate) fn foreground_of(back: Option<isize>) -> Front {
     #[cfg(windows)]
     let name = back.and_then(xpaste_platform::window_app_name);
     #[cfg(not(windows))]
-    let name = front_name();
+    let name = back.and_then(|_| front_name());
     (back, name)
 }
 
@@ -510,26 +510,30 @@ pub fn back(app: &AppHandle, draft: bool) {
 
 /// 贴到原来的应用（剪切板已写好）：关掉窗口、把前台交还给打开前的窗口，替用户按一次粘贴。
 /// 做不了模拟粘贴、粘贴失败时退成只复制，唤起面板给出面板粘贴同样的降级提示。返回贴过去没有；窗口已经关了时不粘贴
-pub fn paste_back(app: &AppHandle, id: i64) -> bool {
+pub fn paste_back(app: &AppHandle, id: i64, seq: u64) -> bool {
     let Some(o) = shut() else { return false };
     crate::meme_window::hide(app, o.back);
-    paste_into(app, o.back, &format!("表情包 id={id}"))
+    paste_into(app, o.back, seq, &format!("表情包 id={id}"))
 }
 
 /// 替用户按一次粘贴（窗口已经关了、剪切板已经写好；改字也用）。没成的唤起面板给出降级提示，返回 false
-pub(crate) fn paste_into(app: &AppHandle, back: Option<isize>, label: &str) -> bool {
+pub(crate) fn paste_into(app: &AppHandle, back: Option<isize>, seq: u64, label: &str) -> bool {
     use crate::commands::records::{CopyResult, paste_blocking, paste_or_degrade};
     let r = paste_or_degrade(
         xpaste_platform::can_paste(back),
         back,
         label,
+        || crate::commands::records::paste_sequence_current(seq),
         || {},
-        || paste_blocking(app, back),
+        || paste_blocking(app, back, seq, 0),
         || {},
     );
     let CopyResult::CopiedOnly { reason } = r else {
         return true;
     };
+    if !crate::commands::records::may_reshow_after_paste(back) {
+        return false;
+    }
     let payload = BackPayload {
         draft: false,
         reason: Some(reason),
@@ -822,13 +826,15 @@ mod tests {
         // macOS：换成此刻最前面的应用；前台是 xPaste 自己时没有目标，再切回别的应用又有
         let mut o = wx.clone();
         assert_eq!(
-            retarget(&mut o, true, || Some("备忘录".into())).as_deref(),
+            retarget(&mut o, true, || (Some(42), Some("备忘录".into()))).as_deref(),
             Some("备忘录")
         );
         assert_eq!(o.target.as_deref(), Some("备忘录"));
-        assert_eq!(retarget(&mut o, true, || None), None);
+        assert_eq!(o.back, Some(42));
+        assert_eq!(retarget(&mut o, true, || (None, None)), None);
+        assert_eq!(o.back, None);
         assert_eq!(
-            retarget(&mut o, true, || Some("微信".into())).as_deref(),
+            retarget(&mut o, true, || (Some(7), Some("微信".into()))).as_deref(),
             Some("微信")
         );
         // 从托盘打开的一直没有目标，也不取前台

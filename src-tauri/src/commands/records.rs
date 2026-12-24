@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
-use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
+#[cfg(target_os = "macos")]
+use std::sync::mpsc;
+use std::sync::{LazyLock, Mutex, PoisonError};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use serde::Serialize;
@@ -73,16 +76,18 @@ fn needs_video_backfill(d: &RecordDetail) -> bool {
 
 #[tauri::command(async)]
 pub fn search(state: State<'_, AppState>, q: String) -> Result<Vec<SearchHit>, AppError> {
-    Ok(state.store().search_hits(&q)?)
+    let options = xpaste_core::SearchOptions::from(&*state.settings());
+    Ok(state.store().search_with_options(&q, options)?)
 }
 
 /// 来源筛选的建议（M29 规则 1）：`names` 里对得上输入的应用名，顺序不变。
 /// 应用名由前端从已加载的记录里给，这里只做名字、拼音与首字母的比对。
 #[tauri::command]
-pub fn match_apps(q: String, names: Vec<String>) -> Vec<String> {
+pub fn match_apps(state: State<'_, AppState>, q: String, names: Vec<String>) -> Vec<String> {
+    let options = xpaste_core::SearchOptions::from(&*state.settings());
     names
         .into_iter()
-        .filter(|n| xpaste_core::pinyin::name_matches(n, &q))
+        .filter(|n| options.name_matches(n, &q))
         .collect()
 }
 
@@ -236,9 +241,43 @@ pub fn count_unpinned(state: State<'_, AppState>) -> Result<u32, AppError> {
     Ok(state.store().count_unpinned()?)
 }
 
-/// 重新识别：只对失败、跳过、本机不支持的记录生效，置回待识别并插队（面板可见也立即开始）；其他状态什么也不做。
+/// 有过结果的图片重新识别前不置回待识别，失败或未读到文字时保留原文、译文与索引。
 #[tauri::command(async)]
-pub fn reocr(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<(), AppError> {
+pub fn reocr(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<bool, AppError> {
+    let _guard = state.ocr.try_reocr(id).ok_or_else(|| {
+        AppError::Invalid(
+            crate::locale::text(
+                "这条记录正在识别中",
+                "Recognition is already in progress for this record.",
+            )
+            .into(),
+        )
+    })?;
+    let prior = state.store().ocr_state(id)?;
+    if matches!(prior, Some(ocr_state::TEXT | ocr_state::EMPTY)) {
+        let preference = state.settings().ocr_language.clone();
+        let languages = xpaste_platform::OcrLanguages::new(&preference);
+        let (status, text, _) =
+            crate::ocr::recognize(&state, id, &languages, crate::ocr::Scan::Replace);
+        let changed = if status == ocr_state::TEXT {
+            state.store().set_ocr_result(id, status, text.as_deref())?
+        } else {
+            None
+        };
+        let Some(changed) = changed else {
+            return Err(AppError::Invalid(
+                crate::locale::text(
+                    "未识别到新文字，已保留原结果",
+                    "No new text found. The previous result was kept.",
+                )
+                .into(),
+            ));
+        };
+        if changed {
+            emit_summary(&app, RECORD_UPDATED, id);
+        }
+        return Ok(changed);
+    }
     let reset = {
         let store = state.store();
         matches!(
@@ -250,7 +289,7 @@ pub fn reocr(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<(), 
         emit_summary(&app, RECORD_UPDATED, id);
         state.ocr.push_front(id);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[derive(Debug, Serialize)]
@@ -304,33 +343,32 @@ pub async fn copy(
         (None, Some(f)) => f,
         (None, None) => precheck(&state, id)?,
     };
-    let r = write_then_paste(&app, &state, &flavors, &[id], paste).await?;
-    if let (CopyResult::Pasted, Some(f)) = (&r, &filled)
-        && f.cursor_back > 0
-    {
-        let n = f.cursor_back;
-        // Shift + Enter（粘贴为纯文本）的 Shift 可能还按着：move_cursor_back 等它松开再发 ←
-        tauri::async_runtime::spawn_blocking(move || move_cursor_back(&app, n))
-            .await
-            .map_err(|e| AppError::Invalid(format!("阻塞任务失败：{e}")))?;
-    }
-    Ok(r)
+    let cursor_back = filled.as_ref().map_or(0, |f| f.cursor_back);
+    write_with(&app, &state, &flavors, &[id], paste, true, cursor_back).await
 }
 
-/// Windows 上面板粘贴片段后最多等修饰键松开这么久（M25 规则 15）：`Ctrl + 1–9` 选片段时 Ctrl 松得慢一点就超过 300 ms
-const CURSOR_KEYS_UP_MS: u64 = 2000;
-
-/// 粘贴后把光标退回 `n` 个字符（`{cursor}`）：等目标应用吃完粘贴，再到主线程发 ← 键。
-/// macOS 发的 ← 不带按着的修饰键，不用等；Windows 上按着 Shift / Ctrl 发 ← 会变成选中 / 按词跳，要等松开，等不到就不移。
-fn move_cursor_back(app: &AppHandle, n: usize) {
+/// macOS 粘贴后等目标应用吃完粘贴，再到主线程发 ← 键。
+#[cfg(target_os = "macos")]
+fn move_cursor_back(
+    app: &AppHandle,
+    n: usize,
+    target: isize,
+    seq: u64,
+    focus: xpaste_platform::CursorFocus,
+) {
     std::thread::sleep(Duration::from_millis(50));
-    if !xpaste_platform::PLAIN_KEYS_IGNORE_HELD_MODIFIERS
-        && !crate::expand::wait_keys_up(CURSOR_KEYS_UP_MS)
-    {
-        return log::info!("移动光标 跳过：修饰键没松开 n={n}");
-    }
     let (tx, rx) = mpsc::channel();
     let sent = app.run_on_main_thread(move || {
+        if target == 0
+            || !focus.still_focused()
+            || xpaste_platform::current_paste_window() != Some(target)
+            || xpaste_platform::change_count() != seq
+            || xpaste_platform::secure_input_on()
+            || xpaste_platform::can_paste(Some(target)) != PasteBlock::None
+        {
+            let _ = tx.send(Ok(()));
+            return;
+        }
         let _ = tx.send(xpaste_platform::send_left(n));
     });
     match sent.map_err(|e| e.to_string()).and_then(|()| {
@@ -344,8 +382,18 @@ fn move_cursor_back(app: &AppHandle, n: usize) {
 }
 
 /// 本地时间的 `YYYY-MM-DD` 与 `HH:mm`（`{date}`、`{time}`）。
-pub fn now_date_time() -> (String, String) {
-    let now = chrono::Local::now();
+pub fn now_date_time(state: &AppState) -> (String, String) {
+    let system = state.settings().snippet_date_format == "system";
+    snippet_date_time(chrono::Local::now(), system)
+}
+
+fn snippet_date_time(now: chrono::DateTime<chrono::Local>, system: bool) -> (String, String) {
+    #[cfg(all(feature = "mas", target_os = "macos"))]
+    if system {
+        return xpaste_platform::local_date_time(now.timestamp() as f64);
+    }
+    #[cfg(not(all(feature = "mas", target_os = "macos")))]
+    let _ = system;
     (
         now.format("%Y-%m-%d").to_string(),
         now.format("%H:%M").to_string(),
@@ -367,7 +415,7 @@ fn snippet_fill(state: &AppState, id: i64) -> Result<Option<Filled>, AppError> {
     } else {
         None
     };
-    let (date, time) = now_date_time();
+    let (date, time) = now_date_time(state);
     Ok(Some(fill(&text, clip.as_deref(), &date, &time)))
 }
 
@@ -508,6 +556,7 @@ pub async fn collage_paste(
         &ids,
         paste,
         false,
+        0,
     )
     .await
 }
@@ -598,6 +647,7 @@ pub async fn split_paste(
         &[id],
         paste,
         true,
+        0,
     )
     .await
 }
@@ -754,7 +804,7 @@ pub(crate) async fn write_then_paste(
     ids: &[i64],
     paste: bool,
 ) -> Result<CopyResult, AppError> {
-    write_with(app, state, flavors, ids, paste, true).await
+    write_with(app, state, flavors, ids, paste, true, 0).await
 }
 
 /// `marked` 为 false 时不标记自身写入，监听器会把内容当新记录入库（拼接、分割用）。
@@ -765,7 +815,9 @@ async fn write_with(
     ids: &[i64],
     paste: bool,
     marked: bool,
+    cursor_back: usize,
 ) -> Result<CopyResult, AppError> {
+    let target = Some(state.previous_window.load(Ordering::Relaxed)).filter(|&h| h != 0);
     let bytes: usize = flavors.iter().map(|f| f.data.len()).sum();
     let label = if ids.len() == 1 {
         format!("id={}", ids[0])
@@ -775,20 +827,27 @@ async fn write_with(
     // 使用时间取在写剪切板之前、再早 1 ms：拼接写回后监听器入库的新记录（时间在写之后）总排在各源记录前面，
     // 不论入库和下面的 bump_use 谁先跑（M09 规则 8）
     let used_at = now_ms() - 1;
-    // 不标记自身写入时没有序号要记：监听器会把它当新记录入库
+    // 拼接结果也要保留本次写入序号供回贴核验，但不标记为自身写入。
     let written = if marked {
-        write_marked(state, || xpaste_platform::write(flavors)).map(Some)
+        write_marked(state, || xpaste_platform::write(flavors))
     } else {
-        xpaste_platform::write(flavors).map(|_| None).map_err(|e| {
-            log::warn!("写剪切板出错：{e}");
-            AppError::ClipboardWrite
-        })
+        xpaste_platform::write(flavors)
+            .inspect(|seq| {
+                crate::clipboard::generated_image(
+                    *seq,
+                    xpaste_core::capture::GeneratedKind::Collage,
+                );
+            })
+            .map_err(|e| {
+                log::warn!("写剪切板出错：{e}");
+                AppError::ClipboardWrite
+            })
     };
     let seq = written.inspect_err(|_| {
         log::warn!("写入剪切板失败 {label} bytes={bytes}");
     })?;
     // 采集管道跳过自身写入：剪切板里此刻是这一条，替它记上（表情包制作窗口里按 ⌘V 认它）
-    if let (Some(seq), [id]) = (seq, ids) {
+    if marked && let [id] = ids {
         crate::clipboard::seen(seq, Some(*id));
     }
     let move_to_top = state.settings().move_to_top;
@@ -799,24 +858,30 @@ async fn write_with(
     if !paste {
         return Ok(CopyResult::Copied);
     }
-    let target = Some(state.previous_window.load(Ordering::Relaxed)).filter(|&h| h != 0);
     let (a, label) = (app.clone(), format!("{label} bytes={bytes}"));
     tauri::async_runtime::spawn_blocking(move || {
         paste_or_degrade(
             xpaste_platform::can_paste(target),
             target,
             &label,
+            || paste_sequence_current(seq),
             || {
                 // Windows：面板还在前台时先把目标窗口切到前台（本进程是前台进程，系统允许），再隐藏面板。
                 // 先隐藏的话系统按上下顺序激活别的窗口、本进程不再是前台，切回目标可能被拒，粘贴超时、面板弹回来
                 #[cfg(windows)]
-                if let Some(h) = target {
+                if let Some(h) = target
+                    && xpaste_platform::frontmost_is_self()
+                {
                     xpaste_platform::activate_window(h);
                 }
                 crate::panel::hide(&a)
             },
-            || paste_blocking(&a, target),
-            || crate::panel::reshow(&a),
+            || paste_blocking(&a, target, seq, cursor_back),
+            || {
+                if may_reshow_after_paste(target) {
+                    crate::panel::reshow(&a);
+                }
+            },
         )
     })
     .await
@@ -824,22 +889,31 @@ async fn write_with(
 }
 
 /// 剪切板写好之后去粘贴（面板的 Enter、表情包制作窗口的“贴到…”共用）：做不了模拟粘贴时直接退成只复制（不收起窗口）；
-/// 能做就先 `hide` 收起窗口，再 `paste`（阻塞：等焦点回到目标、在主线程按键），失败时 `reshow` 让用户看到降级提示。
+/// 能做就先 `hide` 收起窗口，再 `paste`（阻塞：等焦点回到目标、核验后按键），失败时 `reshow` 让用户看到降级提示。
 pub(crate) fn paste_or_degrade(
     block: PasteBlock,
     target: Option<isize>,
     label: &str,
+    current: impl FnOnce() -> bool,
     hide: impl FnOnce(),
-    paste: impl FnOnce() -> Result<(), String>,
+    paste: impl FnOnce() -> Result<(), PlatformError>,
     reshow: impl FnOnce(),
 ) -> CopyResult {
-    match plan_paste(block, target, cfg!(windows)) {
+    // 安全检查或失焦可能早于平台发键前的序号核验。所有降级提示都要再验证一次。
+    let copied_only = |reason| CopyResult::CopiedOnly {
+        reason: if current() {
+            reason
+        } else {
+            "clipboardChanged"
+        },
+    };
+    match plan_paste(block, target) {
         PastePlan::CopyOnly(reason) => {
             if reason == REASON_PASTE_FAILED {
                 // 从托盘打开后按 Enter 是正常路径，不算警告
                 log::info!("模拟粘贴跳过：没有记录到目标窗口");
             }
-            CopyResult::CopiedOnly { reason }
+            copied_only(reason)
         }
         PastePlan::Paste => {
             hide();
@@ -851,9 +925,11 @@ pub(crate) fn paste_or_degrade(
                 Err(e) => {
                     log::warn!("模拟粘贴失败 {label}：{e}");
                     reshow();
-                    CopyResult::CopiedOnly {
-                        reason: REASON_PASTE_FAILED,
-                    }
+                    copied_only(if matches!(e, PlatformError::ClipboardChanged) {
+                        "clipboardChanged"
+                    } else {
+                        REASON_PASTE_FAILED
+                    })
                 }
             }
         }
@@ -936,32 +1012,93 @@ enum PastePlan {
     Paste,
 }
 
-fn plan_paste(block: PasteBlock, target: Option<isize>, windows: bool) -> PastePlan {
+fn plan_paste(block: PasteBlock, target: Option<isize>) -> PastePlan {
     match block {
         PasteBlock::NeedAccessibility => PastePlan::CopyOnly("needAccessibility"),
         PasteBlock::Elevated => PastePlan::CopyOnly("elevated"),
-        // Windows 不知道目标窗口时不盲发 Ctrl+V（M09 失败处理：不粘贴到错误位置）
-        PasteBlock::None if windows && target.is_none() => PastePlan::CopyOnly(REASON_PASTE_FAILED),
+        // 面板及制作窗口均须明确目标（M09 失败处理：不粘贴到错误位置）
+        PasteBlock::None if target.is_none() => PastePlan::CopyOnly(REASON_PASTE_FAILED),
         PasteBlock::None => PastePlan::Paste,
     }
 }
 
-/// 等窗口消失、焦点回到上一个应用后在主线程粘贴。sleep 与等待主线程都是阻塞调用，不要在异步任务里直接调。
-pub(crate) fn paste_blocking(app: &AppHandle, target: Option<isize>) -> Result<(), String> {
-    std::thread::sleep(Duration::from_millis(50));
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(xpaste_platform::paste(target));
-    })
-    .map_err(|e| format!("切换到主线程失败：{e}"))?;
-    rx.recv()
-        .map_err(|_| "主线程未返回结果".to_string())?
-        .map_err(|e| e.to_string())
+// Windows 读不到序号时返回 0，MAX 是应用的未写入标记。不能证明仍是本次复制就不发键。
+fn paste_sequence_matches(written: u64, current: u64) -> bool {
+    written != 0 && written != u64::MAX && written == current
+}
+
+pub(crate) fn paste_sequence_current(seq: u64) -> bool {
+    paste_sequence_matches(seq, xpaste_platform::change_count())
+}
+
+/// 用户已切到第三个窗口时，失败提示也不能把键盘焦点抢回面板。
+pub(crate) fn may_reshow_after_paste(target: Option<isize>) -> bool {
+    !cfg!(windows)
+        || target.is_none()
+        || xpaste_platform::frontmost_is_self()
+        || xpaste_platform::current_paste_window() == target
+}
+
+/// Windows 的 UIA 与 SendInput 都在阻塞线程执行；macOS 的前台查询留在主线程。
+pub(crate) fn paste_blocking(
+    app: &AppHandle,
+    target: Option<isize>,
+    seq: u64,
+    cursor_back: usize,
+) -> Result<(), PlatformError> {
+    let current = move || paste_sequence_current(seq);
+    #[cfg(windows)]
+    {
+        let _ = app;
+        xpaste_platform::paste_with_cursor(target, cursor_back, current)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::sleep(Duration::from_millis(50));
+        let (tx, rx) = mpsc::channel();
+        app.run_on_main_thread(move || {
+            // 取不到控件只跳过定位，普通粘贴保持不变。
+            let focus = if cursor_back > 0 {
+                xpaste_platform::CursorFocus::capture()
+            } else {
+                None
+            };
+            let _ = tx.send(xpaste_platform::paste(target, current).map(|()| focus));
+        })
+        .map_err(|e| PlatformError::Input(format!("切换到主线程失败：{e}")))?;
+        let focus = rx
+            .recv()
+            .map_err(|_| PlatformError::Input("主线程未返回结果".into()))??;
+        if let (Some(focus), Some(window)) = (focus, target) {
+            move_cursor_back(app, cursor_back, window, seq, focus);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expand_date_and_time_use_same_instant() {
+        use chrono::TimeZone;
+        let before = chrono::Local
+            .with_ymd_and_hms(2026, 12, 31, 23, 59, 59)
+            .unwrap();
+        let after = before + chrono::Duration::seconds(1);
+        assert_eq!(
+            snippet_date_time(before, false),
+            ("2026-12-31".into(), "23:59".into())
+        );
+        assert_eq!(
+            snippet_date_time(after, false),
+            ("2027-01-01".into(), "00:00".into())
+        );
+        let (date, time) = snippet_date_time(after, true);
+        assert!(!date.is_empty() && !time.is_empty());
+        assert_ne!(snippet_date_time(before, true).0, date);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("xpaste-{name}-{}", std::process::id()));
@@ -1332,29 +1469,94 @@ mod tests {
     }
 
     #[test]
+    fn paste_sequence_must_be_known_and_unchanged_after_focus_wait() {
+        assert!(paste_sequence_matches(42, 42));
+        for (written, current) in [(42, 43), (42, 0), (0, 0), (u64::MAX, u64::MAX)] {
+            assert!(!paste_sequence_matches(written, current));
+        }
+    }
+
+    #[test]
     fn blocked_paste_degrades_with_matching_reason() {
         // AC-M09-05 / AC-M09-06：权限不足时只复制，原因与前端 CopyResult.reason 一致
         assert_eq!(
-            plan_paste(PasteBlock::NeedAccessibility, None, false),
+            plan_paste(PasteBlock::NeedAccessibility, None),
             PastePlan::CopyOnly("needAccessibility")
         );
         assert_eq!(
-            plan_paste(PasteBlock::Elevated, Some(1), true),
+            plan_paste(PasteBlock::Elevated, Some(1)),
             PastePlan::CopyOnly("elevated")
         );
     }
 
     #[test]
-    fn windows_never_pastes_blind_but_macos_needs_no_target() {
+    fn hotkey_editor_requires_explicit_target() {
         assert_eq!(
-            plan_paste(PasteBlock::None, None, true),
+            plan_paste(PasteBlock::None, None),
             PastePlan::CopyOnly("pasteFailed")
         );
-        assert_eq!(
-            plan_paste(PasteBlock::None, Some(42), true),
-            PastePlan::Paste
+        assert_eq!(plan_paste(PasteBlock::None, Some(42)), PastePlan::Paste);
+    }
+
+    #[test]
+    fn changed_clipboard_takes_priority_over_focus_failure_or_block() {
+        for block in [PasteBlock::None, PasteBlock::Elevated] {
+            let r = paste_or_degrade(
+                block,
+                Some(1),
+                "id=1",
+                || false,
+                || {},
+                || Err(PlatformError::Input("焦点已变化".into())),
+                || {},
+            );
+            assert!(matches!(
+                r,
+                CopyResult::CopiedOnly {
+                    reason: "clipboardChanged"
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn changed_clipboard_reshows_with_distinct_reason() {
+        let mut back = false;
+        let r = paste_or_degrade(
+            PasteBlock::None,
+            Some(1),
+            "id=1",
+            || true,
+            || {},
+            || Err(PlatformError::ClipboardChanged),
+            || back = true,
         );
-        assert_eq!(plan_paste(PasteBlock::None, None, false), PastePlan::Paste);
+        assert!(back);
+        assert!(matches!(
+            r,
+            CopyResult::CopiedOnly {
+                reason: "clipboardChanged"
+            }
+        ));
+    }
+
+    #[test]
+    fn panel_hotkey_missing_target_preserves_copy() {
+        let outcome = paste_or_degrade(
+            PasteBlock::None,
+            None,
+            "id=1",
+            || true,
+            || panic!("不应隐藏窗口"),
+            || panic!("不能盲发粘贴"),
+            || panic!("不应重开窗口"),
+        );
+        assert!(matches!(
+            outcome,
+            CopyResult::CopiedOnly {
+                reason: "pasteFailed"
+            }
+        ));
     }
 
     /// 模拟粘贴失败：已收起的窗口重新显示，退成只复制；做不了模拟粘贴时窗口不动、不按键
@@ -1365,8 +1567,9 @@ mod tests {
             PasteBlock::None,
             Some(1),
             "id=1",
+            || true,
             || hid = true,
-            || Err("目标窗口没了".into()),
+            || Err(PlatformError::Input("目标窗口没了".into())),
             || back = true,
         );
         assert!(matches!(r, CopyResult::CopiedOnly { reason } if reason == REASON_PASTE_FAILED));
@@ -1375,6 +1578,7 @@ mod tests {
             PasteBlock::NeedAccessibility,
             Some(1),
             "id=1",
+            || true,
             || panic!("不该收起"),
             || panic!("不该粘贴"),
             || panic!("不该重新显示"),
@@ -1384,6 +1588,7 @@ mod tests {
             PasteBlock::None,
             Some(1),
             "id=1",
+            || true,
             || {},
             || Ok(()),
             || panic!("粘贴成功不重新显示"),

@@ -54,22 +54,39 @@ impl TypeBuffer {
     /// 返回 (片段 id, 关键词字符数)：区分大小写，关键词前一个字符须是开头或非字母数字，
     /// 几个都对上取最长。
     pub fn find(&self, keywords: &[(i64, String)]) -> Option<(i64, usize)> {
+        self.find_with_case(keywords, true)
+    }
+
+    /// 仅折叠 ASCII 字母。最长匹配有歧义时不执行退格或粘贴。
+    pub fn find_with_case(
+        &self,
+        keywords: &[(i64, String)],
+        match_case: bool,
+    ) -> Option<(i64, usize)> {
+        let mut ambiguous = false;
         let mut best: Option<(i64, usize)> = None;
         for (id, kw) in keywords {
             let n = kw.chars().count();
-            if n == 0 || n > self.chars.len() || best.is_some_and(|(_, m)| m >= n) {
+            if n == 0 || n > self.chars.len() || best.is_some_and(|(_, m)| m > n) {
                 continue;
             }
             let start = self.chars.len() - n;
-            if !self.chars.iter().skip(start).copied().eq(kw.chars()) {
+            if !self
+                .chars
+                .iter()
+                .skip(start)
+                .zip(kw.chars())
+                .all(|(a, b)| *a == b || (!match_case && a.eq_ignore_ascii_case(&b)))
+            {
                 continue;
             }
             if start > 0 && self.chars[start - 1].is_alphanumeric() {
                 continue;
             }
+            ambiguous = best.is_some_and(|(_, m)| m == n);
             best = Some((*id, n));
         }
-        best
+        best.filter(|_| !ambiguous)
     }
 }
 
@@ -128,6 +145,24 @@ mod tests {
             (4, "//addr".into()),
         ]
     }
+    #[test]
+    fn expand_ascii_case_and_ambiguity() {
+        let mut buf = TypeBuffer::new();
+        let mut keys = vec![(1, ";sig".to_string()), (2, "sig".to_string())];
+        buf.push("😀\n;SIG");
+        assert_eq!(buf.find_with_case(&keys, true), None);
+        assert_eq!(buf.find_with_case(&keys, false), Some((1, 4)));
+        keys.push((3, ";SIG".into()));
+        assert_eq!(buf.find_with_case(&keys, false), None);
+        assert_eq!(buf.find_with_case(&keys, true), Some((3, 4)));
+        buf.reset();
+        buf.push("x;EMAIL");
+        assert_eq!(buf.find_with_case(&[(4, ";email".into())], false), None);
+        buf.reset();
+        buf.push(";É");
+        assert_eq!(buf.find_with_case(&[(4, ";é".into())], false), None);
+    }
+
     #[test]
     fn expands_at_start_and_after_boundary() {
         let mut b = TypeBuffer::new();

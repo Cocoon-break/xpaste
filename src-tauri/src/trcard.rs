@@ -189,6 +189,7 @@ impl Show {
 // 不派生 Debug：带着原文 / 译文
 #[derive(Clone, Serialize)]
 struct Done {
+    pair: Option<translate::TranslationPair>,
     seq: u64,
     ok: bool,
     text: Option<String>,
@@ -568,21 +569,33 @@ async fn run(app: AppHandle, seq: u64, engine: Option<Engine>) {
         (s.text.clone(), s.lang, s.from)
     };
     let mut cfg = translate::cfg_for(&app.state::<AppState>().settings(), engine);
-    if let Some(l) = lang {
-        cfg.lang = l;
-    }
+    cfg.explicit = lang;
+    cfg.seq = seq;
     cfg.from = from;
     let tag = cfg.tag();
     let current = || session(&app).is_current(seq);
     let emit = |p: Delta| events::emit_to(&app, LABEL, TRANSLATE_DELTA, p);
     let t0 = Instant::now();
-    let r = translate::exec_streamed(&cfg, &text, None, None, current, emit).await;
+    let r = match cfg.resolve(&text) {
+        Ok(_) => translate::exec_streamed(&cfg, &text, None, None, current, emit).await,
+        Err(e) => Err(e),
+    };
     let ms = t0.elapsed().as_millis();
     let chars = text.chars().count();
     if !current() {
         log::info!("translate card 中止 chars={chars} ms={ms}");
         return;
     }
+    let current_cfg = translate::cfg(&app.state::<AppState>().settings());
+    let r = if lang.is_none()
+        && (cfg.lang, cfg.secondary) != (current_cfg.lang, current_cfg.secondary)
+    {
+        Err(translate::Fail::Internal(AppError::Translate(
+            "翻译语言已更改，请重新翻译".into(),
+        )))
+    } else {
+        r
+    };
     let done = match r {
         Ok((l, out)) => {
             log::info!(
@@ -591,6 +604,13 @@ async fn run(app: AppHandle, seq: u64, engine: Option<Engine>) {
             );
             Done {
                 seq,
+                pair: cfg.from.map(|src| {
+                    translate::TranslationPair::new(
+                        src.code(),
+                        l.code(),
+                        xpaste_platform::PackStatus::Installed,
+                    )
+                }),
                 ok: true,
                 text: Some(out),
                 lang: Some(l.code().into()),
@@ -602,6 +622,7 @@ async fn run(app: AppHandle, seq: u64, engine: Option<Engine>) {
             log::info!("translate card 失败 {} chars={chars} ms={ms}", f.tag());
             Done {
                 seq,
+                pair: None,
                 ok: false,
                 text: None,
                 lang: None,

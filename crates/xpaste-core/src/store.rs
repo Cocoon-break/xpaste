@@ -9,8 +9,9 @@ use serde_json::Value;
 
 use crate::{
     AppSummary, CoreError, ExportedSnippet, FileEntry, Flavor, ImageInfo, Kind, NewMeme, NewRecord,
-    QrCode, RecordDetail, RecordSummary, SearchHit, Settings, Snapshot, SnippetMeta, VideoInfo,
-    capture, detect, ocr_state, pinyin, snippet_keyword, snippet_name, text_flavor,
+    PinyinMode, QrCode, RecordDetail, RecordSummary, SearchHit, SearchOptions, Settings, Snapshot,
+    SnippetMeta, VideoInfo, capture, detect, ocr_state, pinyin, snippet_keyword, snippet_name,
+    text_flavor,
 };
 
 /// 按版本排列的迁移脚本；第 i 项把 `user_version` 从 i 升到 i+1。
@@ -85,6 +86,9 @@ INSERT INTO fts_py(fts_py) VALUES ('rebuild');
     // M22 规则 7、16：v0.1.92 上线识别失效兜底，之前因本进程识别失效而失败（3）的图片一次性改为已跳过（4）：
     // 开着补识别时会被重新识别；关着时仍显示“重新识别”，文件记录的改字、做表情包入口也照旧（待识别 0 会被前端当作不含图片）
     "UPDATE records SET ocr_state = 4 WHERE ocr_state = 3;",
+    // 只为新采集的文件内容和表情包保存无法从普通字段还原的原文，不回读历史文件。
+    "ALTER TABLE records ADD COLUMN search_original TEXT;",
+    "ALTER TABLE records ADD COLUMN translation_source TEXT;",
 ];
 
 const SUBDIRS: [&str; 5] = ["blobs", "images", "thumbs", "icons", "memes"];
@@ -129,6 +133,7 @@ pub enum Upsert {
 /// 存着的译文（`Store::stored_translation`）：升级前存的没有语言与翻译方式（库迁移 8、9）。
 #[derive(Clone, PartialEq)]
 pub struct StoredTranslation {
+    pub source: Option<String>,
     pub text: String,
     pub lang: Option<String>,
     pub engine: Option<String>,
@@ -216,6 +221,11 @@ impl Store {
                     Settings::default()
                 }
             },
+            Ok(None) if matches!(self.kv_get("localeDefaults"), Ok(None)) => {
+                Settings::from_json_lenient("{}")
+                    .expect("空对象可解析为旧设置")
+                    .0
+            }
             Ok(None) => Settings::default(),
             Err(e) => {
                 log::warn!("读取设置失败，使用默认值：{e}");
@@ -225,6 +235,23 @@ impl Store {
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<(), CoreError> {
+        if !s.expansion_match_case {
+            let mut keys = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for (_, key) in self.auto_snippets()? {
+                keys.entry(key.to_ascii_lowercase()).or_default().push(key);
+            }
+            let conflicts: Vec<_> = keys
+                .into_values()
+                .filter(|v| v.len() > 1)
+                .flatten()
+                .collect();
+            if !conflicts.is_empty() {
+                return Err(CoreError::InvalidSettings(format!(
+                    "自动展开关键词冲突：{}",
+                    conflicts.join("、")
+                )));
+            }
+        }
         self.kv_set("settings", &serde_json::to_string(s)?)
     }
 
@@ -249,6 +276,16 @@ impl Store {
                    copied_at = CASE WHEN pinned = 1 THEN copied_at ELSE ?1 END WHERE id = ?2",
                 params![now_ms, id],
             )?;
+            // 只使用本次授权采集到的正文。保留历史记录的来源、标题、识别文字和二维码。
+            if let (Kind::File, Some(original)) = (r.kind, &r.search_original) {
+                let changed = tx.execute(
+                    "UPDATE records SET search_original=?1 WHERE id=?2 AND kind='file' AND search_original IS NOT ?1",
+                    params![original, id],
+                )?;
+                if changed != 0 {
+                    reindex_record(&tx, id)?;
+                }
+            }
             tx.commit()?;
             return Ok((Upsert::Merged(id), Vec::new()));
         }
@@ -269,7 +306,7 @@ impl Store {
         let meta = r.meta.as_ref().map(serde_json::to_string).transpose()?;
         tx.execute(
             "INSERT INTO records(hash, kind, title, text, paths, link_title, lang, size, meta,
-               search_text, app_id, copied_at, py_text) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+               search_text, app_id, copied_at, py_text,search_original) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 &r.hash[..],
                 r.kind.as_str(),
@@ -283,7 +320,7 @@ impl Store {
                 r.search_text,
                 r.app.as_ref().map(|a| &a.id),
                 now_ms,
-                pinyin::index_text(&r.search_text)
+                pinyin::index_text(&r.search_text),r.search_original
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -363,7 +400,7 @@ impl Store {
         let Some(summary) = self.summary(id)? else {
             return Ok(None);
         };
-        let (text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine, qr): (
+        let (text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine, qr, translation_source): (
             Option<String>,
             _,
             Option<String>,
@@ -373,8 +410,9 @@ impl Store {
             _,
             _,
             Option<String>,
+            _,
         ) = self.conn.query_row(
-            "SELECT text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine, qr FROM records WHERE id = ?1",
+            "SELECT text, link_title, paths, meta, ocr_text, translation, translation_lang, translation_engine, qr, translation_source FROM records WHERE id = ?1",
             [id],
             |row| {
                 Ok((
@@ -387,6 +425,7 @@ impl Store {
                     row.get(6)?,
                     row.get(7)?,
                     row.get(8)?,
+                    row.get(9)?,
                 ))
             },
         )?;
@@ -475,6 +514,7 @@ impl Store {
             translation,
             translation_lang,
             translation_engine,
+            translation_source,
             // 解析失败按没有码处理
             qr: qr
                 .and_then(|j| serde_json::from_str(&j).ok())
@@ -490,31 +530,37 @@ impl Store {
         lang: &str,
         engine: &str,
     ) -> Result<bool, CoreError> {
+        self.set_translation_pair(id, text, lang, engine, None)
+    }
+
+    pub fn set_translation_pair(
+        &self,
+        id: i64,
+        text: &str,
+        lang: &str,
+        engine: &str,
+        source: Option<&str>,
+    ) -> Result<bool, CoreError> {
         let n = self.conn.execute(
-            "UPDATE records SET translation = ?1, translation_lang = ?2, translation_engine = ?4 WHERE id = ?3 AND deleted_at IS NULL",
-            params![text, lang, id, engine],
+            "UPDATE records SET translation = ?1, translation_lang = ?2, translation_engine = ?4, translation_source = ?5 WHERE id = ?3 AND deleted_at IS NULL",
+            params![text, lang, id, engine, source],
         )?;
         Ok(n > 0)
     }
 
     /// 存着的译文与它的语言、翻译方式（M26 规则 4、12、16）；没有译文、已删除、不存在为 None。
-    /// 翻译入口只要这三列，不跑整条记录的 `detail`。
+    /// 翻译入口只要这四列，不跑整条记录的 `detail`。
     pub fn stored_translation(&self, id: i64) -> Result<Option<StoredTranslation>, CoreError> {
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT translation, translation_lang, translation_engine FROM records WHERE id = ?1 AND deleted_at IS NULL",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        Ok(row.and_then(|(t, lang, engine)| {
-            Some(StoredTranslation {
-                text: t?,
-                lang,
-                engine,
-            })
-        }))
+        Ok(self.conn.query_row(
+            "SELECT translation, translation_lang, translation_engine, translation_source FROM records WHERE id = ?1 AND deleted_at IS NULL AND translation IS NOT NULL",
+            [id],
+            |r| Ok(StoredTranslation {
+                text:r.get(0)?,
+                lang:r.get(1)?,
+                engine:r.get(2)?,
+                source:r.get(3)?,
+            }),
+        ).optional()?)
     }
 
     /// 可翻译的原文（M26 规则 1）：文本、代码取全文，图片、文件在识别出文字时取识别结果；其余、已删除、不存在为 None。
@@ -563,93 +609,233 @@ impl Store {
             .collect()
     }
 
-    /// 不区分大小写的子串匹配，纯字母查询另按拼音匹配汉字：≥ 3 个字母按全拼 / 首字母搜全文（见 `search_sql`），
-    /// 正好 2 个字母只按标题的首字母（`pinyin::find_initials`），在 Rust 里逐行判断。空查询返回全部未删除记录。
-    /// 命中来自识别文字（标题不含关键词）时附带片段；靠拼音命中（字面不含查询）时，标题的拼音索引满足同一查询才用
-    /// 标题里被匹配的原汉字作 `mark`，否则识别文字满足时用识别文字的（片段围绕它取），都不满足时没有 `mark`。
+    /// 默认搜索保留旧入口与时间顺序，调用方在各自的分组内使用 rank。
     pub fn search_hits(&self, q: &str) -> Result<Vec<SearchHit>, CoreError> {
-        let q = q.to_lowercase();
-        let (clause, extra) = search_sql(&q);
-        let initials = pinyin::is_pinyin_query(&q) && q.len() == 2;
-        // 第 3 列：字面命中时为识别文字（没有则空串），否则 NULL，instr 只算一次；
-        // 第 4 列：非字面行的识别文字，只有 ≥ 3 个字母的拼音查询用来定位高亮，其余路径不取（2 个字母时不读全表的识别全文）
-        let py_ocr = if extra.iter().any(|(k, _)| *k == ":py") {
-            "ocr_text"
+        self.search_with_options(q, SearchOptions::default())
+    }
+
+    pub fn search_with_options(
+        &self,
+        query: &str,
+        opts: SearchOptions,
+    ) -> Result<Vec<SearchHit>, CoreError> {
+        let lower = query.to_lowercase();
+        let needle = opts.normalize(query);
+        let py = opts.pinyin != PinyinMode::Off
+            && lower.len() <= pinyin::MAX_QUERY
+            && pinyin::is_pinyin_query(&lower);
+        let initials = py && lower.len() == 2;
+        // 原有 trigram 索引没有折叠重音。只有显式要求折叠拉丁字母时才放宽候选。
+        let fold = opts.fold_accents && needle.chars().any(is_latin);
+        let (clause, args) = if fold {
+            ("1", vec![])
         } else {
-            "NULL"
+            search_sql(&lower, py)
         };
+        // 两字母查询不为拼音候选读取大字段。常规查询只读小写索引，区分大小写才取各原始字段。
+        let literal = if initials && !fold {
+            "instr(search_text, :q) > 0"
+        } else {
+            "1"
+        };
+        let original = if opts.match_case {
+            ",text,link_title,paths,(SELECT name FROM apps WHERE apps.id=records.app_id),search_original"
+        } else {
+            ""
+        };
+        // 默认全文模式已经由两种 FTS 的并集筛出，字面未命中就只可能是拼音。
+        // 只有放宽候选或按原文过滤时才需要再次核对拼音索引。
+        let check_py = py && !initials && (fold || opts.match_case);
+        let py_text = if check_py { "py_text" } else { "NULL" };
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT id, title, CASE WHEN instr(search_text, :q) > 0 THEN coalesce(ocr_text, '') END, {py_ocr},
-                    CASE WHEN instr(search_text, :q) > 0 THEN qr END
+            "SELECT id,title,CASE WHEN {literal} THEN search_text END,
+                    ocr_text,qr,
+                    snippet_keyword,{py_text}{original}
              FROM records WHERE deleted_at IS NULL AND {clause} ORDER BY copied_at DESC, id DESC"
         ))?;
-        let mut args: Vec<(&str, &dyn ToSql)> = vec![(":q", &q)];
-        args.extend(extra.iter().map(|(k, v)| (*k, v as &dyn ToSql)));
-        let rows = stmt.query_map(args.as_slice(), |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<String>>(4)?,
-            ))
-        })?;
+        if let Some(i) = stmt.parameter_index(":q")? {
+            stmt.raw_bind_parameter(i, &lower)?;
+        }
+        for (k, v) in args {
+            let i = stmt.parameter_index(k)?.unwrap();
+            stmt.raw_bind_parameter(i, v)?;
+        }
+        let mut rows = stmt.raw_query();
         let mut hits = vec![];
-        for row in rows {
-            let (id, title, lit_ocr, ocr, qr) = row?;
-            let (mut snip, mut mark, mut from_qr) = (None, None, false);
-            if let Some(t) = lit_ocr {
-                if !title.to_lowercase().contains(&q) {
-                    snip = snippet(&t, &q);
-                    // 识别文字不含关键词时，看二维码内容（M22）
-                    if snip.is_none() {
-                        let codes: Vec<QrCode> = qr
-                            .and_then(|j| serde_json::from_str(&j).ok())
-                            .unwrap_or_default();
-                        snip = codes.iter().find_map(|c| snippet(&c.text, &q));
-                        from_qr = snip.is_some();
+        while let Some(r) = rows.next()? {
+            let title = opt_str(r, 1)?.unwrap_or_default();
+            let literal = opt_str(r, 2)?;
+            let mut hit = SearchHit {
+                id: r.get(0)?,
+                rank: 3,
+                snippet: None,
+                mark: None,
+                qr: false,
+            };
+            if needle.is_empty() {
+                hit.rank = 0;
+            } else if let Some(index) = literal {
+                let mut rank =
+                    |s: &str| hit.rank = hit.rank.min(field_rank(&opts.normalize(s), &needle));
+                if !opts.match_case {
+                    hit.rank = if fold && !index.is_ascii() {
+                        field_rank(&fold_latin(index), &needle)
+                    } else {
+                        field_rank(index, &needle)
+                    };
+                } else {
+                    rank(title);
+                    for i in [7, 8, 10, 11] {
+                        if let Some(t) = opt_str(r, i)? {
+                            rank(t);
+                        }
+                    }
+                    if let Some(paths) = opt_str(r, 9)? {
+                        for p in serde_json::from_str::<Vec<PathBuf>>(paths).unwrap_or_default() {
+                            rank(&p.to_string_lossy());
+                            if let Some(name) = p.file_name() {
+                                rank(&name.to_string_lossy());
+                            }
+                        }
                     }
                 }
-            } else if initials {
-                match pinyin::find_initials(&title, &q) {
-                    Some(m) => mark = Some(m),
-                    None => continue,
+                if let Some(k) = opt_str(r, 5)? {
+                    hit.rank = hit
+                        .rank
+                        .min(field_rank(&opts.normalize(k), &needle))
+                        .min(field_rank(&opts.normalize(title), &needle));
                 }
-            } else if pinyin::index_matches(&pinyin::index_text(&title), &q) {
-                mark = pinyin::find(&title, &q);
-            } else if let Some(t) =
-                ocr.filter(|t| pinyin::index_matches(&pinyin::index_text(t), &q))
-            {
-                mark = pinyin::find(&t, &q);
-                snip = mark.as_deref().and_then(|m| snippet(&t, m));
+                if hit.rank == 3 && !py && !opts.match_case {
+                    continue;
+                }
+                let title_match = || opts.normalize(title).contains(&needle);
+                if let Some(t) = opt_str(r, 3)? {
+                    let rank = field_rank(&opts.normalize(t), &needle);
+                    hit.rank = hit.rank.min(rank);
+                    if rank < 3 && !title_match() {
+                        hit.snippet = snippet(t, &needle, opts);
+                    }
+                }
+                if let Some(json) = opt_str(r, 4)? {
+                    for c in serde_json::from_str::<Vec<QrCode>>(json).unwrap_or_default() {
+                        let rank = field_rank(&opts.normalize(&c.text), &needle);
+                        hit.rank = hit.rank.min(rank);
+                        if hit.snippet.is_none() && rank < 3 && !title_match() {
+                            hit.snippet = snippet(&c.text, &needle, opts);
+                            hit.qr = true;
+                        }
+                    }
+                }
             }
-            hits.push(SearchHit {
-                id,
-                snippet: snip,
-                mark,
-                qr: from_qr,
-            });
+            if hit.rank == 3 {
+                if initials {
+                    if title.is_ascii() {
+                        continue;
+                    }
+                    let Some(m) = pinyin::find_initials(title, &lower) else {
+                        continue;
+                    };
+                    hit.mark = Some(m);
+                } else if py
+                    && (!check_py
+                        || opt_str(r, 6)?.is_some_and(|t| pinyin::index_matches(t, &lower)))
+                {
+                    if pinyin::index_matches(&pinyin::index_text(title), &lower) {
+                        hit.mark = pinyin::find(title, &lower);
+                    } else if let Some(t) = opt_str(r, 3)?
+                        .filter(|t| pinyin::index_matches(&pinyin::index_text(t), &lower))
+                    {
+                        hit.mark = pinyin::find(t, &lower);
+                        hit.snippet = hit.mark.as_deref().and_then(|m| snippet(t, m, opts));
+                    }
+                } else {
+                    continue;
+                }
+            }
+            hits.push(hit);
         }
         Ok(hits)
     }
 
     /// 写识别结果；只有 `TEXT` 保存原文并把小写文本追加进 `search_text`。返回是否更新了未删除的记录。
     pub fn set_ocr(&self, id: i64, state: u8, text: Option<&str>) -> Result<bool, CoreError> {
+        Ok(self.set_ocr_result(id, state, text)?.is_some())
+    }
+
+    /// None 表示无法写入，Some(false) 表示识别原文未变，可继续使用在途翻译。
+    pub fn set_ocr_result(
+        &self,
+        id: i64,
+        state: u8,
+        text: Option<&str>,
+    ) -> Result<Option<bool>, CoreError> {
         let text = text.filter(|_| state == ocr_state::TEXT);
-        // 识别文字没有汉字（拼音索引为空）时 py_text 不变
+        // 首次写入直接追加，不必取回可能很长的文件搜索文本。
         let py = text.map(pinyin::index_text).filter(|p| !p.is_empty());
-        // 单条 UPDATE 即一个事务
         let n = self.conn.execute(
             "UPDATE records SET ocr_state = ?1, ocr_text = ?2,
-               search_text = CASE WHEN ?3 IS NULL OR ocr_text IS NOT NULL THEN search_text ELSE search_text || char(10) || ?3 END,
-               py_text = CASE WHEN ?5 IS NULL OR ocr_text IS NOT NULL THEN py_text ELSE coalesce(py_text, '') || char(10) || ?5 END,
+               search_text = CASE WHEN ?3 IS NULL THEN search_text ELSE search_text || char(10) || ?3 END,
+               py_text = CASE WHEN ?5 IS NULL THEN py_text ELSE coalesce(py_text, '') || char(10) || ?5 END,
                translation = CASE WHEN ?1 = 1 THEN NULL ELSE translation END,
                translation_lang = CASE WHEN ?1 = 1 THEN NULL ELSE translation_lang END,
+               translation_source = CASE WHEN ?1 = 1 THEN NULL ELSE translation_source END,
                translation_engine = CASE WHEN ?1 = 1 THEN NULL ELSE translation_engine END
-             WHERE id = ?4 AND deleted_at IS NULL",
+             WHERE id = ?4 AND deleted_at IS NULL AND ocr_text IS NULL",
             params![state, text, text.map(str::to_lowercase), id, py],
         )?;
-        Ok(n > 0)
+        if n > 0 {
+            return Ok(Some(true));
+        }
+        // 重识别失败或没有文字时保留旧结果。删除的记录也不写。
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        let row = self.conn.query_row(
+            "SELECT search_text, ocr_text, qr FROM records WHERE id = ?1 AND deleted_at IS NULL",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        ).optional()?;
+        let Some((search, old, qr)) = row else {
+            return Ok(None);
+        };
+        // 原文未变时复用索引及完整译文，离线也能查看原有翻译。
+        if old == text {
+            return Ok(Some(false));
+        }
+        // 文件正文可能只存在于搜索文本里。保留原前缀，剥离旧 OCR 和二维码后缀（两者可能先后写入）。
+        let mut codes = String::new();
+        if let Some(qr) = qr {
+            for code in serde_json::from_str::<Vec<QrCode>>(&qr)? {
+                codes.push('\n');
+                codes.push_str(&code.text.to_lowercase());
+            }
+        }
+        let suffix = format!("\n{}", old.to_lowercase());
+        let Some(base) = search
+            .strip_suffix(&codes)
+            .and_then(|s| s.strip_suffix(&suffix))
+            .or_else(|| {
+                search
+                    .strip_suffix(&suffix)
+                    .and_then(|s| s.strip_suffix(&codes))
+            })
+        else {
+            return Ok(None);
+        };
+        let mut index = pinyin::index_text(base);
+        if let Some(extra) = py {
+            index.push('\n');
+            index.push_str(&extra);
+        }
+        let updated = format!("{base}\n{}{codes}", text.to_lowercase());
+        // 只替换刚才读到的版本。单条 UPDATE 同步触发两份 FTS 索引。
+        let n = self.conn.execute(
+            "UPDATE records SET ocr_state = ?1, ocr_text = ?2, search_text = ?3, py_text = ?4,
+               translation = NULL, translation_lang = NULL, translation_engine = NULL, translation_source = NULL
+             WHERE id = ?5 AND deleted_at IS NULL AND search_text = ?6 AND ocr_text = ?7",
+            params![state, text, updated, index, id, search, old],
+        )?;
+        Ok((n > 0).then_some(true))
     }
 
     /// 写识别出的二维码（M22）：按行（y 相差小于两码高度较小者的一半算同一行）、行内按 x 排好存 JSON，
@@ -895,7 +1081,7 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         let writes = insert_flavors(&tx, &self.dir, id, &r.flavors, "")?;
-        reindex_snippet(&tx, id)?;
+        reindex_record(&tx, id)?;
         let written = write_all(&writes).and_then(|()| tx.commit().map_err(CoreError::from));
         if let Err(e) = written {
             self.delete_files(id);
@@ -941,7 +1127,7 @@ impl Store {
             "UPDATE records SET snippet_keyword = ?1, snippet_auto = ?2 WHERE id = ?3",
             params![kw, auto, id],
         )?;
-        reindex_snippet(&tx, id)?;
+        reindex_record(&tx, id)?;
         // flavors：内联数据原样复制，大 blob 的登记路径改指新 id 的目录
         let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
         for f in blob_files(&tx, src)? {
@@ -1032,7 +1218,7 @@ impl Store {
         if let Some(r) = &new {
             tx.execute(
                 "UPDATE records SET kind = ?1, text = ?2, lang = ?3, size = ?4, snippet_body = ?5,
-                   link_title = NULL, translation = NULL, translation_lang = NULL, translation_engine = NULL WHERE id = ?6",
+                   link_title = NULL, translation = NULL, translation_lang = NULL, translation_engine = NULL, translation_source = NULL WHERE id = ?6",
                 params![r.kind.as_str(), r.text, r.lang, r.size as i64, r.title, id],
             )?;
             old_files = blob_files(&tx, id)?;
@@ -1046,7 +1232,7 @@ impl Store {
             );
             writes = insert_flavors(&tx, &self.dir, id, &r.flavors, &tag)?;
         }
-        reindex_snippet(&tx, id)?;
+        reindex_record(&tx, id)?;
         let written = write_all(&writes).and_then(|()| tx.commit().map_err(CoreError::from));
         if let Err(e) = written {
             for (p, _) in &writes {
@@ -1097,6 +1283,7 @@ impl Store {
     pub fn undo_delete(&mut self, ids: &[i64]) -> Result<Vec<i64>, CoreError> {
         let tx = self.conn.transaction()?;
         let mut restored = Vec::new();
+        let ignore_case = expansion_ignores_case(&tx)?;
         for &id in ids {
             let n = tx.execute(
                 "UPDATE records SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
@@ -1109,11 +1296,13 @@ impl Store {
                     "UPDATE records SET snippet_keyword = NULL, snippet_auto = 0
                      WHERE id = ?1 AND snippet_body IS NOT NULL AND snippet_keyword IS NOT NULL
                        AND EXISTS (SELECT 1 FROM records o WHERE o.id != ?1 AND o.snippet_body IS NOT NULL
-                         AND o.deleted_at IS NULL AND o.snippet_keyword = records.snippet_keyword)",
-                    [id],
+                         AND o.deleted_at IS NULL AND (o.snippet_keyword = records.snippet_keyword OR
+                          (?2 AND records.snippet_auto = 1 AND o.snippet_auto = 1
+                           AND o.snippet_keyword = records.snippet_keyword COLLATE NOCASE)))",
+                    params![id, ignore_case],
                 )?;
                 if cleared > 0 {
-                    reindex_snippet(&tx, id)?;
+                    reindex_record(&tx, id)?;
                 }
             }
         }
@@ -1298,8 +1487,8 @@ impl Store {
         let meta = serde_json::json!({ "w": m.width, "h": m.height }).to_string();
         self.conn.execute(
             "INSERT INTO records(hash, kind, title, size, meta, search_text, py_text, copied_at,
-               pinned, ocr_state, meme)
-             VALUES (randomblob(16), 'image', ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
+               pinned, ocr_state, meme,search_original)
+             VALUES (randomblob(16), 'image', ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8,?9)",
             params![
                 m.info.name,
                 m.bytes as i64,
@@ -1308,7 +1497,8 @@ impl Store {
                 pinyin::index_text(&m.search),
                 now_ms,
                 ocr_state::SKIPPED,
-                meme
+                meme,
+                m.search
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1360,14 +1550,100 @@ impl Store {
     }
 }
 
+fn opt_str<'a>(r: &'a Row<'_>, i: usize) -> rusqlite::Result<Option<&'a str>> {
+    r.get_ref(i)?
+        .as_str_or_null()
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, Type::Text, Box::new(e)))
+}
+
+// 仅分解拉丁字母并去掉其后的常见组合重音。其他文字和变体选择符原样保留。
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, 'À'..='Ö'|'Ø'..='ö'|'ø'..='ɏ'|'Ḁ'..='ỿ')
+}
+
+fn fold_latin(s: &str) -> String {
+    use unicode_normalization::char::decompose_canonical;
+    let mut latin = false;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if latin && ('\u{300}'..='\u{36f}').contains(&c) {
+            continue;
+        }
+        latin = is_latin(c);
+        if latin && !c.is_ascii() {
+            decompose_canonical(c, |d| {
+                if !('\u{300}'..='\u{36f}').contains(&d) {
+                    out.push(d)
+                }
+            });
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+impl SearchOptions {
+    /// 来源应用建议仍支持省略空格和从头匹配拼音。
+    pub fn name_matches(self, name: &str, q: &str) -> bool {
+        let q = q.trim();
+        if q.is_empty() || (q.is_ascii() && q.len() < 2) {
+            return false;
+        }
+        let n = self.normalize(name);
+        let needle = self.normalize(q);
+        n.contains(&needle)
+            || n.replace(' ', "").contains(&needle)
+            || (self.pinyin != PinyinMode::Off
+                && pinyin::name_pinyin_matches(name, &q.to_lowercase()))
+    }
+
+    fn normalize(self, s: &str) -> String {
+        let text = if self.match_case {
+            s.to_owned()
+        } else {
+            s.to_lowercase()
+        };
+        if self.fold_accents && !text.is_ascii() {
+            fold_latin(&text)
+        } else {
+            text
+        }
+    }
+}
+
+// 点号和下划线属于文件名或标识符内部，node.js 对 js 是子串命中。
+fn field_rank(s: &str, q: &str) -> u8 {
+    let mut rank = 3;
+    for (i, _) in s.match_indices(q) {
+        let prev = s[..i].chars().next_back();
+        if prev.is_none_or(|c| c == '\n')
+            && (i + q.len() == s.len() || s[i + q.len()..].starts_with('\n'))
+        {
+            return 0;
+        }
+        if prev.is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '.' | '_')) {
+            // 词首已经优于所有子串，只需再检查后续字段是否完全相等。
+            return if s[i + q.len()..].split('\n').skip(1).any(|field| field == q) {
+                0
+            } else {
+                1
+            };
+        } else {
+            rank = rank.min(2);
+        }
+    }
+    rank
+}
+
 /// 搜索的 WHERE 片段与它另用的命名参数（`q` 已小写；`:q` 即 `q` 本身，由 `search_hits` 统一绑定）。
 /// ≥ 3 个字符走 trigram 索引（`:lit` 是 `MATCH` 的短语查询，双引号加倍转义），子串语义与 instr 相同；
 /// 1–2 个字符 trigram 无法索引，仍顺序扫描 `search_text`（短词命中多，instr 遇首个命中即停，并不慢）。
 /// ≥ 3 个字母时再并上 `fts_py` 的拼音匹配（`:py`，见 `pinyin::match_expr`）；
 /// 正好 2 个字母的拼音查询只按标题首字母，取全部未删除行（`1`），由 `search_hits` 在 Rust 里判断。
-fn search_sql(q: &str) -> (&'static str, Vec<(&'static str, String)>) {
+fn search_sql(q: &str, py: bool) -> (&'static str, Vec<(&'static str, String)>) {
     if q.chars().count() < 3 {
-        let clause = if pinyin::is_pinyin_query(q) {
+        let clause = if py {
             "1"
         } else {
             "instr(search_text, :q) > 0"
@@ -1375,7 +1651,7 @@ fn search_sql(q: &str) -> (&'static str, Vec<(&'static str, String)>) {
         return (clause, vec![]);
     }
     let lit = (":lit", format!("\"{}\"", q.replace('"', "\"\"")));
-    match pinyin::match_expr(q) {
+    match py.then(|| pinyin::match_expr(q)).flatten() {
         None => (
             "id IN (SELECT rowid FROM fts WHERE search_text MATCH :lit)",
             vec![lit],
@@ -1399,19 +1675,36 @@ fn ocr_eligible_sql() -> String {
     format!("meme IS NULL AND (kind = 'image' OR (kind = 'file' AND ({exts})))")
 }
 
-/// 关键词（已小写）在 `text` 中首次出现处前后各取 12 个字符，保留原文大小写；被截断的一侧加 `…`。
+/// 规范化关键词在 `text` 中首次出现处前后各取 12 个字符，保留原文大小写；被截断的一侧加 `…`。
 /// ponytail: 按字符小写定位，与整串 `to_lowercase` 只在希腊词尾 Σ 这类上下文相关规则上不同，此时不给片段。
-fn snippet(text: &str, q: &str) -> Option<String> {
+fn snippet(text: &str, q: &str, opts: SearchOptions) -> Option<String> {
     const CTX: usize = 12;
     let chars: Vec<char> = text.chars().collect();
     let mut lower = String::new();
     let mut starts = Vec::with_capacity(chars.len());
-    for c in &chars {
+    let mut latin = false;
+    for &c in &chars {
+        if opts.fold_accents && latin && ('\u{300}'..='\u{36f}').contains(&c) {
+            starts.push(*starts.last()?);
+            continue;
+        }
+        latin = is_latin(c);
         starts.push(lower.len());
-        lower.extend(c.to_lowercase());
+        let mut append = |ch: char| {
+            if opts.fold_accents && is_latin(ch) && !ch.is_ascii() {
+                lower.push_str(&fold_latin(&ch.to_string()));
+            } else if !(opts.fold_accents && latin && ('\u{300}'..='\u{36f}').contains(&ch)) {
+                lower.push(ch);
+            }
+        };
+        if opts.match_case {
+            append(c);
+        } else {
+            c.to_lowercase().for_each(append);
+        }
     }
     let at = lower.find(q)?;
-    let first = starts.partition_point(|&b| b <= at) - 1;
+    let first = starts.partition_point(|&b| b < at);
     let end = starts.partition_point(|&b| b < at + q.len());
     let (from, to) = (first.saturating_sub(CTX), (end + CTX).min(chars.len()));
     let mut out = String::new();
@@ -1508,6 +1801,18 @@ fn insert_flavors<'a>(
     Ok(writes)
 }
 
+fn expansion_ignores_case(tx: &Connection) -> Result<bool, rusqlite::Error> {
+    let raw: Option<String> = tx
+        .query_row("SELECT value FROM kv WHERE key='settings'", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    // 与宽松设置读取一致，只有明确的布尔 false 才取消大小写区分。
+    Ok(raw
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|v| v["expansionMatchCase"] == false))
+}
+
 /// 校验并规整片段的关键词与自动展开（M25 规则 12、14）：返回写库的值。
 fn check_meta(
     tx: &Connection,
@@ -1527,11 +1832,13 @@ fn check_meta(
         }
     }
     if let Some(k) = &kw {
+        // SQLite 内置 NOCASE 仅折叠 ASCII，与输入缓冲区一致。导入也走此校验。
+        let ignore_case = meta.auto_expand && expansion_ignores_case(tx)?;
         let other: Option<String> = tx
             .query_row(
                 "SELECT title FROM records WHERE snippet_body IS NOT NULL AND deleted_at IS NULL
-                   AND snippet_keyword = ?1 AND id != ?2",
-                params![k, id.unwrap_or(-1)],
+                   AND (snippet_keyword = ?1 OR (?3 AND snippet_auto = 1 AND snippet_keyword = ?1 COLLATE NOCASE)) AND id != ?2",
+                params![k, id.unwrap_or(-1), ignore_case],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1544,9 +1851,9 @@ fn check_meta(
     Ok((kw, meta.auto_expand))
 }
 
-/// 按行里的名字、内容和识别文字重算片段的 `search_text` 与 `py_text`（M25 规则 10）。
+/// 按行里的名字、内容和识别文字重算片段、文件的 `search_text` 与 `py_text`（M25 规则 10）。
 /// 口径与采集一致：内容部分走 `capture::content_search_text`，识别文字与 `set_ocr`、二维码内容与 `set_qr` 的追加方式相同。
-fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
+fn reindex_record(tx: &Connection, id: i64) -> Result<(), CoreError> {
     #[allow(clippy::type_complexity)]
     let (title, text, link_title, paths, ocr_text, qr, keyword): (
         String,
@@ -1586,6 +1893,23 @@ fn reindex_snippet(tx: &Connection, id: i64) -> Result<(), CoreError> {
         search = format!("{search}\n{content}");
     }
     let mut py = pinyin::index_text(&format!("{title}\n{content}"));
+    let extra: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT search_original, (SELECT name FROM apps WHERE apps.id=records.app_id)
+         FROM records WHERE id=?1 AND kind='file' AND search_original IS NOT NULL",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((original, app)) = extra {
+        if let Some(app) = app {
+            search.push('\n');
+            search.push_str(&app.to_lowercase());
+        }
+        search.push('\n');
+        search.push_str(&original.to_lowercase());
+        py = pinyin::index_text(&search);
+    }
     if let Some(o) = ocr_text.filter(|o| !o.is_empty()) {
         search = format!("{search}\n{}", o.to_lowercase());
         let p = pinyin::index_text(&o);
@@ -1666,6 +1990,13 @@ fn migrate(conn: &mut Connection) -> Result<usize, CoreError> {
     for (v, sql) in (1u32..).zip(MIGRATIONS).skip(current as usize) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
+        // 只标记首次建库。用户一直未保存设置时，重启也能区分新装和旧库。
+        if v == 1 {
+            tx.execute(
+                "INSERT INTO kv(key,value) VALUES ('localeDefaults','1')",
+                [],
+            )?;
+        }
         // 迁移 6 新增 py_text：旧行在同一个事务里补建，中途退出整体回滚，下次启动从版本 5 重来，不会留下 NULL 行
         if v == 6 {
             filled = backfill_pinyin(&tx)?;
@@ -1725,7 +2056,7 @@ pub(crate) mod tests {
     fn open_creates_schema_and_dirs() {
         let dir = tmp();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         for sub in ["blobs", "images", "thumbs", "icons"] {
             assert!(dir.join(sub).is_dir());
         }
@@ -1767,7 +2098,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let row: (String, String) = s
             .conn
             .query_row("SELECT kind, title FROM records", [], |r| {
@@ -1792,7 +2123,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let l = s.list_summaries().unwrap();
         assert_eq!(
             (l[0].kind, l[0].ocr_state),
@@ -1827,7 +2158,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let l = s.list_summaries().unwrap();
         assert_eq!(l[0].qr_count, 0);
         assert!(s.detail(l[0].id).unwrap().unwrap().qr.is_empty());
@@ -1850,7 +2181,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let r = &s.list_summaries().unwrap()[0];
         assert_eq!(r.snippet_keyword, None);
         assert!(!r.snippet_auto);
@@ -1878,7 +2209,7 @@ pub(crate) mod tests {
         }
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let state = |hash: &[u8]| {
             let id: i64 = s
                 .conn
@@ -1897,6 +2228,50 @@ pub(crate) mod tests {
             keyword: Some(k.into()),
             auto_expand: auto,
         }
+    }
+
+    #[test]
+    fn expand_conflicts_checked_on_save_create_and_edit() {
+        let mut s = mem();
+        s.create_snippet("签名", "a", &kw(";sig", true), 1).unwrap();
+        let other = s
+            .create_snippet("另一份", "b", &kw(";SIG", true), 2)
+            .unwrap();
+        let cfg = Settings {
+            expansion_match_case: false,
+            ..Settings::default()
+        };
+        let error = s.save_settings(&cfg).unwrap_err().to_string();
+        assert!(error.contains(";sig") && error.contains(";SIG"));
+        assert!(s.load_settings().expansion_match_case);
+        s.update_snippet(other, "另一份", None, &kw(";SIG", false))
+            .unwrap();
+        s.save_settings(&cfg).unwrap();
+        assert!(
+            s.update_snippet(other, "另一份", None, &kw(";SIG", true))
+                .is_err()
+        );
+        assert!(
+            s.create_snippet("再次导入", "c", &kw(";Sig", true), 3)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn expand_undo_after_case_change_clears_ambiguous_keyword() {
+        let mut s = mem();
+        let id = s.create_snippet("签名", "a", &kw(";sig", true), 1).unwrap();
+        s.soft_delete(&[id], 2).unwrap();
+        s.create_snippet("另一份", "b", &kw(";SIG", true), 3)
+            .unwrap();
+        s.save_settings(&Settings {
+            expansion_match_case: false,
+            ..Settings::default()
+        })
+        .unwrap();
+        s.undo_delete(&[id]).unwrap();
+        assert_eq!(s.auto_snippets().unwrap().len(), 1);
+        assert_eq!(s.snippet_text(id).unwrap().as_deref(), Some("a"));
     }
 
     #[test]
@@ -2090,7 +2465,7 @@ pub(crate) mod tests {
         let dir = tmp();
         drop(Store::open(&dir).unwrap());
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
     }
 
     #[test]
@@ -2199,7 +2574,7 @@ pub(crate) mod tests {
     fn backfill_is_part_of_migration() {
         let dir = v5_db_with_old_record();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let nulls: i64 = s
             .conn
             .query_row(
@@ -2276,16 +2651,19 @@ pub(crate) mod tests {
         assert_eq!(ids(&s, "hi"), [a]);
         assert_eq!(ids(&s, "H"), [a]);
         // 两个字母的拼音查询不拼 SQL 拼音子句，取全部行，标题首字母在 search_hits 里用 Rust 判断
-        assert_eq!(search_sql("ab"), ("1", vec![]));
-        assert_eq!(search_sql("a1"), ("instr(search_text, :q) > 0", vec![]));
+        assert_eq!(search_sql("ab", true), ("1", vec![]));
         assert_eq!(
-            search_sql("预算书"),
+            search_sql("a1", false),
+            ("instr(search_text, :q) > 0", vec![])
+        );
+        assert_eq!(
+            search_sql("预算书", true),
             (
                 "id IN (SELECT rowid FROM fts WHERE search_text MATCH :lit)",
                 vec![(":lit", "\"预算书\"".to_string())]
             )
         );
-        let (clause, args) = search_sql("huiyi");
+        let (clause, args) = search_sql("huiyi", true);
         assert!(clause.contains("MATCH :lit") && clause.contains("MATCH :py"));
         assert_eq!(
             args,
@@ -2326,6 +2704,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn settings_without_record_survive_reopen_and_upgrade() {
+        let dir = tmp();
+        assert_eq!(
+            Store::open(&dir).unwrap().load_settings().translate_primary,
+            "system"
+        );
+        let db = Store::open(&dir).unwrap();
+        assert_eq!(db.load_settings().pinyin_mode, "auto");
+        db.conn
+            .execute("DELETE FROM kv WHERE key='localeDefaults'", [])
+            .unwrap();
+        drop(db);
+        let old = Store::open(&dir).unwrap();
+        assert_eq!(old.load_settings().translate_primary, "zh-Hans");
+        assert_eq!(old.load_settings().pinyin_mode, "on");
+        assert!(old.kv_get("settings").unwrap().is_none());
+    }
+
+    #[test]
     fn missing_settings_are_default() {
         let s = Store::open_in_memory(&tmp()).unwrap();
         assert_eq!(s.load_settings(), Settings::default());
@@ -2342,7 +2739,10 @@ pub(crate) mod tests {
     fn invalid_settings_fall_back_to_default() {
         let s = Store::open_in_memory(&tmp()).unwrap();
         s.kv_set("settings", r#"{"maxRecords":0}"#).unwrap();
-        assert_eq!(s.load_settings(), Settings::default());
+        assert_eq!(
+            s.load_settings(),
+            Settings::from_json_lenient("{}").unwrap().0
+        );
     }
 
     #[test]
@@ -2363,7 +2763,7 @@ pub(crate) mod tests {
         assert_eq!(cfg.retention_days, d.retention_days);
 
         // 译文语言不在支持范围：只回落这一项
-        s.kv_set("settings", r#"{"maxRecords":1000,"translateLang":"fr"}"#)
+        s.kv_set("settings", r#"{"maxRecords":1000,"translateLang":"xx"}"#)
             .unwrap();
         let cfg = s.load_settings();
         assert_eq!(
@@ -2988,6 +3388,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn set_ocr_replaces_old_search_and_pinyin() {
+        let mut s = mem();
+        let id = added(&mut s, &rec_image(1), 1);
+        s.set_ocr(id, ocr_state::TEXT, Some("OldWord 预算"))
+            .unwrap();
+        s.set_qr(id, &[qr_at("QR-Link", 0., 0.)]).unwrap();
+        s.set_translation_pair(id, "OldWord Budget", "en", "system", Some("zh-Hans"))
+            .unwrap();
+        assert!(!s.set_ocr(id, ocr_state::FAILED, None).unwrap());
+        assert_eq!(
+            s.set_ocr_result(id, ocr_state::TEXT, Some("OldWord 预算"))
+                .unwrap(),
+            Some(false)
+        );
+        let saved = s.stored_translation(id).unwrap().unwrap();
+        assert_eq!(saved.text, "OldWord Budget");
+        assert_eq!(saved.lang.as_deref(), Some("en"));
+        assert_eq!(saved.source.as_deref(), Some("zh-Hans"));
+        assert_eq!(saved.engine.as_deref(), Some("system"));
+        assert_eq!(ids(&s, "oldword"), [id]);
+        assert_eq!(
+            s.set_ocr_result(id, ocr_state::TEXT, Some("NewWord 会议"))
+                .unwrap(),
+            Some(true)
+        );
+        assert!(s.stored_translation(id).unwrap().is_none());
+        assert_eq!(s.detail(id).unwrap().unwrap().translation_source, None);
+        assert_eq!(ids(&s, "qr-link"), [id]);
+        assert!(ids(&s, "oldword").is_empty());
+        assert!(ids(&s, "yusuan").is_empty());
+        assert_eq!(ids(&s, "newword"), [id]);
+        assert_eq!(ids(&s, "huiyi"), [id]);
+    }
+
+    #[test]
     fn set_ocr_twice_appends_search_text_once() {
         let mut s = mem();
         let id = added(&mut s, &rec_image(1), 1);
@@ -3001,6 +3436,293 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(st.matches("xyzocr").count(), 1);
+    }
+
+    #[test]
+    fn search_options_rank_and_filter() {
+        let mut s = mem();
+        for (i, t) in [
+            "js",
+            "JS Guide",
+            "node.js",
+            "技术",
+            "会议",
+            "Café",
+            "Cafe\u{301}",
+        ]
+        .iter()
+        .enumerate()
+        {
+            added(&mut s, &rec(t), i as i64);
+        }
+        let run = |q, options| {
+            s.search_with_options(q, options)
+                .unwrap()
+                .into_iter()
+                .map(|h| (h.id, h.rank))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            run("js", Default::default()),
+            [(4, 3), (3, 2), (2, 1), (1, 0)]
+        );
+        let off = SearchOptions {
+            pinyin: PinyinMode::Off,
+            ..Default::default()
+        };
+        assert_eq!(run("js", off), [(3, 2), (2, 1), (1, 0)]);
+        assert!(run("huiyi", off).is_empty());
+        assert_eq!(
+            run(
+                "js",
+                SearchOptions {
+                    match_case: true,
+                    ..off
+                }
+            ),
+            [(3, 2), (1, 0)]
+        );
+        assert_eq!(run("cafe", off), [(7, 1)]);
+        let fold = SearchOptions {
+            fold_accents: true,
+            ..off
+        };
+        assert_eq!(run("cafe", fold), [(7, 0), (6, 0)]);
+        assert_eq!(run("café", fold), [(7, 0), (6, 0)]);
+        assert_eq!(run("huiyi", Default::default()), [(5, 3)]);
+    }
+
+    #[test]
+    fn upgrade_v14_preserves_original_and_unknown_translation_source() {
+        let dir = tmp();
+        make_dirs(&dir).unwrap();
+        let old = Connection::open(dir.join("xpaste.db")).unwrap();
+        for sql in &MIGRATIONS[..14] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.pragma_update(None, "user_version", 14).unwrap();
+        old.execute("INSERT INTO records(hash,kind,title,size,copied_at,search_text,search_original,translation) VALUES (x'01','file','old.pdf',1,1,'abc','AbC','旧译文')", []).unwrap();
+        let id = old.last_insert_rowid();
+        drop(old);
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 15);
+        let d = s.detail(id).unwrap().unwrap();
+        assert_eq!(d.translation.as_deref(), Some("旧译文"));
+        assert_eq!(d.translation_source, None);
+        assert_eq!(
+            s.conn
+                .query_row("SELECT search_original FROM records", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "AbC"
+        );
+    }
+
+    #[test]
+    fn recapture_clears_empty_text_but_preserves_unreadable_text() {
+        let path = tmp().with_extension("txt");
+        let mut s = mem();
+        let read = || {
+            capture::build_record_with(
+                Snapshot {
+                    file_paths: vec![path.clone()],
+                    ..Default::default()
+                },
+                Kind::File,
+                1,
+                true,
+            )
+        };
+        std::fs::write(&path, "Budget 预算").unwrap();
+        let id = added(&mut s, &read(), 1);
+        std::fs::remove_file(&path).unwrap();
+        s.insert_or_merge(&read(), 2, 500).unwrap();
+        assert_eq!(ids(&s, "budget"), [id]);
+        assert_eq!(ids(&s, "yusuan"), [id]);
+        std::fs::write(&path, "  ").unwrap();
+        s.insert_or_merge(&read(), 3, 500).unwrap();
+        assert!(ids(&s, "budget").is_empty());
+        assert!(ids(&s, "yusuan").is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn partial_pdf_capture_indexes_readable_text_only_on_first_capture() {
+        let mut s = mem();
+        let settings = crate::Settings {
+            search_file_text: true,
+            ..Default::default()
+        };
+        let snap = |word: &str| Snapshot {
+            file_paths: vec!["locked.pdf".into(), "readable.pdf".into()],
+            file_texts: vec![format!("{word} {}", "x".repeat(capture::FILE_TEXT_BYTES))],
+            file_texts_failed: true,
+            ..Default::default()
+        };
+        let capture::Outcome::Added(id, _) =
+            capture::process(snap("Previous"), &settings, false, &mut s, 1).unwrap()
+        else {
+            panic!("expected initial file record");
+        };
+        assert_eq!(ids(&s, "previous"), [id]);
+        capture::process(snap("Replacement"), &settings, false, &mut s, 2).unwrap();
+        assert_eq!(ids(&s, "previous"), [id]);
+        assert!(ids(&s, "replacement").is_empty());
+    }
+
+    #[test]
+    fn recapture_replaces_only_complete_authorized_file_text() {
+        let path = tmp().with_extension("txt");
+        let mut s = mem();
+        let capture = |s: &mut Store, enabled, pdf: Option<&str>| {
+            let snap = Snapshot {
+                file_paths: vec![path.clone(), "invoice.pdf".into()],
+                file_texts: pdf.into_iter().map(String::from).collect(),
+                ..Default::default()
+            };
+            let settings = crate::Settings {
+                search_file_text: enabled,
+                ..Default::default()
+            };
+            capture::process(snap, &settings, false, s, 1).unwrap()
+        };
+        std::fs::write(&path, "NotesOld").unwrap();
+        let capture::Outcome::Added(id, _) = capture(&mut s, true, Some("InvoiceOld")) else {
+            panic!("expected initial file record");
+        };
+        std::fs::write(&path, "NotesNew").unwrap();
+        capture(&mut s, false, None);
+        assert_eq!(ids(&s, "notesold"), [id]);
+        #[cfg(target_os = "macos")]
+        {
+            capture(&mut s, true, None);
+            assert_eq!(ids(&s, "invoiceold"), [id]);
+        }
+        capture(&mut s, true, Some("InvoiceNew"));
+        assert_eq!(ids(&s, "notesnew"), [id]);
+        assert_eq!(ids(&s, "invoicenew"), [id]);
+        assert!(ids(&s, "invoiceold").is_empty());
+        std::fs::remove_file(&path).unwrap();
+        capture(&mut s, true, Some("InvoiceNew"));
+        assert_eq!(ids(&s, "notesnew"), [id]);
+        std::fs::write(&path, "").unwrap();
+        capture(&mut s, true, Some(""));
+        assert!(ids(&s, "notesnew").is_empty());
+        assert!(ids(&s, "invoicenew").is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn search_old_files_need_an_authorized_recapture() {
+        let dir = tmp();
+        make_dirs(&dir).unwrap();
+        let old = Connection::open(dir.join("xpaste.db")).unwrap();
+        for sql in &MIGRATIONS[..13] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.pragma_update(None, "user_version", 13).unwrap();
+        let file = capture::build_record_with(
+            Snapshot {
+                file_paths: vec!["old.pdf".into()],
+                file_texts: vec!["FileBody".into()],
+                ..Default::default()
+            },
+            Kind::File,
+            0,
+            true,
+        );
+        old.execute("INSERT INTO records(hash,kind,title,paths,size,copied_at,search_text,py_text) VALUES (?1,'file','old.pdf','[\"old.pdf\"]',1,1,?2,'')",
+            params![&file.hash[..], file.search_text]).unwrap();
+        let id = old.last_insert_rowid();
+        drop(old);
+        let mut s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 15);
+        let opts = SearchOptions {
+            match_case: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&s, "filebody"), [id]);
+        for q in ["filebody", "FileBody"] {
+            assert!(s.search_with_options(q, opts).unwrap().is_empty());
+        }
+        s.insert_or_merge(&file, 2, 500).unwrap();
+        assert_eq!(s.search_with_options("FileBody", opts).unwrap().len(), 1);
+        let mut edited = file;
+        edited.search_original = Some("NewBody 预算".into());
+        s.insert_or_merge(&edited, 3, 500).unwrap();
+        assert!(ids(&s, "filebody").is_empty());
+        assert_eq!(ids(&s, "newbody"), [id]);
+        assert_eq!(ids(&s, "yusuan"), [id]);
+        assert_eq!(s.search_with_options("NewBody", opts).unwrap().len(), 1);
+        assert!(s.search_with_options("newbody", opts).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_app_suggestions_respect_options() {
+        let opts = SearchOptions {
+            match_case: true,
+            fold_accents: true,
+            pinyin: PinyinMode::Off,
+        };
+        assert!(!opts.name_matches("技术", "js"));
+        assert!(!opts.name_matches("Café", "cafe"));
+        assert!(opts.name_matches("Café", "Cafe"));
+    }
+
+    #[test]
+    fn search_case_checks_original_fields() {
+        let mut s = mem();
+        let img = added(&mut s, &rec_image(4), 1);
+        s.set_ocr(img, ocr_state::TEXT, Some("Café OCR")).unwrap();
+        s.set_qr(img, &[qr_at("QrText", 0., 0.)]).unwrap();
+        let sn = s
+            .create_snippet("name", "SnippetBody", &SnippetMeta::default(), 2)
+            .unwrap();
+        let file = added(
+            &mut s,
+            &capture::build_record_with(
+                Snapshot {
+                    file_paths: vec!["example.pdf".into()],
+                    file_texts: vec!["FileBody".into()],
+                    source: Some(crate::AppInfo {
+                        id: "id".into(),
+                        name: "SourceApp".into(),
+                    }),
+                    ..Default::default()
+                },
+                Kind::File,
+                0,
+                true,
+            ),
+            3,
+        );
+        let opts = SearchOptions {
+            match_case: true,
+            fold_accents: true,
+            pinyin: PinyinMode::Off,
+        };
+        for (q, id) in [
+            ("Cafe", img),
+            ("QrText", img),
+            ("SnippetBody", sn),
+            ("FileBody", file),
+            ("SourceApp", file),
+        ] {
+            let hits = s.search_with_options(q, opts).unwrap();
+            assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [id], "{q}");
+            assert!(
+                s.search_with_options(&q.to_lowercase(), opts)
+                    .unwrap()
+                    .is_empty(),
+                "{q}"
+            );
+            if q == "Cafe" {
+                assert_eq!(hits[0].snippet.as_deref(), Some("Café OCR"));
+            }
+            if q == "QrText" {
+                assert!(hits[0].qr);
+            }
+        }
     }
 
     #[test]
@@ -3225,7 +3947,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let id = s.list_summaries().unwrap()[0].id;
         let nulls: i64 = s
             .conn
@@ -3256,7 +3978,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let id = s.list_summaries().unwrap()[0].id;
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!((d.translation, d.translation_lang), (None, None));
@@ -3297,7 +4019,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.summary(id).unwrap().unwrap().meme, None);
         assert_eq!(s.meme_scene(id).unwrap(), None);
@@ -3468,7 +4190,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 13);
+        assert_eq!(s.schema_version().unwrap(), 15);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.detail(id).unwrap().unwrap().translation_engine, None);
     }
@@ -3479,15 +4201,22 @@ pub(crate) mod tests {
         let sid = s
             .create_snippet("n", "hi", &SnippetMeta::default(), 1)
             .unwrap();
-        s.set_translation(sid, "你好", "zh-Hans", "system").unwrap();
+        s.set_translation_pair(sid, "你好", "zh-Hans", "system", Some("en"))
+            .unwrap();
         let d = s.detail(sid).unwrap().unwrap();
         assert_eq!(d.translation_engine.as_deref(), Some("system"));
+        assert_eq!(d.translation_source.as_deref(), Some("en"));
         s.update_snippet(sid, "n", Some("bye"), &SnippetMeta::default())
             .unwrap();
         let d = s.detail(sid).unwrap().unwrap();
         assert_eq!(
-            (d.translation, d.translation_lang, d.translation_engine),
-            (None, None, None)
+            (
+                d.translation,
+                d.translation_lang,
+                d.translation_engine,
+                d.translation_source
+            ),
+            (None, None, None, None)
         );
 
         let id = added(&mut s, &rec_image(1), 2);
@@ -3497,8 +4226,13 @@ pub(crate) mod tests {
         s.set_ocr(id, ocr_state::TEXT, Some("Other")).unwrap();
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!(
-            (d.translation, d.translation_lang, d.translation_engine),
-            (None, None, None)
+            (
+                d.translation,
+                d.translation_lang,
+                d.translation_engine,
+                d.translation_source
+            ),
+            (None, None, None, None)
         );
     }
 
@@ -3517,6 +4251,7 @@ pub(crate) mod tests {
             s.stored_translation(id).unwrap(),
             Some(StoredTranslation {
                 text: "你好".into(),
+                source: None,
                 lang: Some("zh-Hans".into()),
                 engine: Some("system".into())
             })

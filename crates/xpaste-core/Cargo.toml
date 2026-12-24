@@ -13,9 +13,10 @@ sha2.workspace = true
 encoding_rs.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 rusqlite = { workspace = true, optional = true }
+unicode-normalization = { version = "0.1", optional = true }
 image.workspace = true
 pinyin = { version = "0.10", default-features = false, features = ["plain", "heteronym"] }
 
 [features]
 default = ["store"]
-store = ["dep:rusqlite"]
+store = ["dep:rusqlite", "dep:unicode-normalization"]

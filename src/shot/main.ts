@@ -797,13 +797,12 @@ const TR_FAIL = new Set(['translate', 'translatePack', 'translateOs']);
 function renderCard() {
   if (!tr || card.hidden) return;
   const other = engines ? otherEngine(tr.engine, engines) : null;
-  // 截图里不给“下载语言包”“去设置”（M26 规则 13）：系统的下载确认挂不到截图遮罩上，遮罩一退出它就既不弹出也不返回；
-  // 缺语言包的原因写在卡片上，AI 能用时还有“换用 AI 翻译”
+  // 截图遮罩不能挂系统下载确认框。允许手选原文与目标语言，复用已识别的原文重试。
   const focused = (document.activeElement as HTMLElement | null)?.dataset.act;
   const old = cardBody();
   // 原来在底部（翻译中跟着最新一段）的，换成完整译文后仍到底；否则保留滚动位置
   const atEnd = !old || old.scrollTop + old.clientHeight >= old.scrollHeight - 2, top = old?.scrollTop ?? 0;
-  card.innerHTML = cardInner({ ...tr, other, errorKind: undefined });
+  card.innerHTML = cardInner({ ...tr, other, shot: true });
   if (focused) card.querySelector<HTMLElement>(`[data-act="${focused}"]`)?.focus();
   const b = cardBody();
   if (b) b.scrollTop = tr.kind === 'busy' || atEnd ? b.scrollHeight : top;
@@ -850,11 +849,13 @@ async function again(engine: Engine) {
   const t = tr;
   if (!t || S.phase !== 'card') return;
   const gen = S.gen, seq = (t.seq = ++trSeq);
+  t.from = card.querySelector<HTMLSelectElement>('[data-act="source"]')?.value ?? t.from;
+  t.pick = card.querySelector<HTMLSelectElement>('[data-act="lang"]')?.value ?? t.pick;
   Object.assign(t, { kind: 'busy', text: '', error: undefined, errorKind: undefined, want: engine, engine: engine === 'system' ? 'system' : `openai:${engines?.model ?? ''}` });
   renderCard();
   const stale = () => tr !== t || t.seq !== seq || !live(gen);
   try {
-    const out = await shotTranslateAgain(gen, engine);
+    const out = await shotTranslateAgain(gen, engine, t.from || null, t.pick || null);
     if (!stale()) doneTr(t, out);
   } catch (e) {
     if (!stale()) failTr(t, e as AppError);
@@ -884,6 +885,7 @@ card.addEventListener('click', (e) => {
   switch (b.dataset.act) {
     case 'close': return closeOverlay();
     case 'copy': return void copyTranslation();
+    case 'retry': return void again(tr?.engine.startsWith('openai:') ? 'openai' : 'system');
     case 'switch': return void again(b.dataset.engine as Engine);
   }
 });
@@ -978,6 +980,7 @@ function escape() {
 
 /* —— 键盘（键位见 keys.ts） —— */
 addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLSelectElement) return;
   const k = shotKey(
     { key: e.key, code: e.code, mod: isMac ? e.metaKey : e.ctrlKey, shift: e.shiftKey },
     { phase: S.phase, mode: S.mode, typing: !!S.editing, edit: S.edit, clip: !!S.clip, onButton: e.target instanceof Element && !!e.target.closest('button') },

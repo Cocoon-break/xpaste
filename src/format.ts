@@ -1,26 +1,94 @@
-import { bindLocale, uiLocale } from './locale.ts';
+import { isMas } from './channel.ts';
+import { bindLocale, uiLocale, currentLocale, type LocaleContext } from './locale.ts';
 // 文本格式化与转义：从原型搬运的纯函数，不碰 DOM。
 import type { Kind } from './api/types';
 
 const MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s: unknown): string => String(s).replace(/[&<>"']/g, (c) => MAP[c]);
 
-/** 转义后把 `q`（按字面、忽略大小写）包进 `<mark>`。 */
-export const hl = (str: string, q: string): string => {
-  q = q.trim();
-  if (!q) return esc(str);
-  const re = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig');
-  return str
-    .split(re)
-    .map((p, i) => (i % 2 ? `<mark>${esc(p)}</mark>` : esc(p)))
-    .join('');
+export type SearchStyle = Pick<import('./api/types').Settings, 'searchMatchCase' | 'searchFoldAccents'>;
+
+// 和核心层一样，只折叠拉丁字母上的组合重音。
+const latinCluster = /[a-zA-ZÀ-ÖØ-öø-ɏḀ-ỿ][\u0300-\u036f]*/gu;
+const stripAccent = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/gu, '');
+export const searchKey = (s: string, style?: SearchStyle) => {
+  const key = style?.searchMatchCase ? s : s.toLowerCase();
+  return style?.searchFoldAccents ? key.replace(latinCluster, stripAccent) : key;
 };
 
+/** 匹配使用规范化文本，返回原文 UTF-16 范围，保留组合重音。 */
+export function* matchRanges(str: string, query: string, style?: SearchStyle) {
+  const q = searchKey(query.trim(), style);
+  if (!q) return;
+  const key = searchKey(str, style);
+  const starts: number[] = [], ends: number[] = [];
+  if (key.length !== str.length) {
+    const units = style?.searchFoldAccents ? /[a-zA-ZÀ-ÖØ-öø-ɏḀ-ỿ][\u0300-\u036f]*|./gsu : /./gsu;
+    for (const m of str.matchAll(units)) {
+      // 例如 İ 转小写后占两码元，命中其中任一部分都应覆盖整个原字。
+      const length = searchKey(m[0], style).length;
+      for (let i = 0; i < length; i++) {
+        starts.push(m.index);
+        ends.push(m.index + m[0].length);
+      }
+    }
+  }
+  for (let i = key.indexOf(q); i >= 0; i = key.indexOf(q, i + q.length)) {
+    yield [starts[i] ?? i, ends[i + q.length - 1] ?? i + q.length] as const;
+  }
+}
+
+export const hl = (str: string, q: string, style?: SearchStyle): string => {
+  let start = 0, html = '';
+  for (const [a, b] of matchRanges(str, q, style)) {
+    html += esc(str.slice(start, a)) + '<mark>' + esc(str.slice(a, b)) + '</mark>';
+    start = b;
+  }
+  return html + esc(str.slice(start));
+};
+
+const counts = {
+  unpinned: ['将删除 # 条未置顶的记录，', 'Delete # unpinned clip? ', 'Delete # unpinned clips? '],
+  imported: ['已导入 # 个片段', 'Imported # snippet', 'Imported # snippets'],
+  exported: ['已导出 # 个片段到 ', 'Exported # snippet to ', 'Exported # snippets to '],
+  skipped: ['；# 个图片、文件片段没有导出', '. Skipped # image or file snippet', '. Skipped # image or file snippets'],
+  existing: ['没有新的片段，# 个都已经有了', 'This snippet already exists', 'All # snippets already exist'],
+  duplicates: ['，跳过 # 个已有的', ', skipped # duplicate', ', skipped # duplicates'],
+  invalid: ['，# 个名字或内容不合规没有导入', ', skipped # invalid entry', ', skipped # invalid entries'],
+  duplicateKeywords: ['# 个关键词重名', '# duplicate keyword', '# duplicate keywords'],
+  invalidKeywords: ['# 个关键词不合规', '# invalid keyword', '# invalid keywords'],
+  recipes: ['# 个配方', '# recipe', '# recipes'],
+  enabledSnippets: ['现在 # 个', 'Replace keywords in any app for # enabled snippet. Typed characters are matched in memory only.', 'Replace keywords in any app for # enabled snippets. Typed characters are matched in memory only.'],
+  cannotMerge: ['# 条图片、视频或文件，不能合并粘贴', 'Cannot merge this selection because # item is an image, video or file.', 'Cannot merge this selection because # items are images, videos or files.'],
+  items: ['# 条', '# item', '# items'],
+  used: ['用过 # 次', 'Used once', 'Used # times'],
+  times: ['# 次', '# time', '# times'],
+  minutes: ['# 分钟', '# minute', '# minutes'],
+  remaining: ['还剩 # 天', '# day remaining', '# days remaining'],
+  delete: ['删除 # 条记录', 'Delete # clip', 'Delete # clips'],
+  deleted: ['已删除 # 条记录', 'Deleted # clip', 'Deleted # clips'],
+  willDelete: ['将删除 # 条记录', 'This will delete # clip', 'This will delete # clips'],
+  copies: ['24 小时内复制 # 次', '# copy in 24h', '# copies in 24h'],
+} as const;
+export type CountKey = keyof typeof counts;
+const plural = new Intl.PluralRules('en');
+export function formatCount(key: CountKey, n: number, context?: LocaleContext): string {
+  const ui = context?.ui ?? uiLocale;
+  const template = counts[key][ui === 'zh-CN' ? 0 : plural.select(n) === 'one' ? 1 : 2];
+  return template.replace('#', (context ? new Intl.NumberFormat(context.region) : nf).format(n));
+}
+
+export function clockFormatter({ region, hour12 }: Pick<LocaleContext, 'region' | 'hour12'>) {
+  return new Intl.DateTimeFormat(region, { hour: '2-digit', minute: '2-digit', hourCycle: hour12 ? 'h12' : 'h23' });
+}
+
+export const formatRegion = () => isMas ? currentLocale() : { region: 'zh-CN', hour12: false };
 function formatters() {
-  const nf = new Intl.NumberFormat(uiLocale);
-  const nf1 = new Intl.NumberFormat(uiLocale, { maximumFractionDigits: 1 });
+  const { region, hour12 } = formatRegion();
+  const nf = new Intl.NumberFormat(region);
+  const nf1 = new Intl.NumberFormat(region, { maximumFractionDigits: 1 });
   const rtf = new Intl.RelativeTimeFormat(uiLocale, { numeric: 'auto' });
-  const dtf = new Intl.DateTimeFormat(uiLocale, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const dtf = new Intl.DateTimeFormat(region, { hourCycle: hour12 ? 'h12' : 'h23', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   return { nf, nf1, rtf, dtf };
 }
 let { nf, nf1, rtf, dtf } = formatters();

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextStep, onboardSteps } from './onboarding.ts';
+import { languageHint, nextStep, onboardSteps } from './onboarding.ts';
 
 test('onboardSteps：macOS 三步，Windows 没有辅助功能', () => {
   assert.deepEqual(onboardSteps('macos'), ['hotkey', 'accessibility', 'autostart']);
@@ -21,4 +21,9 @@ test('商店版在辅助功能后完成引导，不显示开机启动', () => {
   assert.deepEqual(steps, ['privacy', 'hotkey', 'accessibility']);
   assert.equal(nextStep(steps, 'privacy'), 'hotkey');
   assert.equal(nextStep(steps, 'accessibility'), null);
+});
+
+test('商店引导说明语言和翻译偏好，官网引导不引用商店设置', () => {
+  assert.equal(languageHint(false), '');
+  assert.match(languageHint(true), /通用.*界面语言.*翻译/);
 });

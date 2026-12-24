@@ -464,6 +464,10 @@ pub fn png(img: &TeImg, icc: Option<&[u8]>, ai: bool) -> io::Result<Vec<u8>> {
 /// 存在原图旁边的名字：`〈原名〉 改字.〈扩展名〉`，PNG、JPEG 的扩展名照原样，其余 `.png`；重名加序号。
 /// 点后面不是图片的扩展名时，是名字的一部分
 pub fn out_path(src: &Path) -> PathBuf {
+    edited_path(src, crate::locale::english())
+}
+
+fn edited_path(src: &Path, english: bool) -> PathBuf {
     let dir = src.parent().unwrap_or(Path::new(""));
     let format = ImageFormat::from_path(src).ok();
     let stem = if format.is_some() {
@@ -477,9 +481,12 @@ pub fn out_path(src: &Path) -> PathBuf {
     };
     let [stem, ext] = [stem.unwrap_or_default(), ext.unwrap_or("png".as_ref())]
         .map(|s| s.to_string_lossy().into_owned());
-    dir.join(shot::unique_file_name(&stem, "改字", &ext, |n| {
-        dir.join(n).symlink_metadata().is_ok()
-    }))
+    dir.join(shot::unique_file_name(
+        &stem,
+        xpaste_core::capture::generated_label(xpaste_core::capture::GeneratedKind::Edited, english),
+        &ext,
+        |n| dir.join(n).symlink_metadata().is_ok(),
+    ))
 }
 
 /// 在原图旁边另存一份，绝不覆盖。名字是 JPEG、图里却有透明的存成 PNG
@@ -1172,6 +1179,16 @@ mod tests {
         xpaste_core::Store::open(&t.0).unwrap();
         assert_eq!(json(&list(&d)[0]), json(&job));
         check(&render(&d, &job).unwrap(), &base, &[((2, 2), RED)]);
+    }
+
+    #[test]
+    fn out_path_english_preserves_the_original_name() {
+        let t = Tmp::new();
+        fs::write(t.0.join("文.a Edited.JPG"), b"existing").unwrap();
+        assert_eq!(
+            edited_path(&t.0.join("文.a.JPG"), true),
+            t.0.join("文.a Edited 2.JPG")
+        );
     }
 
     #[test]

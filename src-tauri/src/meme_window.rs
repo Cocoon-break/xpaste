@@ -26,10 +26,14 @@ pub fn centered(work: Rect) -> Rect {
     }
 }
 
+pub(crate) fn title() -> &'static str {
+    crate::locale::text("xPaste 表情包制作", "xPaste Meme Maker")
+}
+
 /// 建好隐藏的窗口，免得打开时现建 webview、页面还没听事件。
 pub fn prewarm(app: &AppHandle) {
     let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(PAGE.into()))
-        .title("xPaste 表情包制作")
+        .title(title())
         .theme(crate::panel::current_theme(app))
         .visible(false)
         .focused(false)
@@ -116,7 +120,9 @@ pub fn ready(app: &AppHandle) {
 /// macOS 上 NSPanel 撤下时系统把键盘交回前台应用。
 pub fn hide(app: &AppHandle, back: Option<isize>) {
     on_main(app, move |app| {
-        if let Some(h) = back {
+        if let Some(h) = back
+            && xpaste_platform::frontmost_is_self()
+        {
             xpaste_platform::activate_window(h);
         }
         if let Some(w) = app.get_webview_window(LABEL)

@@ -266,6 +266,18 @@ pub fn run() {
             #[cfg(windows)]
             panel::setup_windows(app);
             panel::apply_theme(app.handle(), appearance);
+            hotkey::keyboard_layout(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                xpaste_platform::watch_keyboard_layout(move || {
+                    expand::layout_changed();
+                    panel::on_main(&handle, |app| {
+                        hotkey::keyboard_layout(app.clone());
+                        events::emit_to(app, "panel", "keyboard-layout-changed", ());
+                    });
+                });
+            }
             if let Err(e) = tray::setup(app) {
                 log::warn!("托盘图标创建失败：{e}");
             }
@@ -593,7 +605,10 @@ pub fn run() {
             commands::settings::bootstrap,
             #[cfg(feature = "mas")]
             locale::set_ui_language,
+            #[cfg(all(feature = "mas", target_os = "macos"))]
+            locale::system_locale,
             commands::settings::save_settings,
+            hotkey::keyboard_layout,
             commands::settings::hotkey_status,
             commands::settings::prune_preview,
             commands::settings::set_paused,

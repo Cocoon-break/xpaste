@@ -1,6 +1,8 @@
 // 划词翻译卡片（M26 规则 19、16、20）的整张 HTML，截图译文卡片也用 cardInner。纯函数，状态由各自的 main.ts 保存。
+import { isMas } from '../channel.ts';
 import { esc } from '../format.ts';
-import { engineLabel, LANG_LABEL, type Engine } from '../translate.ts';
+import type { TranslationPair } from '../api/types';
+import { pairLabel, langOptions, engineLabel, LANG_LABEL, type Engine } from '../translate.ts';
 
 /** blocked：2 秒后消失的提示；其余为翻译卡片。idle：输入卡片还没翻译过（规则 20）。engine：翻译方式标签；
  *  other：能换用的另一种（otherEngine）；errorKind：失败时的 AppError.kind；copied：复制成功，900 ms 后关闭。
@@ -21,7 +23,10 @@ export type CardState =
     errorKind?: string;
     copied?: boolean;
     lang?: string;
+    pair?: TranslationPair;
+    shot?: boolean;
     pick?: string;
+    from?: string;
     dirty?: boolean;
     alt?: string[];
   };
@@ -41,11 +46,10 @@ export function cardHTML(s: CardState, wide = false, mod = '⌘↵'): string {
   return `<div class="card${wide ? ' wide' : ''}" role="dialog" aria-label="译文">${cardInner(s, wide, mod)}</div>`;
 }
 
-/** 目标语言下拉框：自动（按设置的目标语言，规则 9）＋五种 */
-function langSelect(pick: string): string {
-  const opts = [['', '自动'], ...Object.entries(LANG_LABEL)]
-    .map(([v, l]) => `<option value="${v}"${v === pick ? ' selected' : ''}>${l}</option>`).join('');
-  return `<label class="c-to">翻成<select data-act="lang" aria-label="目标语言">${opts}</select></label>`;
+/** 目标语言下拉框：自动（按设置的目标语言，规则 9）和手选语言 */
+function langSelect(pick: string, from: string): string {
+  const opts = langOptions(pick);
+  return `<label class="c-to">原文语言<select data-act="source" aria-label="原文语言">${langOptions(from)}</select></label><label class="c-to">翻成<select data-act="lang" aria-label="目标语言">${opts}</select></label>`;
 }
 
 /** 翻译卡片的内容（不含外层 .card）；截图译文卡片也用它，原文为空时不出原文提示（M26 规则 5、16）。
@@ -56,7 +60,7 @@ export function cardInner(s: Exclude<CardState, { kind: 'blocked' }>, wide?: boo
   const drag = wide === undefined ? '' : ' data-tauri-drag-region';
   const way = engineLabel(s.engine);
   const head = s.kind === 'idle' ? '翻译' : s.kind === 'busy' ? '翻译中…' : s.kind === 'done' ? '译文' : s.text ? '翻译中断' : '翻译失败';
-  const lang = wide && s.kind === 'done' && s.lang ? LANG_LABEL[s.lang] ?? s.lang : '';
+  const lang = s.pair ? pairLabel(s.pair) : wide && s.kind === 'done' && s.lang ? LANG_LABEL[s.lang] ?? s.lang : '';
   const title = [head, lang, way].filter(Boolean).join(' · ');
   let body = s.text ? `<div class="c-body">${esc(s.text)}</div>` : s.kind === 'busy' ? '<div class="c-body c-wait">翻译中…</div>' : '';
   if (wide) {
@@ -65,7 +69,7 @@ export function cardInner(s: Exclude<CardState, { kind: 'blocked' }>, wide?: boo
   }
   const err = s.kind !== 'busy' && s.error ? `<div class="c-err">${esc(s.error)}</div>` : '';
   // 缺语言包时多半是认错了原文语言：给几种语言，点了按它重翻
-  const alt = s.kind === 'fail' && s.errorKind === 'translatePack' && s.alt?.length
+  const alt = s.kind === 'fail' && !s.dirty && s.errorKind === 'translatePack' && s.alt?.length
     ? `<div class="c-alt">认错了语言？原文是${s.alt.map((c) => btn('from', LANG_LABEL[c] ?? c, ` data-lang="${c}"`)).join('')}</div>` : '';
   const note = s.noAccess ? `<div class="c-note"><span>没有辅助功能权限，翻译的是剪切板里的文字</span>${btn('access', '前往授权')}</div>`
     : s.elevated ? '<div class="c-note"><span>这个窗口以管理员身份运行，取不到选中的文字，翻译的是剪切板里的文字</span></div>' : '';
@@ -73,8 +77,11 @@ export function cardInner(s: Exclude<CardState, { kind: 'blocked' }>, wide?: boo
   if (s.copied) foot = '<div class="c-foot"><span class="c-ok" role="status">已复制译文</span></div>';
   else {
     // 下载语言包、去设置只在失败后出现；换用翻译中也有（M26 规则 16）
-    const extra = (s.kind === 'fail' && s.errorKind === 'translatePack' ? btn('pack', '下载语言包') : '')
-      + (s.kind === 'fail' && (s.errorKind === 'translateConfig' || s.errorKind === 'translateOs') ? btn('settings', '去设置') : '')
+    const extra = (s.shot && s.kind !== 'busy' ? btn('retry', '重新翻译') : '')
+      + (wide && !s.dirty && s.kind === 'fail' && s.errorKind === 'translate' ? btn('go', '重新翻译') : '')
+      + (isMas && wide && s.kind === 'fail' && s.errorKind === 'translate' ? btn('settings', '设置第二语言') : '')
+      + (!s.shot && s.kind === 'fail' && !s.dirty && s.errorKind === 'translatePack' ? btn('pack', '下载语言包') : '')
+      + (!s.shot && s.kind === 'fail' && (s.errorKind === 'translateConfig' || s.errorKind === 'translateOs') ? btn('settings', '去设置') : '')
       + (s.other && s.kind !== 'idle' ? btn('switch', s.other === 'system' ? '换用系统翻译' : '换用 AI 翻译', ` data-engine="${s.other}"`) : '');
     // 主按钮：还没翻译或原文、语言改过时“翻译”（原文为空时不可用）；否则复制译文，收完才可用，失败时不放（M26 规则 19、20）
     const key = wide ? mod : '↵';
@@ -87,6 +94,7 @@ export function cardInner(s: Exclude<CardState, { kind: 'blocked' }>, wide?: boo
   // 标题行与原文提示是拖动区：按住拖动卡片（规则 19；按钮、下拉框不算）
   const line = `<div class="c-title" title="${esc(title)}"${drag}>${esc(title)}</div>`;
   const toggle = s.kind === 'idle' ? '' : `<button type="button" data-act="wide" aria-pressed="${wide}">${wide ? '收起' : '对照原文'}</button>`;
-  const top = wide === undefined || s.copied ? line : `<div class="c-head"${drag}>${line}${wide ? langSelect(s.pick ?? '') : ''}${toggle}</div>`;
-  return (s.source && !wide ? `<div class="c-src"${drag}>${esc(clipSource(s.source))}</div>` : '') + top + body + err + alt + note + foot;
+  const top = wide === undefined || s.copied ? line : `<div class="c-head"${drag}>${line}${wide ? langSelect(s.pick ?? '', s.from ?? '') : ''}${toggle}</div>`;
+  const retry = s.shot && s.kind !== 'busy' ? `<div class="c-pair">${langSelect(s.pick ?? '', s.from ?? '')}</div>` : '';
+  return (s.source && !wide ? `<div class="c-src"${drag}>${esc(clipSource(s.source))}</div>` : '') + top + body + err + alt + note + retry + foot;
 }

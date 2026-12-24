@@ -434,7 +434,7 @@ fn finish(
         id,
         then,
         &mut |f| xpaste_platform::write(f),
-        &mut || meme::paste_back(app, id),
+        &mut |seq| meme::paste_back(app, id, seq),
     )?;
     // 复制、贴过去记了一次使用：面板里的次数和排序跟着变
     if then != Then::Lib && out.clip_error.is_none() {

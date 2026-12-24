@@ -22,6 +22,10 @@ pub fn english() -> bool {
     ENGLISH.load(Ordering::Relaxed)
 }
 
+pub fn generated(kind: xpaste_core::capture::GeneratedKind) -> &'static str {
+    xpaste_core::capture::generated_label(kind, english())
+}
+
 pub fn text(zh: &'static str, en: &'static str) -> &'static str {
     if english() { en } else { zh }
 }
@@ -34,6 +38,13 @@ fn resolve(language: &str, system: impl FnOnce() -> bool) -> Option<bool> {
         "en-US" => Some(true),
         _ => None,
     }
+}
+
+#[cfg(all(feature = "mas", target_os = "macos"))]
+#[tauri::command]
+pub fn system_locale() -> serde_json::Value {
+    let (preferred, region, hour12) = xpaste_platform::system_locale();
+    serde_json::json!({ "preferred": preferred, "region": region, "hour12": hour12 })
 }
 
 #[cfg(feature = "mas")]
@@ -51,6 +62,17 @@ pub fn set_ui_language(window: tauri::WebviewWindow, language: String) -> Result
     let app = window.app_handle();
     if ENGLISH.swap(next, Ordering::Relaxed) != next {
         crate::tray::refresh_language(app);
+        // 预热窗口可能早于面板读到语言偏好。同步原生标题，供窗口切换器和读屏使用。
+        for (label, title) in [
+            (crate::meme::LABEL, crate::meme_window::title()),
+            (crate::textedit::LABEL, crate::textedit_window::title()),
+        ] {
+            if let Some(window) = app.get_webview_window(label)
+                && let Err(e) = window.set_title(title)
+            {
+                log::warn!("更新窗口标题失败 label={label} {e}");
+            }
+        }
     }
     // 显示语言相同时偏好也可能变化（例如从英语切到跟随系统）。
     crate::events::emit(app, "ui-language-changed", language);

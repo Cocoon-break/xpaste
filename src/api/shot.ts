@@ -74,8 +74,8 @@ export async function onShotTranslateDelta(cb: (text: string, engine: string) =>
 }
 
 /** 译文卡片“换用…”（M26 规则 16）：用本次截图识别出的原文按 `engine` 重翻，增量照旧发给本遮罩。 */
-export const shotTranslateAgain = (generation: number, engine: 'system' | 'openai') =>
-  stub ? dev.finish('translate') : invoke<ShotOutcome>('shot_translate_again', { generation, engine });
+export const shotTranslateAgain = (generation: number, engine: 'system' | 'openai', from: string | null, target: string | null) =>
+  stub ? dev.finish('translate') : invoke<ShotOutcome>('shot_translate_again', { generation, engine, from, target });
 
 /** 两种翻译方式能不能用、按设置用哪种（M26 规则 16）。 */
 export const shotEngines = (): Promise<Engines> =>

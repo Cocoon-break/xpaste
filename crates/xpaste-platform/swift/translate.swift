@@ -11,12 +11,26 @@ import Translation
 /// 可能在任意线程上调用，out 只在回调期间有效；每次 xp_tr_translate 恰好回调一次。
 public typealias XpTrCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
 
-/// 英语 ↔ 目标语言的语言包状态（目标是 en 时查简体中文 ↔ 英语）：0 已下载，1 需要下载，2 不支持。
+/// 返回系统本地识别的原文语言。低置信度和非文字内容由用户确认。
+@_cdecl("xp_tr_detect")
+public func xp_tr_detect(_ text: UnsafePointer<CChar>, _ out: UnsafeMutablePointer<CChar>, _ size: Int) -> Bool {
+    let src = String(cString: text)
+    guard src.contains(where: { $0.isLetter }) else { return false }
+    let rec = NLLanguageRecognizer()
+    rec.processString(src)
+    guard let top = rec.dominantLanguage, top != .undetermined,
+        (rec.languageHypotheses(withMaximum: 3)[top] ?? 0) >= 0.5 else { return false }
+    guard top.rawValue.utf8.count < size else { return false }
+    top.rawValue.withCString { out.update(from: $0, count: top.rawValue.utf8.count + 1) }
+    return true
+}
+
+/// 实际语言对的语言包状态：0 已下载，1 需要下载，2 不支持。
 @_cdecl("xp_tr_pack")
-public func xp_tr_pack(_ target: UnsafePointer<CChar>) -> Int32 {
+public func xp_tr_pack(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>) -> Int32 {
     guard #available(macOS 26, *) else { return 2 }
     let tgt = String(cString: target)
-    let src = tgt == "en" ? "zh-Hans" : "en"
+    let src = String(cString: source)
     // LanguageAvailability 内部要靠主队列回调：调用方须是工作线程，且主线程在跑事件循环（应用里成立）。
     // 在主线程上调用会等不到结果，10 秒后按不支持返回，免得卡死
     let done = DispatchSemaphore(value: 0)
@@ -122,15 +136,14 @@ public typealias XpTrPrepareCallback = @convention(c) (UnsafeMutableRawPointer?,
 /// 弹出系统“下载翻译语言”确认并等下载完成（M26 规则 17）。`prepareTranslation()` 的会话只能来自 SwiftUI 的
 /// `.translationTask`，所以在主线程把一个 1×1 透明的 SwiftUI 视图挂进 `window`（NSWindow，须是正在显示的
 /// xPaste 窗口，隐藏窗口里不弹确认、也不返回）的 contentView，完成后先移除视图再回调。
-/// 立即返回；`source` 为空串时用英语（目标是 en 时用简体中文），同 xp_tr_pack。
+/// 调用前已确认语言对。
 @_cdecl("xp_tr_prepare")
 public func xp_tr_prepare(
     _ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>, _ window: UnsafeMutableRawPointer?,
     _ ctx: UnsafeMutableRawPointer?, _ cb: XpTrPrepareCallback
 ) {
     let tgt = String(cString: target)
-    let given = String(cString: source)
-    let src = !given.isEmpty ? given : tgt == "en" ? "zh-Hans" : "en"
+    let src = String(cString: source)
     // 裸指针不是 Sendable，换成整数跨进主队列
     let winBits = UInt(bitPattern: window)
     let ctxBits = UInt(bitPattern: ctx)

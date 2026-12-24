@@ -55,6 +55,8 @@ const base: Settings = {
   recHotkey: 'Alt+Shift+R', recDir: '', recSystemAudio: false, recMicrophone: false, recCopy: true,
   recQuality: 'standard', recFps: 30,
   translateEngine: '', translateBaseUrl: 'https://api.openai.com/v1', translateApiKey: '', translateModel: '', translateLang: 'zh-Hans',
+  translatePrimary: 'system', translateSecondary: null, ocrLanguage: 'auto', pinyinMode: 'auto',
+  searchMatchCase: false, searchFoldAccents: false, expansionMatchCase: true, snippetDateFormat: 'iso',
   translateHotkey: 'Alt+Shift+T', pinsHotkey: '', restorePins: true, lineHotkey: 'Alt+Shift+N',
   lineStyle: { rope: 'jute', thick: 'mid', peg: 'plastic', paper: 'parch', edge: 'auto' },
   lineEnabled: true,
@@ -68,7 +70,7 @@ const base: Settings = {
 };
 const form: SettingsForm = {
   hotkey: 'CommandOrControl+Alt+C', retain: 'forever', limit: 1000, ignored: ['a', 'b'], skipSensitive: false, moveToTop: false,
-  launchAtLogin: false, updateCheck: false, frequent: 5, ocrEnabled: false, ocrBackfill: false, searchFileText: true,
+  launchAtLogin: false, updateCheck: false, frequent: 5, ocrEnabled: false, ocrLanguage: 'ko', ocrBackfill: false, searchFileText: true,
   shotHotkey: 'Alt+Shift+S', shotDir: '/x', shotSaveCopy: false, longAutoScroll: true,
   recHotkey: 'Alt+Shift+T', recDir: '/y', recSystemAudio: true, recMicrophone: true, recCopy: false,
   recQuality: 'small', recFps: '60', panelStyle: 'compact', lineHotkey: 'Alt+Shift+L',
@@ -89,6 +91,8 @@ test('formToSettings 只改表单字段，其余（含外观：点选即保存�
       recHotkey: 'Alt+Shift+T', recDir: '/y', recSystemAudio: true, recMicrophone: true, recCopy: false,
       recQuality: 'small', recFps: 60,
       translateEngine: '', translateBaseUrl: 'https://api.openai.com/v1', translateApiKey: '', translateModel: '', translateLang: 'zh-Hans',
+      translatePrimary: 'system', translateSecondary: null, ocrLanguage: 'ko', pinyinMode: 'auto',
+      searchMatchCase: false, searchFoldAccents: false, expansionMatchCase: true, snippetDateFormat: 'iso',
       translateHotkey: 'Alt+Shift+T', pinsHotkey: '', restorePins: true, lineHotkey: 'Alt+Shift+L',
       lineStyle: { rope: 'jute', thick: 'mid', peg: 'plastic', paper: 'parch', edge: 'auto' },
       lineEnabled: true,
