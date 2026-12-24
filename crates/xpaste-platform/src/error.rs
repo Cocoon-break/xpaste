@@ -2,6 +2,8 @@
 pub enum PlatformError {
     #[error("剪切板访问失败：{0}")]
     Clipboard(String),
+    #[error("剪切板内容已变化或无法核验")]
+    ClipboardChanged,
     #[error("截屏失败：{0}")]
     Capture(String),
     #[error("录屏失败：{0}")]

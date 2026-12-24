@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form.ts';
+import { expansionConflicts, autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form.ts';
 
 test('关键词校验', () => {
   const others = [{ id: 1, name: '查看 hostname', kw: 'hsn' }];
@@ -42,4 +42,10 @@ test('插入占位符', () => {
 
 test('占位符说明带当天日期与时间', () => {
   assert.match(phHelp(new Date(2026, 0, 5, 9, 7)), /当天日期（2026-01-05）和当时时间（09:07）/);
+});
+
+test('仅提示启用自动展开且忽略英文大小写后重名的原始关键词', () => {
+  const items = [';sig', ';SIG', ';é', ';É', ';meet'].map(kw => ({ kw, auto: true }));
+  assert.deepEqual(expansionConflicts([...items, { kw: ';Meet', auto: false }]), [';sig', ';SIG']);
+  assert.match(phHelp(new Date(), true), /系统格式/);
 });

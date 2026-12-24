@@ -17,6 +17,7 @@ use crate::translate::{self, Cfg, Delta, Engine, Fail, Lang, Timeouts};
 
 #[derive(Debug, Serialize)]
 pub struct Translated {
+    pub pair: Option<translate::TranslationPair>,
     pub text: String,
     pub lang: String,
     /// 译文用的翻译方式标签（`system` / `openai:{模型}`）
@@ -33,14 +34,27 @@ pub async fn translate_record(
     id: i64,
     again: bool,
     engine: Option<String>,
+    seq: u64,
+    from: Option<String>,
+    target: Option<String>,
 ) -> Result<Translated, AppError> {
     let engine = parse_engine(engine.as_deref())?;
     let state = app.state::<AppState>();
-    let cfg = translate::cfg_for(&state.settings(), engine);
+    let mut cfg = translate::cfg_for(&state.settings(), engine);
+    cfg.seq = seq;
+    cfg.from = parse_language(from)?;
+    cfg.explicit = parse_language(target)?;
     translate_one(&state, &cfg, None, id, again, engine, |p| {
         emit(&app, TRANSLATE_DELTA, p)
     })
     .await
+}
+
+pub(crate) fn parse_language(code: Option<String>) -> Result<Option<Lang>, AppError> {
+    code.map(|c| {
+        Lang::from_code(&c).ok_or_else(|| AppError::Invalid("不支持这种翻译目标语言".into()))
+    })
+    .transpose()
 }
 
 /// 前端单次指定的翻译方式（`system` / `openai`），没指定为 None（M26 规则 16）。
@@ -64,15 +78,64 @@ async fn translate_one(
     engine: Option<Engine>,
     send: impl Fn(Delta) + Sync,
 ) -> Result<Translated, AppError> {
+    // 请求序号：翻译中“换用…”（指定了方式）接替进行中的请求，旧请求见序号变了就中止（M26 规则 16）
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    {
+        let mut m = state
+            .translating
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if engine.is_none() && cfg.seq == 0 && m.contains_key(&id) {
+            return Err(AppError::Invalid("正在翻译".into()));
+        }
+        m.insert(id, seq);
+    }
+    let live = || {
+        state
+            .translating
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            == Some(&seq)
+    };
+    // 在识别和检查缓存前就接替旧请求；早退也必须撤销自己的登记。
+    struct Pending<'a>(&'a AppState, i64, u64);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            let mut requests = self
+                .0
+                .translating
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if requests.get(&self.1) == Some(&self.2) {
+                requests.remove(&self.1);
+            }
+        }
+    }
+    let _pending = Pending(state, id, seq);
     let Some(text) = state.store().translate_source(id)? else {
         return Err(AppError::Invalid("这条记录不能翻译".into()));
     };
+    let mut resolved = cfg.clone();
+    let target = resolved.resolve(&text)?;
+    let cfg = &resolved;
     let stored = state.store().stored_translation(id)?;
     if !again
         && engine.is_none()
         && let Some(t) = stored
     {
+        if t.lang.as_deref() != Some(target.code())
+            || t.source.as_deref() != cfg.from.map(Lang::code)
+        {
+            return Err(AppError::Translate(
+                "旧译文的语言对不同或不完整，请重新翻译".into(),
+            ));
+        }
         return Ok(Translated {
+            pair: t.source.map(|src| {
+                translate::TranslationPair::new(&src, target.code(), PackStatus::Installed)
+            }),
             text: t.text,
             lang: t.lang.unwrap_or_default(),
             engine: t.engine.unwrap_or_default(),
@@ -93,40 +156,23 @@ async fn translate_one(
         _ => cfg.clone(),
     };
     let tag = cfg.tag();
-    // 请求序号：翻译中“换用…”（指定了方式）接替进行中的请求，旧请求见序号变了就中止（M26 规则 16）
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    {
-        let mut m = state
-            .translating
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if engine.is_none() && m.contains_key(&id) {
-            return Err(AppError::Invalid("正在翻译".into()));
-        }
-        m.insert(id, seq);
-    }
-    let live = || {
-        state
-            .translating
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&id)
-            == Some(&seq)
-    };
     let t0 = Instant::now();
     let r = translate::exec_streamed(cfg, &text, timeouts, Some(id), live, send).await;
     let ms = t0.elapsed().as_millis();
-    {
-        let mut m = state
-            .translating
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if m.get(&id) != Some(&seq) {
-            log::info!("translate id={id} 已换用 ms={ms}");
+    if cfg.seq != 0 {
+        let current = translate::cfg(&state.settings());
+        if (current.lang, current.secondary) != (cfg.lang, cfg.secondary) {
             return Err(translate::superseded());
         }
-        m.remove(&id);
+    }
+    // 持登记锁直到写库结束，避免在检查和写入之间被接替。
+    let m = state
+        .translating
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if m.get(&id) != Some(&seq) {
+        log::info!("translate id={id} 已换用 ms={ms}");
+        return Err(translate::superseded());
     }
     let (lang, out) = match r {
         Ok(v) => v,
@@ -146,8 +192,11 @@ async fn translate_one(
         cfg.engine.name(),
         text.chars().count()
     );
-    store.set_translation(id, &out, lang.code(), &tag)?;
+    store.set_translation_pair(id, &out, lang.code(), &tag, cfg.from.map(Lang::code))?;
     Ok(Translated {
+        pair: cfg.from.map(|src| {
+            translate::TranslationPair::new(src.code(), lang.code(), PackStatus::Installed)
+        }),
         text: out,
         lang: lang.code().into(),
         engine: tag,
@@ -174,6 +223,7 @@ pub async fn translate_test(
         translate_base_url: base_url.into(),
         translate_api_key: api_key.into(),
         translate_model: model,
+        translate_primary: lang.clone(),
         translate_lang: lang,
         ..Settings::default()
     });
@@ -211,32 +261,49 @@ pub async fn translate_engines(app: AppHandle) -> Engines {
 pub struct TranslateStatus {
     /// 本机能否用系统翻译
     pub supported: bool,
-    /// 英语 ↔ 目标语言的语言包：`installed` | `download` | `unsupported`；不支持系统翻译时为 null
-    pub pack: Option<&'static str>,
+    pub pair: Option<translate::TranslationPair>,
+}
+
+fn valid_pack_pair(source: &str, target: &str) -> bool {
+    let Some(target) = Lang::from_code(target) else {
+        return false;
+    };
+    if let Some(src) = Lang::from_code(source) {
+        return !src.same_language(target);
+    }
+    // 官网版系统识别可能给出菜单外的语言。实际可用性由系统查询决定。
+    !cfg!(feature = "mas")
+        && source.len() <= 63
+        && source
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+        && !Lang::from_locale(source).is_some_and(|src| src.same_language(target))
 }
 
 #[tauri::command]
-pub async fn translate_status(lang: String) -> TranslateStatus {
+pub async fn translate_status(source: Option<String>, lang: String) -> TranslateStatus {
     let supported = xpaste_platform::translate_supported();
-    let pack = if supported {
-        // 主队列回调，见文件头
-        let s =
-            tauri::async_runtime::spawn_blocking(move || xpaste_platform::translate_pack(&lang))
-                .await
-                .unwrap_or(PackStatus::Unsupported);
-        Some(match s {
-            PackStatus::Installed => "installed",
-            PackStatus::Download => "download",
-            PackStatus::Unsupported => "unsupported",
-        })
+    let pair = if let Some(source) = source {
+        let valid = valid_pack_pair(&source, &lang);
+        let status = if supported && valid {
+            let (src, tgt) = (source.clone(), lang.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                xpaste_platform::translate_pack(&src, &tgt)
+            })
+            .await
+            .unwrap_or(PackStatus::Unsupported)
+        } else {
+            PackStatus::Unsupported
+        };
+        Some(translate::TranslationPair::new(&source, &lang, status))
     } else {
         None
     };
-    TranslateStatus { supported, pack }
+    TranslateStatus { supported, pair }
 }
 
 /// 下载语言包（M26 规则 17）：在 `window_label` 那个正在显示的窗口里弹出系统的下载确认，等下载结束，
-/// 返回 `installed` 或 `download`（取消了）。`source` 为空串时用设置那一行的语言对（英语 ↔ 目标，目标是英语时为简体中文）。
+/// 返回 `installed` 或 `download`（取消了）。
 /// 确认框弹不出来时退回打开“语言与地区”，报错里说明去哪下载。
 #[tauri::command]
 pub async fn translate_download(
@@ -248,11 +315,15 @@ pub async fn translate_download(
     let Some(to) = Lang::from_code(&target) else {
         return Err(AppError::Invalid("目标语言不对".into()));
     };
-    let source = match source.as_str() {
-        "" if to == Lang::En => "zh-Hans".to_string(),
-        "" => "en".to_string(),
-        _ => source,
-    };
+    match translate_status(Some(source.clone()), target.clone())
+        .await
+        .pair
+        .map(|p| p.state)
+    {
+        Some("ready") => return Ok("installed"),
+        Some("download") => {}
+        _ => return Err(Fail::Unsupported.into()),
+    }
     let w = app
         .get_webview_window(&window_label)
         .ok_or_else(|| AppError::Invalid("窗口不存在".into()))?;
@@ -414,6 +485,86 @@ mod tests {
         assert_eq!(d.translation.as_deref(), Some("嗨"));
     }
 
+    #[test]
+    fn translate_target_changed_before_completion_does_not_write() {
+        let state = AppState::for_test();
+        let id = state
+            .store()
+            .create_snippet("n", "Hello", &SnippetMeta::default(), 1)
+            .unwrap();
+        let body = format!("{SSE_HEAD}{}data: [DONE]\n\n", delta("你好"));
+        let (url, _h) = serve(vec![(0, body.into_bytes())], false);
+        let mut c = openai(&url);
+        c.seq = 1;
+        let e = run(&state, &c, id, true, |_| {
+            let mut s = state.settings();
+            s.translate_lang = "ja".into();
+            s.translate_primary = "ja".into();
+        })
+        .unwrap_err();
+        assert!(translate::is_superseded(&e));
+        assert!(state.translating.lock().unwrap().is_empty());
+        assert!(state.store().stored_translation(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn translate_same_target_different_source_keeps_history() {
+        let state = AppState::for_test();
+        let id = state
+            .store()
+            .create_snippet("n", "Olá", &SnippetMeta::default(), 1)
+            .unwrap();
+        state
+            .store()
+            .set_translation_pair(id, "Hi", "en", "system", Some("es"))
+            .unwrap();
+        let mut c = openai("");
+        c.from = Some(Lang::Pt);
+        c.lang = Lang::En;
+        assert!(
+            run(&state, &c, id, false, |_| panic!())
+                .unwrap_err()
+                .to_string()
+                .contains("旧译文")
+        );
+        c.from = Some(Lang::Es);
+        let cached = run(&state, &c, id, false, |_| panic!()).unwrap();
+        assert_eq!(cached.text, "Hi");
+        assert_eq!(cached.pair.unwrap().source, "es");
+    }
+
+    #[test]
+    fn translate_cache_requires_resolved_target() {
+        let state = AppState::for_test();
+        let id = state
+            .store()
+            .create_snippet("n", "今日は晴れです", &SnippetMeta::default(), 1)
+            .unwrap();
+        let mut c = openai("http://127.0.0.1:9/v1");
+        c.from = Some(Lang::Ja);
+        c.strict = true;
+        state
+            .store()
+            .set_translation_pair(id, "Sunny", "en", "openai:m", Some("ja"))
+            .unwrap();
+        assert!(
+            run(&state, &c, id, false, |_| panic!())
+                .unwrap_err()
+                .to_string()
+                .contains("旧译文")
+        );
+        c.lang = Lang::En;
+        assert_eq!(
+            run(&state, &c, id, false, |_| panic!()).unwrap().text,
+            "Sunny"
+        );
+        c.lang = Lang::ZhHans;
+        let body = format!("{SSE_HEAD}{}data: [DONE]\n\n", delta("晴天"));
+        let (url, _h) = serve(vec![(0, body.into_bytes())], false);
+        c.base_url = url.into();
+        assert_eq!(run(&state, &c, id, true, |_| {}).unwrap().lang, "zh-Hans");
+    }
+
     /// 重新翻译沿用库里译文的方式；不重新翻译时直接返回存的（M26 规则 16）。
     #[test]
     fn engine_follows_stored_translation() {
@@ -491,6 +642,21 @@ mod tests {
         let e = run_with(&state, &c, id, false, Some(Engine::OpenAi), |_| {}).unwrap_err();
         assert_eq!(e.kind(), "translateConfig");
         assert!(l.accept().is_err());
+    }
+
+    #[test]
+    fn pack_source_outside_menu_is_checked_by_system_only_on_direct_builds() {
+        assert_eq!(valid_pack_pair("pl", "ja"), !cfg!(feature = "mas"));
+        assert!(valid_pack_pair("fr", "ja"));
+        for (source, target) in [
+            ("", "en"),
+            ("en-US", "en"),
+            ("zh-Hans", "zh-Hant"),
+            ("pl", "xx"),
+            ("pl\0", "en"),
+        ] {
+            assert!(!valid_pack_pair(source, target));
+        }
     }
 
     /// 同一时刻只下载一个语言包；结束（含提前返回）后复位，可以再下载（M26 规则 17）。

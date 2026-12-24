@@ -1,5 +1,5 @@
 // 图中文字：信息栏字段与列表命中片段。纯函数。
-import { esc, fmtInt } from './format.ts';
+import { esc, fmtInt, matchRanges, type SearchStyle } from './format.ts';
 
 const LABELS = ['待识别', '', '无文字', '识别失败', '已跳过', '本机不支持'];
 
@@ -14,13 +14,12 @@ export const ocrProgressLabel = (done: number, total: number): string =>
 /** 命中前保留的字符数：列表元信息一行放不下整段片段，关键词要落在省略号之前 */
 const LEAD = 4;
 
-/** 转义后把第一处 `q`（按字面、忽略大小写）包进 `<mark>`，命中前超过 `LEAD` 个字符时截成 `…` + 最后几个；
- *  `q` 只用来定位，输出里只有片段原文的转义。 */
-export const snippetHTML = (snippet: string, q: string): string => {
-  const needle = q.trim();
-  const m = needle ? new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').exec(snippet) : null;
-  if (!m) return esc(snippet);
-  const pre = [...snippet.slice(0, m.index)];
+/** 仅高亮首处，片段中保留原文。 */
+export const snippetHTML = (snippet: string, q: string, style?: SearchStyle): string => {
+  const match = matchRanges(snippet, q, style).next().value;
+  if (!match) return esc(snippet);
+  const [start, end] = match;
+  const pre = [...snippet.slice(0, start)];
   const head = pre.length > LEAD ? '…' + pre.slice(-LEAD).join('') : pre.join('');
-  return `${esc(head)}<mark>${esc(m[0])}</mark>${esc(snippet.slice(m.index + m[0].length))}`;
+  return `${esc(head)}<mark>${esc(snippet.slice(start, end))}</mark>${esc(snippet.slice(end))}`;
 };

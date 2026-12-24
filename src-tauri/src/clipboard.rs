@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
 use tauri::{AppHandle, Manager};
-use xpaste_core::capture::{self, Outcome};
+use xpaste_core::capture::{self, GeneratedKind, Outcome};
 use xpaste_core::{Flavor, Kind, Snapshot, detect};
 
 use crate::clock::now_ms;
@@ -14,6 +14,13 @@ use crate::enrich::{Job, icon_path};
 use crate::error::AppError;
 use crate::events::{RECORD_ADDED, RECORD_UPDATED, emit_removed, emit_summary};
 use crate::state::AppState;
+
+// 仅记录最近一次应用生成图片的系统序号和种类，不保存剪贴板内容。
+static GENERATED: Mutex<Option<(u64, GeneratedKind)>> = Mutex::new(None);
+
+pub fn generated_image(seq: u64, kind: GeneratedKind) {
+    *GENERATED.lock().unwrap_or_else(PoisonError::into_inner) = Some((seq, kind));
+}
 
 /// 这次变化是否由 xPaste 自己写入引起（M01 规则 5）。
 /// `writing`：正在写入中（Windows 上 WM_CLIPBOARDUPDATE 可能早于 last_write 写入到达）；
@@ -97,7 +104,11 @@ fn handle_change(app: &AppHandle, seq: u64) {
 
 /// 文件记录里各 PDF 的文字，按顺序读到预算用完（M05 规则 2；只有 macOS 读得出）。
 /// ponytail: 在采集线程里同步读，单个 PDF 最多 50 页；大 PDF 拖慢采集时挪到补全线程
-fn pdf_texts(paths: &[std::path::PathBuf]) -> Vec<String> {
+fn pdf_texts(
+    paths: &[PathBuf],
+    read: impl Fn(&std::path::Path, usize) -> Option<String>,
+) -> (Vec<String>, bool) {
+    let mut failed = false;
     let mut left = capture::FILE_TEXT_BYTES;
     let mut out = Vec::new();
     for p in paths {
@@ -105,12 +116,15 @@ fn pdf_texts(paths: &[std::path::PathBuf]) -> Vec<String> {
         if left == 0 || !is_pdf {
             continue;
         }
-        if let Some(t) = xpaste_platform::pdf_text(p, left) {
-            left -= t.len();
-            out.push(t);
-        }
+        // 失败项不占预算，首次采集仍索引后续文件。单独记下失败，防止残缺结果覆盖旧索引。
+        let Some(t) = read(p, left) else {
+            failed = true;
+            continue;
+        };
+        left -= t.len();
+        out.push(t);
     }
-    out
+    (out, failed)
 }
 
 /// `seq`：这次变化的剪切板序号，传送带据此认出 xPaste 自己按普通写入写的内容。
@@ -118,7 +132,12 @@ fn ingest(app: &AppHandle, snap: Snapshot, seq: u64) {
     // 读剪切板会让延迟渲染的来源应用（Office、Photoshop）这时才把数据生成出来，Windows 的序号跟着加一：
     // 记读完之后的序号，表情包窗口按 Ctrl+V、改字“用刚复制的图”拿此刻的序号来比才对得上
     let after = xpaste_platform::change_count();
-    if let Some((id, kind)) = record(app, snap) {
+    let generated = GENERATED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .filter(|(id, _)| *id == seq && after == seq)
+        .map_or(GeneratedKind::Screenshot, |(_, kind)| kind);
+    if let Some((id, kind)) = record_with_kind(app, snap, generated) {
         seen(after, Some(id));
         crate::belt::on_recorded(app, id, kind, seq);
         crate::mixer::on_recorded(app, id, kind, seq);
@@ -127,7 +146,15 @@ fn ingest(app: &AppHandle, snap: Snapshot, seq: u64) {
 
 /// 快照按采集规则入库（暂停、敏感、忽略的应用、过大、空的跳过；内容相同的合并进已有记录），
 /// 发事件给前端、把补全任务入队。返回记录 id 和类型，跳过或失败时为 None。表情包制作窗口里拖文件进来也走这里。
-pub fn record(app: &AppHandle, mut snap: Snapshot) -> Option<(i64, Kind)> {
+pub fn record(app: &AppHandle, snap: Snapshot) -> Option<(i64, Kind)> {
+    record_with_kind(app, snap, GeneratedKind::Screenshot)
+}
+
+fn record_with_kind(
+    app: &AppHandle,
+    mut snap: Snapshot,
+    generated: GeneratedKind,
+) -> Option<(i64, Kind)> {
     let state = app.state::<AppState>();
     // process 会消耗快照，先记下补全任务要用的信息
     let kind = detect::kind(&snap);
@@ -137,18 +164,24 @@ pub fn record(app: &AppHandle, mut snap: Snapshot) -> Option<(i64, Kind)> {
     let source = snap.source.as_ref().map(|a| a.id.clone());
     let settings = state.settings().clone();
     let paused = state.paused.load(Ordering::SeqCst);
-    // 再次复制同一批文件会合并进已有记录、不更新搜索文本：这时不读，免得白白卡住采集线程
+    // 去重合并也会替换整组正文，授权后每次都要重新提取 PDF。
     if settings.search_file_text
         && kind == Kind::File
-        && !paused
-        && !matches!(
-            state.store().has_hash(&detect::content_hash(&snap, kind)),
-            Ok(true)
-        )
+        && cfg!(target_os = "macos")
+        && capture::skip_reason(&snap, &settings, paused).is_none()
     {
-        snap.file_texts = pdf_texts(&snap.file_paths);
+        (snap.file_texts, snap.file_texts_failed) =
+            pdf_texts(&snap.file_paths, xpaste_platform::pdf_text);
     }
-    let outcome = capture::process(snap, &settings, paused, &mut state.store(), now_ms());
+    let outcome = capture::process_localized(
+        snap,
+        &settings,
+        paused,
+        &mut state.store(),
+        now_ms(),
+        crate::locale::english(),
+        generated,
+    );
     match outcome {
         Err(e) => {
             log::warn!("记录入库失败：{e}");
@@ -256,6 +289,16 @@ mod tests {
     use super::{is_self_write, write_own_via};
     use crate::state::AppState;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn failed_pdf_cannot_be_masked_by_a_later_pdf_filling_the_budget() {
+        let paths = ["first.pdf".into(), "second.pdf".into()];
+        let (texts, failed) = super::pdf_texts(&paths, |path, left| {
+            (path == paths[1]).then(|| "x".repeat(left))
+        });
+        assert!(failed);
+        assert_eq!(texts, ["x".repeat(super::capture::FILE_TEXT_BYTES)]);
+    }
 
     #[test]
     fn skips_while_writing_or_on_matching_seq() {

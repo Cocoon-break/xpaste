@@ -101,6 +101,96 @@ pub enum OcrError {
     Engine(String),
 }
 
+/// UI 偏好与系统语言标签归一。明确脚本优先于地区。
+fn ocr_key(tag: &str) -> Option<&'static str> {
+    let normalized = tag.to_ascii_lowercase();
+    let mut parts = normalized.split(['-', '_']);
+    match parts.next()? {
+        "en" => Some("en"),
+        "ja" => Some("ja"),
+        "ko" => Some("ko"),
+        "zh" => Some(match parts.next() {
+            Some("hant" | "tw" | "mo" | "hk") => "zh-Hant",
+            _ => "zh-Hans",
+        }),
+        _ => None,
+    }
+}
+
+/// 返回引擎报告的原始标签。只补中英混排需要的语言，空列表沿用引擎默认值。
+pub fn recognition_order(
+    preference: &str,
+    preferred: &[String],
+    supported: &[String],
+) -> Vec<String> {
+    let mut order = Vec::new();
+    for key in std::iter::once(preference)
+        .chain(preferred.iter().map(String::as_str))
+        .chain(["en", "zh-Hans", "zh-Hant"])
+        .filter_map(ocr_key)
+    {
+        if let Some(code) = supported.iter().find(|s| ocr_key(s) == Some(key))
+            && !order.contains(code)
+        {
+            order.push(code.clone());
+        }
+    }
+    order
+}
+
+/// macOS 按请求版本查询。Windows 仍使用 WinRT 原有的语言包策略。
+pub fn ocr_languages() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let supported = macos::supported_ocr();
+        ["en", "zh-Hans", "zh-Hant", "ja", "ko"]
+            .into_iter()
+            .filter(|&key| supported.iter().any(|code| ocr_key(code) == Some(key)))
+            .map(String::from)
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+/// 一次任务内的所有图片、行框、重试与子进程共用同一份语言顺序。
+pub struct OcrLanguages {
+    #[cfg(target_os = "macos")]
+    codes: Vec<String>,
+}
+
+impl OcrLanguages {
+    pub fn new(preference: &str) -> Self {
+        #[cfg(target_os = "macos")]
+        return Self {
+            codes: recognition_order(
+                preference,
+                &macos::preferred_languages(),
+                &macos::supported_ocr(),
+            ),
+        };
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = preference;
+            Self {}
+        }
+    }
+
+    pub fn text(&self, png: &[u8], side: u32) -> Result<Option<OcrText>, OcrError> {
+        #[cfg(target_os = "macos")]
+        return macos::ocr_text_with(png, side, &self.codes);
+        #[cfg(not(target_os = "macos"))]
+        ocr_png_bytes(png, side)
+    }
+
+    pub fn lines(&self, png: &[u8], side: u32) -> Result<Option<Vec<OcrLine>>, OcrError> {
+        #[cfg(target_os = "macos")]
+        return macos::ocr_lines_with(png, side, &self.codes);
+        #[cfg(not(target_os = "macos"))]
+        ocr_lines(png, side)
+    }
+}
+
 /// 识别图片文件里的文字：读文件后交给 `ocr_png_bytes`（两端各自实现）。阻塞，只在工作线程调用。
 pub fn ocr_png(path: &Path, max_side_px: u32) -> Result<Option<OcrText>, OcrError> {
     let bytes = std::fs::read(path).map_err(|_| OcrError::Decode)?;
@@ -608,6 +698,24 @@ pub enum KeyInput {
     Ignore,
 }
 
+/// 键帽只显示一个可见字符。大写扩展成多个字母时（如 ß）保留原字。
+fn keycap(cap: &str) -> Option<String> {
+    let ch = cap.chars().next()?;
+    if cap.chars().count() != 1
+        || ch.is_control()
+        || ch.is_whitespace()
+        || ('\u{f700}'..='\u{f8ff}').contains(&ch)
+    {
+        return None;
+    }
+    let upper = cap.to_uppercase();
+    Some(if upper.chars().count() == 1 {
+        upper
+    } else {
+        cap.to_string()
+    })
+}
+
 /// 去掉控制字符和 AppKit 功能键私用区（U+F700–U+F8FF，方向键、F1 之类），剩下的才算打出的字。
 fn typed_chars(s: impl Iterator<Item = char>) -> KeyInput {
     let t: String = s
@@ -629,6 +737,8 @@ pub fn mac_key_input(key_code: u16, cmd_or_ctrl: bool, alt: bool, chars: &str) -
         // 方向键、Home、End、PageUp、PageDown、Esc、Tab、Return、Enter、向前删除
         123..=126 | 115 | 119 | 116 | 121 | 53 | 48 | 36 | 76 | 117 => KeyInput::Reset,
         _ if cmd_or_ctrl => KeyInput::Reset,
+        54..=63 => KeyInput::Ignore,              // 修饰键
+        _ if chars.is_empty() => KeyInput::Reset, // 死键不能跨过重音继续拼关键词
         _ => typed_chars(chars.chars()),
     }
 }
@@ -655,6 +765,7 @@ pub fn windows_key_input(
         // 修饰键本身：Shift / Ctrl / Alt、左右各一的、左右 Win
         0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C => KeyInput::Ignore,
         _ if ctrl_or_win => KeyInput::Reset,
+        _ if ch.is_none() => KeyInput::Reset,
         _ => typed_chars(ch.into_iter()),
     }
 }
@@ -801,8 +912,177 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// None 只用于平台已确认的文档开头。空范围或损坏的 UTF-16 不能证明存在边界。
+fn keyword_boundary(left: Option<&str>) -> bool {
+    left.is_none_or(|s| {
+        s.chars()
+            .next_back()
+            .is_some_and(|c| c != '�' && !c.is_alphanumeric())
+    })
+}
+
+/// Ctrl + 数字选片段时，给用户两秒松开 Ctrl，超时仍不发键。
+#[cfg(any(windows, test))]
+fn paste_release_timeout_ms(ctrl_down: bool) -> u64 {
+    if ctrl_down { 2_000 } else { 500 }
+}
+
+#[cfg(any(windows, test))]
+fn manual_paste_checked(
+    verified: impl Fn() -> bool,
+    wait_released: impl FnOnce() -> bool,
+    still_current: impl FnOnce() -> bool,
+    send: impl FnOnce() -> Result<(), PlatformError>,
+) -> Result<(), PlatformError> {
+    let ready = verified() && wait_released() && verified();
+    if !still_current() {
+        return Err(PlatformError::ClipboardChanged);
+    }
+    if !ready {
+        return Err(PlatformError::Input("粘贴目标或按键状态无法核验".into()));
+    }
+    send()
+}
+
+fn keyword_matches(text: &str, keyword: &str, exact: bool) -> bool {
+    text == keyword || (!exact && text.eq_ignore_ascii_case(keyword))
+}
+
+/// 只在仍然持有同一控件的同一选区时粘贴或还原。用户的新选区不能被回滚。
+fn replace_checked(
+    valid: impl Fn() -> bool,
+    select: impl FnOnce() -> bool,
+    owns_selection: impl Fn() -> bool,
+    paste: impl FnOnce() -> Result<(), PlatformError>,
+    restore: impl FnOnce(),
+) -> Result<(), PlatformError> {
+    let changed = || PlatformError::Input("关键词或输入环境已变化".into());
+    if !valid() || !select() {
+        return Err(changed());
+    }
+    let result = if owns_selection() && valid() {
+        paste()
+    } else {
+        Err(changed())
+    };
+    if result.is_err() && owns_selection() {
+        restore();
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expansion_checks_actual_boundary_after_buffer_reset() {
+        use super::keyword_boundary;
+        let mut buffer = xpaste_core::expand::TypeBuffer::new();
+        buffer.push("1");
+        buffer.reset(); // 按住 1 触发连发，输入控件里仍然保留 111
+        buffer.push("sig");
+        let (_, n) = buffer.find(&[(42, "sig".into())]).unwrap();
+        let actual = "111sig";
+        assert!(!keyword_boundary(Some(&actual[..actual.len() - n])));
+        assert!(keyword_boundary(None));
+        for left in [" ", ";", "😀", "\r\n"] {
+            assert!(keyword_boundary(Some(left)));
+        }
+        for left in ["", "111", "x", "汉", "𐐀", "�"] {
+            assert!(!keyword_boundary(Some(left)));
+        }
+    }
+
+    #[test]
+    fn manual_paste_allows_slow_ctrl_release_for_number_shortcuts() {
+        assert_eq!(super::paste_release_timeout_ms(true), 2_000);
+        assert_eq!(super::paste_release_timeout_ms(false), 500);
+    }
+
+    #[test]
+    fn manual_paste_requires_verified_focus_before_and_after_wait() {
+        use std::cell::Cell;
+        for (first, released, last, current) in [
+            (false, true, true, true),
+            (true, false, true, true),
+            (true, true, false, true),
+            (true, true, true, false),
+            (true, true, false, false),
+            (true, true, true, true),
+        ] {
+            let preflight = Cell::new(true);
+            let sent = Cell::new(false);
+            let result = super::manual_paste_checked(
+                || {
+                    if preflight.replace(false) {
+                        first
+                    } else {
+                        last
+                    }
+                },
+                || released,
+                || current,
+                || {
+                    sent.set(true);
+                    Ok(())
+                },
+            );
+            assert_eq!(sent.get(), first && released && last && current);
+            assert_eq!(result.is_ok(), sent.get());
+            assert_eq!(
+                matches!(result, Err(super::PlatformError::ClipboardChanged)),
+                !current
+            );
+        }
+    }
+
+    #[test]
+    fn expansion_checks_ownership_and_restores_only_our_selection() {
+        use std::cell::Cell;
+        for (preflight, owned, interrupted, paste_ok, expected) in [
+            (false, true, false, true, ""),
+            (true, false, false, true, "S"),
+            (true, true, true, true, "SR"),
+            (true, true, false, false, "SPR"),
+            (true, true, false, true, "SP"),
+        ] {
+            let trace = Cell::new(String::new());
+            let selected = Cell::new(false);
+            let log = |c| {
+                let mut t = trace.take();
+                t.push(c);
+                trace.set(t);
+            };
+            let result = super::replace_checked(
+                || preflight && !(interrupted && selected.get()),
+                || {
+                    selected.set(true);
+                    log('S');
+                    true
+                },
+                || owned,
+                || {
+                    log('P');
+                    if paste_ok {
+                        Ok(())
+                    } else {
+                        Err(super::PlatformError::Input("failed".into()))
+                    }
+                },
+                || log('R'),
+            );
+            assert_eq!(result.is_ok(), expected == "SP");
+            assert_eq!(trace.take(), expected);
+        }
+    }
+
+    #[test]
+    fn expansion_rejects_extra_characters_and_non_ascii_case_folding() {
+        assert!(super::keyword_matches(";SIG", ";sig", false));
+        assert!(!super::keyword_matches(";SIG", ";sig", true));
+        assert!(!super::keyword_matches("xe\u{301}", "e\u{301}", false));
+        assert!(!super::keyword_matches("É", "é", false));
+    }
+
     #[test]
     fn blank_chars_fill_the_gap() {
         // “ab cd”：空格的框是 [0, 0]，行头、行尾的也补

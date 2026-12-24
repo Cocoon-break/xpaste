@@ -53,6 +53,7 @@ export type SettingsForm = {
   updateCheck: boolean;
   ocrEnabled: boolean;
   ocrBackfill: boolean;
+  ocrLanguage: string;
   searchFileText: boolean;
   shotHotkey: string;
   shotDir: string;
@@ -100,6 +101,7 @@ export const formToSettings = (base: Settings, f: SettingsForm): Settings => ({
   updateCheck: f.updateCheck,
   ocrEnabled: f.ocrEnabled,
   ocrBackfill: f.ocrBackfill,
+  ocrLanguage: f.ocrLanguage,
   searchFileText: f.searchFileText,
   shotHotkey: f.shotHotkey,
   shotDir: f.shotDir,

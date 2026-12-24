@@ -159,6 +159,9 @@ kbd {
   user-select: text; -webkit-user-select: text; cursor: text;
 }
 .card .c-wait { color: var(--muted); user-select: none; -webkit-user-select: none; cursor: default; }
+.card .c-pair { display: grid; gap: 4px; padding: 6px 12px; font-size: 12px; }
+.card .c-pair label { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.card .c-pair select { color: var(--fg); background: var(--well); font: inherit; border: 1px solid var(--line-2); border-radius: 5px; }
 .card .c-err { flex: none; padding: 0 14px 8px; font-size: 12px; color: var(--danger); overflow-wrap: anywhere; }
 .card .c-foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding: 8px; border-top: 1px solid var(--line-2); }
 /* 换用、下载语言包靠左，关闭、复制靠右 */

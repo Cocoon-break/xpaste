@@ -1,5 +1,5 @@
-import { setUiLanguage } from './api/language';
-import { bindLocale, language, languageOf, rememberLanguage, uiLocale } from './locale.ts';
+import { setUiLanguage, systemLocale } from './api/language';
+import { currentLocale, preferredTarget, bindLocale, english, language, languageOf, rememberLanguage, watchSystemLocale } from './locale.ts';
 import './styles.css';
 import { isFreeMas, isMas, isStore } from './channel';
 import { mountPrivacy } from './privacy';
@@ -10,13 +10,14 @@ import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import { pinsToggle } from './api/shot';
 import {
-  accessibilityGranted, alfredImport, alfredScan, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickAlfredFile, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps,
+  accessibilityGranted, alfredImport, alfredScan, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickAlfredFile, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps, keyboardLayout,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
   setDialogOpen, setSnipByHotkey, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
 import {
   onConfirmClear,
   onHotkeyPressed,
+  onKeyboardLayoutChanged,
   onOpenSettings,
   onPanelHidden,
   onPanelHideRequested,
@@ -46,19 +47,19 @@ import { appCounts, bestApp, freshSug, fromApp, type Sug } from './source';
 import { autoCuts, clampCut, defaultCount, isClean, isLong, maxCount, OVERLAP, pieces, snapCut } from './split';
 import { bulkVerb, COLLAGE_CHOICES, collageMenuHTML, collageOptsHTML, collagePreviewHTML, mixedReason, parseCollageOpts } from './collage-view';
 import { BOLT, COMPACT, compactGroups, compactHeadH, kwTag, rowParts } from './compact';
-import { copyStatus, copyToast, needsAccessibility } from './copy-status';
+import { clipboardChanged, copyStatus, copyToast, needsAccessibility } from './copy-status';
 import {
-  canInlinePlay, esc, FILTERS, FL, fmtBytes, fmtDateTime, fmtDur, fmtInt, hl, hlCode, host, isFav, isHttpUrl, isMeme, isSnip, LABEL, rel, truncate, videoChips,
+  clockFormatter, formatRegion, formatCount, canInlinePlay, esc, FILTERS, FL, fmtBytes, fmtDateTime, fmtDur, fmtInt, hl, hlCode, host, isFav, isHttpUrl, isMeme, isSnip, LABEL, rel, truncate, videoChips,
   type Filter,
 } from './format';
-import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, isDoubleTap, tapStep, type Tap } from './hotkey';
+import { hotkeyFromEvent, hotkeyHint, hotkeyLabel, isDoubleTap, skipRecording, tapStep, type Tap } from './hotkey';
 import { keyAction } from './keymap';
 import { alfredHead, alfredNote, copyVerb, escHint, keepHelp, keptNote, exportNote, fileTextHelp, importNote, openLabel, snippetExportName } from './labels';
 import { ocrLabel, ocrProgressLabel, snippetHTML } from './ocr-label';
 import { searchGate } from './search-gate';
-import { autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form';
-import { otherEngine, staleDelta, translatable, trAfterDelta, trAfterEnd, trBlockHTML, type Engine, type Tr } from './translate';
-import { nextStep, onboardSteps, type Step } from './onboarding';
+import { expansionConflicts, autoNote, insertAt, keywordError, phHelp, prefixClash } from './snippet-form';
+import { LANG_LABEL, invalidateRecordTranslation, requestLanguages, retrySource, canRetryPack, sameLanguage, pairLabel, acceptsDelta, targetFields, otherEngine, staleDelta, translatable, trAfterDelta, trAfterEnd, trBlockHTML, type Engine, type Tr } from './translate';
+import { languageHint, nextStep, onboardSteps, type Step } from './onboarding';
 import { applyAdded, applyRemoved, applyUpdated } from './records';
 import {
   centerWin, clampWin, DAY, followNow, HOUR, layoutBars, minorDayTicks, miniWin, panWin, sameColumns, spanOf, spectrumStat, staggerIndex,
@@ -148,7 +149,7 @@ const instantly = (el: HTMLElement, on: boolean, fn: () => void) => {
     el.removeAttribute('data-instant');
   }
 };
-const timeFormatter = () => new Intl.DateTimeFormat(uiLocale, { hour: '2-digit', minute: '2-digit', hour12: false });
+const timeFormatter = () => clockFormatter(formatRegion());
 let hf = timeFormatter();
 bindLocale(() => { hf = timeFormatter(); });
 
@@ -172,7 +173,7 @@ const S = {
   records: new Map<number, RecordSummary>(),
   filter: 'all' as Filter,
   q: '',
-  matchIds: null as Set<number> | null,
+  matchIds: null as Map<number, number> | null,
   /** 命中来自识别文字时的片段：显示在列表元信息行最前 */
   snippets: new Map<number, { text: string; qr: boolean }>(),
   // 拼音命中的原汉字：高亮用它代替查询词
@@ -220,6 +221,9 @@ const paintUndoHint = () => (undoHint.hidden = !canUndo(S.undo, Date.now()));
 // macOS 看辅助功能权限（bootstrap 后取一次，每次唤起刷新），Windows 恒能粘贴
 async function paintVerb() {
   S.canPaste = S.platform.os !== 'macos' || (await accessibilityGranted().catch(() => false));
+  paintVerbLabels();
+}
+function paintVerbLabels() {
   const v = copyVerb(S.canPaste);
   document.querySelectorAll<HTMLElement>('[data-verb]').forEach((e) => (e.textContent = (e.dataset.verb ?? '') + v));
   rowsEl.querySelectorAll<HTMLElement>('[data-qa="copy"]').forEach((b) => (b.title = v));
@@ -229,7 +233,7 @@ async function paintVerb() {
 const favMin = () => S.settings.frequentMinUses;
 // 关掉表情包制作时表情包整个不出现（搜索里也没有），数据保留；网格里再按“全部 / 做好的 / AI 出的”筛
 const memeShown = (r: RecordSummary) => !isMeme(r) || (memeOn() && (S.filter !== 'meme' || ofSource(r, S.memeSrc)));
-const listed = () => fromApp(visible(S.records, S.filter, S.matchIds, favMin(), S.q), S.app).filter(memeShown);
+const listed = () => fromApp(visible(S.records, S.filter, S.matchIds, favMin(), S.q, S.settings), S.app).filter(memeShown);
 /** 网格里看得见的格子：一套收成一格（搜索时不叠） */
 // 正在删的一叠显示的那一张不画，这一叠立刻换成下一张；别的正在删的格子照常画（带 is-removing 淡出）
 const restack = new Set<number>();
@@ -255,15 +259,15 @@ const compact = () => S.settings.panelStyle === 'compact';
 const rowH = () => (compact() ? COMPACT.row : ROW_H);
 // 精简行只有一行：标题加淡色补充，命中图中文字时标题换成命中片段（M27 规则 4、5）
 /** 高亮用的词：片段靠关键词命中时名字、内容不标（标在关键词标签上，M25 规则 12） */
-const hlTerm = (r: RecordSummary) => (kwRank(r, S.q) < 2 ? '' : S.marks.get(r.id) ?? S.q);
+const hlTerm = (r: RecordSummary) => (kwRank(r, S.q, S.settings) < 2 ? '' : S.marks.get(r.id) ?? S.q);
 const titleHTML = (r: RecordSummary) => {
   const mono = r.kind === 'code' && !isSnip(r) ? ' mono' : '';
   if (!compact()) {
     // 片段名字后面跟关键词标签
-    const kw = kwTag(r, S.q);
-    return kw ? `<div class="title kwt"><span class="t">${hl(r.title, hlTerm(r))}</span>${kw}</div>` : `<div class="title${mono}">${hl(r.title, hlTerm(r))}</div>`;
+    const kw = kwTag(r, S.q, true, S.settings);
+    return kw ? `<div class="title kwt"><span class="t">${hl(r.title, hlTerm(r), S.settings)}</span>${kw}</div>` : `<div class="title${mono}">${hl(r.title, hlTerm(r), S.settings)}</div>`;
   }
-  const p = rowParts(r, { q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id)?.text });
+  const p = rowParts(r, { style: S.settings, q: S.q, mark: S.marks.get(r.id), snippet: S.snippets.get(r.id)?.text });
   return `<div class="title${p.rev ? ' rev' : ''}">${p.ocr ? '<span class="ocr-tag">图中文字</span>' : ''}<span class="t${mono}">${p.title}</span>${p.kw}${p.extra ? `<span class="cx">${p.extra}</span>` : ''}</div>`;
 };
 const idxLabel = (i: number) => (!compact() ? String(i + 1) : S.platform.os === 'macos' ? `⌘${i + 1}` : `Ctrl+${i + 1}`);
@@ -280,12 +284,12 @@ const thumb = (r: RecordSummary) =>
 const metaLine = (r: RecordSummary) => {
   // 片段：内容摘要 + 用过 N 次，不显示来源与时间（M25 规则 2）
   if (r.meme) return r.meme.source === 'ai' ? 'AI 出的' : '做好的';
-  const parts = r.snippetBody !== null ? [`<span class="snip-of">${hl(r.snippetBody, hlTerm(r))}</span>`, `用过 ${fmtInt(r.uses)} 次`]
+  const parts = r.snippetBody !== null ? [`<span class="snip-of">${hl(r.snippetBody, hlTerm(r), S.settings)}</span>`, formatCount('used', r.uses)]
     : [...(S.app === null ? [esc(source(r))] : []), rel(r.copiedAt), r.kind === 'video' && r.durationSec !== null ? fmtDur(r.durationSec) : fmtBytes(r.size)];
-  if (isFav(r, favMin())) parts.push(`<span class="uses">用过 ${fmtInt(r.uses)} 次</span>`);
+  if (isFav(r, favMin())) parts.push(`<span class="uses">${formatCount('used', r.uses)}</span>`);
   // 命中来自图中文字时片段放最前：它是这一行出现在结果里的原因，放末尾在常见宽度下关键词会被省略号截掉
   const snip = S.snippets.get(r.id);
-  if (snip) parts.unshift(`<span class="snip">${snip.qr ? '二维码' : '识别文字'}中含“${snippetHTML(snip.text, S.marks.get(r.id) ?? S.q)}”</span>`);
+  if (snip) parts.unshift(`<span class="snip">${snip.qr ? '二维码' : '识别文字'}中含“${snippetHTML(snip.text, S.marks.get(r.id) ?? S.q, S.settings)}”</span>`);
   if (r.qrCount > 0) parts.push(`<span class="qrtag">${qrIcon}二维码${r.qrCount > 1 ? ' ' + r.qrCount : ''}</span>`);
   return parts.join(' · ');
 };
@@ -323,7 +327,7 @@ function setCount(n: number) {
   const total = S.app !== null ? fromApp(inCategory(), S.app).length : S.filter === 'snip' ? c.snip : S.filter === 'meme' ? c.meme
     : S.filter === 'all' && S.matchIds ? c.all + c.snip + (memeOn() ? c.meme : 0) : c.all;
   // 精简模式只在有搜索词或分类标签时显示“N 条”（M27 规则 7）
-  const html = !compact() ? `${fmtInt(n)}<small>/ ${fmtInt(total)}</small>` : S.q.trim() || S.filter !== 'all' || S.app !== null ? `${fmtInt(n)} 条` : '';
+  const html = !compact() ? `${fmtInt(n)}<small>/ ${fmtInt(total)}</small>` : S.q.trim() || S.filter !== 'all' || S.app !== null ? formatCount('items', n) : '';
   if (countEl.innerHTML === html) return;
   countEl.innerHTML = html;
   fx(countEl, [{ transform: 'translateY(6px)', opacity: 0, filter: 'blur(3px)' }, { transform: 'none', opacity: 1, filter: 'blur(0)' }], { duration: 260, easing: EASE_ENTER });
@@ -621,11 +625,10 @@ function setPeek(on: boolean) {
   }
 }
 // 精简搜索框只写“搜索”（M27 规则 3）
-const Q_PLACEHOLDER = q.placeholder;
 const qPlaceholder = (style: PanelStyle = S.settings.panelStyle) =>
   S.app !== null ? ([...S.app].length > 8 ? '只在这个应用里搜索' : `在 ${S.app} 的记录里搜索`)
   : snipMode() ? (style === 'compact' ? '名字或关键词' : '搜索片段名字或关键词…')
-  : style === 'compact' ? '搜索' : Q_PLACEHOLDER;
+  : style === 'compact' ? '搜索' : '搜索内容或来源应用，例如“会议”或 Figma…';
 /** 在“片段”分类：搜索框换成片段色、书签图标，占位文字改成搜片段（M25 规则 13） */
 const snipMode = (): boolean => S.filter === 'snip';
 const qIcon = $('.search > [data-icon]');
@@ -666,7 +669,7 @@ function paintApp() {
   if (S.sug) {
     qSug.title = `只看来自 ${S.sug.app} 的记录`;
     qSug.querySelector('.nm')!.textContent = `只看 ${S.sug.app}`;
-    qSug.querySelector('small')!.textContent = `${fmtInt(S.sug.n)} 条`;
+    qSug.querySelector('small')!.textContent = formatCount('items', S.sug.n);
     setAppIcon(qSug, S.sug.app);
   }
   q.placeholder = qPlaceholder();
@@ -736,15 +739,14 @@ function videoHTML(d: RecordDetail, failed = false): string {
   return `<figure class="p-video">${poster}<figcaption>${esc(f.name)}</figcaption>${chips ? `<div class="chips">${chips}</div>` : ''}${note ? `<div class="fpath">${note}</div>` : ''}</figure>`;
 }
 
-/** 图中文字区块：有文字、失败、跳过时出现；识别结果到达时只替换 .ocr-slot，不重绘图片。
- *  跳过的原因前端分不出（过大或关闭识别），“重新识别”对 3、4 都显示，后端做不了就不改状态 */
+/** 所有已处理的图片都可重新识别。结果到达时只替换 .ocr-slot，不重绘图片。 */
 function ocrBlockHTML(d: RecordDetail): string {
   const st = d.ocrState;
-  if (st !== 1 && st !== 3 && st !== 4) return '';
+  if (!st) return '';
   const act = st === 1
     ? '<button class="btn sm" type="button" data-ocr="copy">复制文字</button><button class="btn sm" type="button" data-ocr="translate">翻译</button>'
-    : '<button class="btn sm" type="button" data-ocr="again">重新识别</button>';
-  return `<details class="ocr-block"><summary>图中文字 <span class="muted">${esc(ocrLabel(st, d.ocrText))}</span></summary><div class="ocr-actions">${act}</div>${st === 1 ? `<pre class="ocr-text">${esc(d.ocrText ?? '')}</pre>` : ''}</details>`;
+    : '';
+  return `<details class="ocr-block"><summary>图中文字 <span class="muted">${esc(ocrLabel(st, d.ocrText))}</span></summary><div class="ocr-actions">${act}<button class="btn sm" type="button" data-ocr="again">重新识别</button></div>${st === 1 ? `<pre class="ocr-text">${esc(d.ocrText ?? '')}</pre>` : ''}</details>`;
 }
 
 // 片段内容里认识的占位符（M25 规则 15）：预览里标出来
@@ -794,7 +796,7 @@ function metaHTML(r: RecordSummary, d: RecordDetail | null) {
   // 片段没有来源与复制时间，换成上次使用（M25 规则 4）
   // 片段有关键词时信息栏第一项是关键词（M25 规则 12）
   const meta: [string, string][] = isSnip(r) ? [...(r.snippetKeyword ? [['关键词', r.snippetKeyword] as [string, string]] : []), ['上次使用', fmtDateTime(r.copiedAt)]] : [['来源', source(r)], ['复制于', fmtDateTime(r.copiedAt)]];
-  meta.push(['大小', fmtBytes(r.size)], ['使用', `${fmtInt(r.uses)} 次`]);
+  meta.push(['大小', fmtBytes(r.size)], ['使用', formatCount('times', r.uses)]);
   if (r.kind === 'video' && r.durationSec !== null) meta.push(['时长', fmtDur(r.durationSec)]);
   if (d) {
     const t = d.text ?? '', more = d.truncated ? '+' : '';
@@ -821,11 +823,11 @@ let detailSeq = 0, bodyFor: number | null = null;
 const details = new Map<number, RecordDetail>();
 // 片段的名字大字放在正文最上方，高亮与列表标题一致（M25 规则 4）
 // 有关键词时名字下面一行写关键词，允许自动展开的接着写“自动展开”，总开关关着时注明（M25 规则 12、14）
-const snipNameHTML = (r: RecordSummary) => `<h3 class="p-snip-name">${hl(r.title, hlTerm(r))}</h3>`
-  + (r.snippetKeyword ? `<p class="p-snip-kw">关键词 ${kwTag(r, S.q, false)}${r.snippetAuto ? ` · <span class="on">${svg('bolt')}自动展开${S.settings.autoExpand ? '' : '（设置里没打开）'}</span>` : ''}</p>` : '');
+const snipNameHTML = (r: RecordSummary) => `<h3 class="p-snip-name">${hl(r.title, hlTerm(r), S.settings)}</h3>`
+  + (r.snippetKeyword ? `<p class="p-snip-kw">关键词 ${kwTag(r, S.q, false, S.settings)}${r.snippetAuto ? ` · <span class="on">${svg('bolt')}自动展开${S.settings.autoExpand ? '' : '（设置里没打开）'}</span>` : ''}</p>` : '');
 // 表情包的预览：大图用原文件（会动），按钮在正文里
 const memeBodyHTML = (r: RecordSummary, d: RecordDetail | null) =>
-  previewHTML(r, { nameHTML: hl(r.title, S.marks.get(r.id) ?? S.q), src: d?.image?.src ?? null, w: d?.image?.w ?? 0, h: d?.image?.h ?? 0, verb: copyVerb(S.canPaste), mod: modKey() });
+  previewHTML(r, { nameHTML: hl(r.title, S.marks.get(r.id) ?? S.q, S.settings), src: d?.image?.src ?? null, w: d?.image?.w ?? 0, h: d?.image?.h ?? 0, verb: copyVerb(S.canPaste), mod: modKey() });
 function showBody(d: RecordDetail | null, fade: boolean) {
   S.detail = d;
   pbody.style.opacity = pbody.style.filter = '';
@@ -936,7 +938,7 @@ function splitRun(paste: boolean) {
       (res) => {
         fin();
         const msg = res.result === 'pasted' ? `已粘贴 ${n} 张图片` : res.result === 'copied' ? `已复制 ${n} 张图片` : copyStatus(res, S.platform.os);
-        toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
+        toast(msg, { icon: clipboardChanged(res) ? 'copy' : 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
       },
       (err: AppError) => (fin(), toast(err.message, { icon: 'copy' })),
     );
@@ -1035,7 +1037,7 @@ function renderPreview(fade = false) {
     ptype.innerHTML = `<span class="tchip" data-type="${allSnip ? 'snip' : 'all'}">${svg(allSnip ? 'snip' : 'copy')}已选 ${n} ${unit}</span>`;
     pbody.style.opacity = pbody.style.filter = '';
     pbody.innerHTML = `<div class="bulk"><ol>${rs.map((x) => `<li class="${mergeable([x]) ? '' : 'no'}">${esc(x.title)}${mergeable([x]) ? '' : `（${LABEL[x.kind]}，不能合并）`}</li>`).join('')}</ol>
-      <p class="help">${rs.some((x) => x.kind === 'image') && rs.some((x) => isTextKind(x.kind)) ? mixedReason(rs) : bad ? `选中的 ${n} ${unit}里有 ${bad} 条图片、视频或文件，不能合并粘贴` : `按上面的顺序，每条之间一个换行，作为纯文本${copyVerb(S.canPaste)}一次`}</p>
+      <p class="help">${rs.some((x) => x.kind === 'image') && rs.some((x) => isTextKind(x.kind)) ? mixedReason(rs) : bad ? english ? formatCount('cannotMerge', bad) : `选中的 ${n} ${unit}里有 ${bad} 条图片、视频或文件，不能合并粘贴` : `按上面的顺序，每条之间一个换行，作为纯文本${copyVerb(S.canPaste)}一次`}</p>
       <div class="row-act"><button class="btn primary" type="button" data-bulk="merge" ${canMerge ? '' : 'disabled'}>${rs.some((x) => x.kind === 'image') && rs.some((x) => isTextKind(x.kind)) ? '拼接图片' : `合并${copyVerb(S.canPaste)} ${n} ${unit}`}<kbd>Enter</kbd></button><button class="btn danger" type="button" data-bulk="del">${svg('trash')}删除 ${n} ${unit}</button><button class="btn" type="button" data-bulk="clear">取消选择</button></div>
       <p class="help">删除后 5 秒内可以撤销。${allSnip ? '片段只能在这里删除，“清空历史”不会动它们。' : ''}</p></div>`;
     pmeta.innerHTML = '';
@@ -1148,10 +1150,16 @@ function refreshOcr(id: number) {
 // 进行中与本次会话的结果按记录 id 存着：切走不取消请求，回来时照常显示；没有时用详情里存库的译文
 const trs = new Map<number, Tr>();
 // 每条记录最近一次请求的序号与指定的方式：翻译中换用后，被接替的请求迟到的结果与增量据此丢掉（M26 规则 16）
-const trReq = new Map<number, { n: number; want?: Engine }>();
+const trReq = new Map<number, { n: number; want?: Engine; source?: string; target?: string }>();
 let trN = 0;
+function savedTranslation(d?: RecordDetail | null): Tr | undefined {
+  if (!d?.translation) return;
+  const lang = d.translationLang ?? '';
+  const pair = d.translationSource && lang ? { source: d.translationSource, target: lang, state: 'ready' as const } : undefined;
+  return {text: d.translation, lang, pair, engine: d.translationEngine ?? '', state: 'done'};
+}
 const trOf = (id: number, d = S.detail?.id === id ? S.detail : details.get(id)): Tr | undefined =>
-  trs.get(id) ?? (d?.translation ? { text: d.translation, lang: d.translationLang ?? '', engine: d.translationEngine ?? '', state: 'done' } : undefined);
+  trs.get(id) ?? savedTranslation(d);
 function trSlotHTML(d: RecordDetail): string {
   const t = trOf(d.id, d);
   return t ? trBlockHTML(t, d.kind === 'code', S.engines && otherEngine(t.engine, S.engines)) : '';
@@ -1170,6 +1178,7 @@ function refreshEngines() {
 // 本次请求会用的方式，规则同后端：指定的 > 存库译文的方式 > 设置（设置为系统翻译但本机用不了时用 AI）。
 // 只用于翻译中先标出方式与失败时的标注；第一段增量到了以增量为准（M26 规则 16）
 function trTagFor(id: number, engine?: Engine): string {
+  if (isMas) return 'system';
   const d = S.detail?.id === id ? S.detail : details.get(id);
   const stored = d?.translation ? d.translationEngine : null;
   const sys = S.engines?.system ?? S.platform.os === 'macos';
@@ -1201,27 +1210,42 @@ const openSettingsAt = (tab: string) => {
   openSettings();
 };
 const openTrSettings = () => openSettingsAt('st-tab-translate');
-// 已有译文或正在翻译：只滚到区块，不发请求；上次失败、中断时等同重新翻译。again：先丢掉旧译文再请求。
+function invalidateTranslations(next: Settings, systemChanged = false) {
+  if (!systemChanged && S.settings.translatePrimary === next.translatePrimary && S.settings.translateSecondary === next.translateSecondary
+    && S.settings.translateLang === next.translateLang) return;
+  ++packSeq;
+  for (const id of trReq.keys()) {
+    trs.delete(id);
+    paintTr(id);
+  }
+  trReq.clear();
+}
+// 已有译文也先由后端核对目标，只有显式重新翻译才覆盖。
 // engine：换用按钮单次指定的方式，不改设置；翻译中也能换用，后端中止进行中的请求（M26 规则 16）
-function doTranslate(id: number, again = false, engine?: Engine) {
+function doTranslate(id: number, again = false, engine?: Engine, source?: string, target?: string) {
   const r = S.records.get(id);
   if (!r || !translatable(r)) return;
-  if (again) trs.delete(id);
-  const cur = again ? undefined : trOf(id);
-  if (cur?.state === 'done' || cur?.state === 'busy') return revealTr(id);
+  const cur = trOf(id);
+  if (!again && cur?.state === 'busy') return revealTr(id);
+  const d = S.detail?.id === id ? S.detail : details.get(id);
+  const history = cur?.state === 'done' ? cur : savedTranslation(d);
+  const packTicket = ++packSeq;
+  packOwner = id;
   const tag = trTagFor(id, engine);
   const n = ++trN;
-  trReq.set(id, { n, want: engine });
+  trReq.set(id, { n, want: engine, source, target });
   trs.set(id, { text: '', lang: '', engine: tag, state: 'busy' });
   paintTr(id);
   revealTr(id);
   const end = (res: Parameters<typeof trAfterEnd>[1]) => {
     if (trReq.get(id)?.n !== n) return;
     trReq.delete(id);
-    trs.set(id, trAfterEnd(trs.get(id), res));
+    const next = !res.ok && history ? { ...history, error: res.error } : trAfterEnd(trs.get(id), res);
+    if (!res.ok) Object.assign(next, { from: source, pick: target });
+    trs.set(id, next);
     // 成功即已存库：缓存的详情跟着改，下次“重新翻译”按它的方式猜标注
     if (res.ok) for (const d of [S.detail, details.get(id)]) {
-      if (d?.id === id) Object.assign(d, { translation: res.text, translationLang: res.lang, translationEngine: res.engine });
+      if (d?.id === id) Object.assign(d, { translation: res.text, translationLang: res.lang, translationSource: res.pair?.source ?? null, translationEngine: res.engine });
     }
     paintTr(id);
     // 失败、中断时区块多了原因一行：再滚一次让它可见；成功时不动，免得打断正在读原文的人
@@ -1229,15 +1253,18 @@ function doTranslate(id: number, again = false, engine?: Engine) {
   };
   // 后端：已存过译文且不是重新翻译时直接返回存库译文（详情还没回来时按 Mod + T 不会覆盖它）；上次失败、中断等同重新翻译
   // 重新翻译不传 engine，后端沿用存库译文的方式
-  translateRecord(id, again || cur !== undefined, engine).then(
+  translateRecord(id, again, n, source || null, target || null, engine).then(
     (t) => end({ ok: true, ...t }),
     (err: AppError) => {
-      // 别处已在翻译这条（同一条只跑一个请求）：增量照样会到；已换用：被这次之后的请求接替
-      if (err.kind === 'invalid' && (err.reason === 'translating' || err.reason === 'superseded')) return;
+      if (trReq.get(id)?.n !== n) return;
+      // 新请求已在上方按序号过滤。仍然对应当前请求的取消必须结束 busy。
+      if (err.kind === 'invalid' && err.reason === 'superseded') {
+        return end({ ok: false, error: '翻译语言已更改，请重新翻译', engine: tag });
+      }
       end({ ok: false, error: err.message, engine: trs.get(id)?.engine ?? tag });
       // 未配置、系统太旧：去设置的“翻译”标签；缺语言包：就地下载，装好后用系统翻译重试（M26 规则 13、17）
       const action = err.kind === 'translateConfig' || err.kind === 'translateOs' ? { label: '去设置', run: openTrSettings }
-        : err.kind === 'translatePack' ? { label: '下载语言包', run: () => downloadPack(id, err) }
+        : err.kind === 'translatePack' ? { label: '下载语言包', run: () => downloadPack(id, err, packTicket, source ?? '', target ?? '') }
           : undefined;
       if (action) toast(err.message, { action });
     },
@@ -1247,11 +1274,19 @@ function doTranslate(id: number, again = false, engine?: Engine) {
 const packBusy = (e: AppError) => e.kind === 'invalid' && e.reason === 'downloadingPack';
 // 面板里点“下载语言包”：用那次识别出的源语言和实际目标语言；只有最后一次点的结果触发重试
 let packSeq = 0;
-function downloadPack(id: number, err: AppError) {
-  const seq = ++packSeq;
-  void translateDownload('panel', err.source ?? '', err.target ?? S.settings.translateLang).then(
-    (r) => seq === packSeq && r === 'installed' && doTranslate(id, false, 'system'),
-    (e: AppError) => !packBusy(e) && toast(e.message),
+let packOwner: number | null = null;
+pbody.addEventListener('change', e => {
+  if ((e.target as Element).matches('[data-source], [data-target]')) ++packSeq;
+});
+function downloadPack(id: number, err: AppError, ticket: number, from: string, pick: string) {
+  const read = (key: string) => pbody.querySelector<HTMLSelectElement>(`.tr-block [data-${key}]`)?.value ?? '';
+  const current = () => S.detail?.id === id && S.sel === id && canRetryPack(ticket, packSeq, from, pick, read('source'), read('target'));
+  if (!current()) return;
+  const { source, target } = err.pair ?? err;
+  if (!source || !target) return;
+  void translateDownload('panel', source, target).then(
+    (r) => current() && r === 'installed' && doTranslate(id, true, 'system', retrySource(source), target),
+    (e: AppError) => current() && !packBusy(e) && toast(e.message),
   );
 }
 
@@ -1279,7 +1314,7 @@ function renderSpectrum(freshId?: number, stat = true) {
   // 统计不依赖轨道宽度，收起时照常更新
   if (stat) {
     const { count, peak } = spectrumStat([...S.records.values()].filter((r) => !isLib(r)), spNow);
-    $('#spStat').textContent = `24 小时内复制 ${fmtInt(count)} 次${peak ? ` · 最忙 ${peak.hour} 点（${peak.n} 次）` : ''}`;
+    $('#spStat').textContent = `${formatCount('copies', count)}${peak ? english ? ` · Peak at ${hf.format(new Date(2000, 0, 1, peak.hour))} (${fmtInt(peak.n)})` : ` · 最忙 ${peak.hour} 点（${peak.n} 次）` : ''}`;
   }
   $('#spDesc').textContent = spWin ? winLabel(spWin, hf.format) : spDescText();
   const span = spWin ? spanOf(spWin) : 0;
@@ -1606,7 +1641,7 @@ function fetchMatches(v: string, done: () => void, settled: () => void = () => {
   search(v).then(
     (hits) => {
       if (!isStale(seq, searchSeq)) {
-        S.matchIds = new Set(hits.map((h) => h.id));
+        S.matchIds = new Map(hits.map((h) => [h.id, h.rank]));
         S.snippets = new Map(hits.filter((h) => h.snippet).map((h) => [h.id, { text: h.snippet!, qr: h.qr }]));
         S.marks = new Map(hits.filter((h) => h.mark).map((h) => [h.id, h.mark!]));
         done();
@@ -1643,6 +1678,15 @@ function runSearch(v: string, opts: { stagger?: boolean; base?: number; timed?: 
       }
     }, settled),
   );
+}
+function acceptSettings(s: Settings) {
+  invalidateTranslations(s);
+  const old = S.settings;
+  S.settings = s;
+  if (old.searchMatchCase !== s.searchMatchCase || old.searchFoldAccents !== s.searchFoldAccents || old.pinyinMode !== s.pinyinMode) {
+    sugKey = '';
+    if (q.value || S.q) void runSearch(q.value);
+  }
 }
 const typedSearch = searchGate((v) => runSearch(v, { timed: true }));
 
@@ -1684,7 +1728,7 @@ function pasteSelection() {
   if (ids.length < 2 || !verb) return;
   const done = (res: CopyResult) => {
     const msg = verb === 'collage' && res.result === 'copied' ? '已拼接并复制' : copyToast(res, S.platform.os, null);
-    if (msg) toast(msg, { icon: 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
+    if (msg) toast(msg, { icon: clipboardChanged(res) ? 'copy' : 'check', action: needsAccessibility(res) ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) } : undefined });
     S.multi.clear();
     setMulti();
   };
@@ -1705,13 +1749,13 @@ function copyRecord(id: number, plain = false) {
       const msg = copyToast(res, S.platform.os, fav ? uses : null);
       if (msg) {
         toast(msg, {
-          icon: fav ? 'star' : 'check',
+          icon: clipboardChanged(res) ? 'copy' : fav ? 'star' : 'check',
           action: needsAccessibility(res)
             ? { label: '前往授权', run: () => void requestAccessibility().catch((e: AppError) => toast(e.message, { icon: 'copy' })) }
             : undefined,
         });
       }
-      if (!S.shown || res.result === 'pasted') return;
+      if (!S.shown || res.result === 'pasted' || clipboardChanged(res)) return;
       const sw = copyBtn.querySelector<HTMLElement>('.swap')!;
       sw.dataset.state = 'b';
       clearTimeout(copyTimer);
@@ -2048,12 +2092,15 @@ const handlers = {
     // 片段改了名字或内容（M25 规则 5）：正文重取；搜索中重取命中集合，新名字立即可搜、旧名字搜不到
     const snipEdited = isSnip(s) && (prev?.title !== s.title || prev?.snippetBody !== s.snippetBody || prev?.kind !== s.kind || prev?.size !== s.size);
     if (s.id === bodyFor && snipEdited) bodyFor = null;
-    // 识别文字或片段内容变了，库里的译文已清掉（M26 规则 12）；进行中的请求留着，结果回来照常显示
-    if ((snipEdited || prev?.ocrState !== s.ocrState) && trs.get(s.id)?.state !== 'busy') trs.delete(s.id);
+    // 识别文字或片段内容变了，库里的译文已清掉（M26 规则 12）；旧请求和下载回调也一并作废
+    const sourceChanged = snipEdited || (!!prev && prev.ocrState !== s.ocrState && s.ocrState === 1);
+    if (invalidateRecordTranslation(s.id, sourceChanged, trReq, trs, packOwner)) ++packSeq;
+    // 文件重采会更新正文索引。置顶记录的 copiedAt 不变，但合并总会增加 uses。
+    const fileRecaptured = s.kind === 'file' && prev?.uses !== s.uses;
     // 去重命中会改 copiedAt，需要重新排序；选中项的头部与信息栏随 select 刷新，不重取详情
     scheduleUpdatedPaint(
       prev && prev.copiedAt !== s.copiedAt ? s.id : undefined,
-      (s.ocrState === 1 && prev?.ocrState !== 1) || snipEdited,
+      (s.ocrState === 1 && prev?.ocrState !== 1) || snipEdited || fileRecaptured,
     );
   },
   removed: (ids: number[]) => {
@@ -2164,8 +2211,8 @@ async function confirmClear(): Promise<string | null> {
   try {
     const n = await countUnpinned();
     if (n === 0) msg = '没有可删除的记录';
-    else if (!(await confirm({ title: '清空历史', body: `将删除 ${n} 条未置顶的记录，${keptNote(memeOn())}`, ok: `删除 ${n} 条记录`, danger: true }))) return null;
-    else [msg, icon] = [`已删除 ${await clearHistory()} 条记录`, 'trash'];
+    else if (!(await confirm({ title: '清空历史', body: formatCount('unpinned', n) + keptNote(memeOn()), ok: formatCount('delete', n), danger: true }))) return null;
+    else [msg, icon] = [formatCount('deleted', await clearHistory()), 'trash'];
   } catch (e) {
     msg = (e as AppError).message;
   }
@@ -2189,7 +2236,11 @@ if (isMas) {
   $('#trApi').hidden = true;
   mountPrivacy(syncDialogOpen);
 }
+const pinyinIn = $<HTMLSelectElement>('#pinyinMode');
+const matchCaseIn = $<HTMLInputElement>('#searchMatchCase');
+const foldAccentsIn = $<HTMLInputElement>('#searchFoldAccents');
 const ocrOnIn = $<HTMLInputElement>('#ocrOn'), ocrBackfillIn = $<HTMLInputElement>('#ocrBackfill'), fileTextIn = $<HTMLInputElement>('#fileText');
+const ocrLanguageIn = $<HTMLSelectElement>('#ocrLanguage');
 const ocrProgressEl = $('#ocrProgress'), ocrUnsupportedEl = $('#ocrUnsupported');
 const permRow = $('#permRow'), permState = $('#permState'), permBtn = $<HTMLButtonElement>('#permBtn');
 const themeSeg = $('#themeSeg'), themePill = themeSeg.querySelector<HTMLElement>('.pill')!;
@@ -2252,12 +2303,12 @@ function optHotkey(id: string, idle = optIdle, taps = false) {
     },
     reset(h: string) {
       f.pending = h;
-      input.value = hotkeyLabel(h, S.platform.os);
+      input.value = hotkeyLabel(h, S.platform.os, keycaps);
       f.setHelp(idle());
     },
     record(h: string) {
       f.pending = h;
-      input.value = hotkeyLabel(h, S.platform.os);
+      input.value = hotkeyLabel(h, S.platform.os, keycaps);
       f.setHelp('已记录，保存后生效');
       fx(input, [{ transform: 'scale(.98)' }, { transform: 'scale(1)' }], { duration: 300, easing: EASE_SPRING });
     },
@@ -2279,11 +2330,32 @@ function optHotkey(id: string, idle = optIdle, taps = false) {
 // 从按下第一个修饰键到全部松开都没收到主键：这组多半已被系统或其他应用的全局快捷键先拿走，网页收不到（M15 交互规则 3）
 const MOD_KEYS = ['Control', 'Meta', 'Shift', 'Alt'];
 let hotkeyGot = false;
+let keycaps: Record<string, string> = {};
+let layoutRequest = 0;
+async function refreshKeycaps() {
+  const request = ++layoutRequest;
+  const next = await keyboardLayout().catch(() => null);
+  if (!next || request !== layoutRequest || JSON.stringify(next) === JSON.stringify(keycaps)) return;
+  keycaps = next;
+  if (obDlg.open) $('#obKey').textContent = hotkeyLabel(S.settings.hotkey, S.platform.os, keycaps);
+  if (!dlg.open) return;
+  // 保留未保存的录制、冲突提示和焦点。
+  hotkeyIn.value = hotkeyLabel(pendingHotkey, S.platform.os, keycaps);
+  for (const field of [shotKey, recKey, trKey, pinsKey, lineKey, beltKey, beltBackKey, memeKey, editKey, mixerKey, snippetKey]) {
+    field.input.value = hotkeyLabel(field.pending, S.platform.os, keycaps);
+  }
+  if (S.line.available) paintProHome();
+}
 // taps：还能录连按两下修饰键（M25 规则 13），单按一下修饰键松开时不报“没收到组合键”
 function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record: (h: string) => void, clear?: () => void, taps = false) {
   let tap: Tap = null;
   const tapEv = (e: KeyboardEvent, down: boolean) => ({ down, key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat });
   input.addEventListener('keydown', (e) => {
+    const altGraph = S.platform.os === 'windows' && e.getModifierState('AltGraph');
+    if (skipRecording({ key: e.key, keyCode: e.keyCode, isComposing: e.isComposing, altGraph })) {
+      tap = null;
+      return;
+    }
     if (e.key === 'Tab' || e.key === 'Escape') return;
     e.preventDefault();
     if (taps) {
@@ -2302,7 +2374,7 @@ function recordKeys(input: HTMLInputElement, help: (msg: string) => void, record
     // 按住不放的重复事件不重播弹跳与提示
     if (e.repeat) return;
     if (clear && (e.key === 'Backspace' || e.key === 'Delete') && !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)) return clear();
-    const ev = { key: e.key, code: e.code, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey };
+    const ev = { key: e.key, code: e.code, keyCode: e.keyCode, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey };
     const h = hotkeyFromEvent(ev, S.platform.os);
     if (!h) return help(hotkeyHint(ev, S.platform.os));
     record(h);
@@ -2323,10 +2395,13 @@ const editKey = optHotkey('editHotkey', () => '框屏幕上的图，或用刚复
 const mixerKey = optHotkey('mixerHotkey', () => '打开或关闭搅拌机；面板开着时，把选中的记录放进去');
 const snippetKey = optHotkey('snippetHotkey', () => '按下直接打开面板的“片段”分类。点击输入框后按下新的组合键，或连按两下同一个修饰键；按 ⌫ 清空表示不启用', true);
 // 自动展开（M25 规则 14）：开着但没有辅助功能权限时多一行“前往授权”（Windows 不需要，accessibilityGranted 恒为真）
+const ignoreCaseIn = $<HTMLInputElement>('#expansionIgnoreCase');
+const systemDateIn = $<HTMLInputElement>('#snippetSystemDate');
+$('#expansionCaseRow').hidden = $('#snippetDateRow').hidden = !isMas;
 const autoExpandIn = $<HTMLInputElement>('#autoExpand'), autoPermRow = $('#autoPermRow');
 const paintAutoHelp = () => {
   const n = [...S.records.values()].filter((r) => isSnip(r) && r.snippetAuto && !S.removing.has(r.id)).length;
-  $('#autoExpandHelp').textContent = `在任何应用里打出片段的关键词，立即换成片段内容；只对勾了“允许自动展开”的片段生效（现在 ${n} 个）。打的字只在内存里比对，不保存`;
+  $('#autoExpandHelp').textContent = english ? formatCount('enabledSnippets', n) : `在任何应用里打出片段的关键词，立即换成片段内容；只对勾了“允许自动展开”的片段生效（现在 ${n} 个）。打的字只在内存里比对，不保存`;
 };
 async function paintAutoPerm() {
   const ok = !autoExpandIn.checked || (await accessibilityGranted().catch(() => false));
@@ -2558,7 +2633,7 @@ const healthOnIn = $<HTMLInputElement>('#healthOn'), healthRestIn = $<HTMLInputE
 const healthMin = healthMinutes(import.meta.env.MODE === 'development');
 const minuteSel = (id: string, ms: number[]) => {
   const sel = $<HTMLSelectElement>(id);
-  const minutes = (m: number) => `${m} 分钟`;
+  const minutes = (m: number) => formatCount('minutes', m);
   sel.replaceChildren(...ms.map((m) => new Option(minutes(m), String(m))));
   bindLocale(() => ms.forEach((m, i) => { sel.options[i].text = minutes(m); }));
   return popSel(sel);
@@ -2630,7 +2705,7 @@ $('#mixerRecipes').addEventListener('keydown', (e) => {
   setTimeout(() => (escClosedList = false));
 });
 // 摘要里的配方数是打开的那几个
-const paintMixerSum = () => featSummary($('#proSumMixer'), mixerOnIn.checked, mixerKey.pending, `${draftRecipes.filter((r) => r.show).length} 个配方`);
+const paintMixerSum = () => featSummary($('#proSumMixer'), mixerOnIn.checked, mixerKey.pending, formatCount('recipes', draftRecipes.filter((r) => r.show).length));
 const LINE_SIDE_NAME = (): Record<LineSide, string> => ({ top: '顶部', left: '左侧', right: '右侧' });
 let proPage = 'proHome';
 function proGo(id: string, focus?: HTMLElement | null, animate = true) {
@@ -2661,7 +2736,7 @@ function proGo(id: string, focus?: HTMLElement | null, animate = true) {
 function featSummary(el: HTMLElement, on: boolean, hotkey: string, rest: string) {
   if (!on) return void (el.textContent = '已关闭');
   const k = document.createElement(hotkey ? 'kbd' : 'span');
-  k.textContent = hotkey ? hotkeyLabel(hotkey, S.platform.os) : '没有快捷键';
+  k.textContent = hotkey ? hotkeyLabel(hotkey, S.platform.os, keycaps) : '没有快捷键';
   el.replaceChildren(k, '·', rest);
 }
 /** 子页里关着时的一项：变淡、不可操作。录制框那一项只变淡：关着时快捷键冲突也写在它下面，要能改 */
@@ -2960,26 +3035,48 @@ function showTrPack(t: string, btn = false) {
   trPack.textContent = t;
   trPackBtn.hidden = !btn;
 }
-// 目标语言为 English 时后端查的是简体中文 ↔ English（M26 规则 6）
-const trPair = () => (trLangIn.value === 'en' ? '简体中文 ↔ English' : `英语 ↔ ${trLangIn.selectedOptions[0].text}`);
+const trSecond = $<HTMLSelectElement>('#trSecond');
+for (const opt of trLangIn.options) trSecond.add(opt.cloneNode(true) as HTMLOptionElement);
+if (isMas) {
+  trLangIn.add(new Option('', 'system'), 0);
+  popSel(trSecond);
+} else $('#trSecondField').hidden = true;
+const trFields = () => targetFields(trLangIn.value, trSecond.value, currentLocale().preferred);
+const trPair = () => pairLabel({source: trSecond.value, target: trFields().translateLang});
+let previousTarget = preferredTarget(currentLocale().preferred);
+addEventListener('xpaste-region-changed', () => {
+  const next = preferredTarget(currentLocale().preferred);
+  if (S.settings?.translatePrimary === 'system' && previousTarget !== next) invalidateTranslations(S.settings, true);
+  previousTarget = next;
+  if (dlg.open) paintTrPack();
+});
+const conflictingLanguages = () => isMas && sameLanguage(trFields().translateLang, trSecond.value);
 function paintTrPack() {
   const seq = ++trSeq;
+  // 第二语言选项是运行时克隆的，界面切换时同步名称，保留表单选择。
+  for (const option of [...trSecond.options].slice(1)) option.text = LANG_LABEL[option.value];
+  if (isMas) trLangIn.options[0].text = `跟随系统（${LANG_LABEL[preferredTarget(currentLocale().preferred)]}）`;
   const show = showTrPack, pair = trPair();
+  if (conflictingLanguages()) return show('请为第二语言选择不同的语言，简繁中文视为同一种语言');
   show('');
-  if (!trSupported()) return;
-  void translateStatus(trLangIn.value).then(
+  if (!trSupported()) {
+    if (isMas) show('系统翻译需要 macOS 26 或更高版本');
+    return;
+  }
+  if (!trSecond.value) return show('翻译时按实际语言对检查语言包');
+  void translateStatus(trFields().translateLang, trSecond.value).then(
     (r) => {
       if (seq !== trSeq) return;
-      if (r.pack === 'installed') show(`${pair}：已下载`);
-      else if (r.pack === 'download') show(`${pair}：未下载`, true);
-      else if (r.pack === 'unsupported') show('系统翻译不支持这种语言');
+      if (r.pair?.state === 'ready') show(`${pair}：已下载`);
+      else if (r.pair?.state === 'download') show(`${pair}：未下载`, true);
+      else if (r.pair?.state === 'unsupported') show(`${pair}：系统翻译不支持这种语言`);
     },
     (e: AppError) => void info(`读取翻译语言包状态失败 kind=${e.kind}`),
   );
 }
 function paintTrEngine() {
   $('#trEngineBox').hidden = isMas || !trSupported();
-  $('#trSys').hidden = !trSupported();
+  $('#trSys').hidden = !isMas && !trSupported();
   for (const i of trEngineIns) i.checked = i.value === trEngine;
   setTrResult('');
   paintTrPack();
@@ -2991,12 +3088,16 @@ function setTrEngine(e: 'system' | 'openai') {
 }
 // 原生单选：点击与方向键切换都由浏览器处理
 trEngineEl.addEventListener('change', (e) => setTrEngine((e.target as HTMLInputElement).value as 'system' | 'openai'));
-trLangIn.addEventListener('change', paintTrPack);
+trSecond.addEventListener('change', paintTrPack);
+trLangIn.addEventListener('change', () => {
+  if (!isMas) trSecond.value = trLangIn.value === 'en' ? '' : 'en';
+  paintTrPack();
+});
 // 下载语言包（M26 规则 17）：系统确认框挂在面板上弹出；结果回来重查。期间换了语言或重画过，结果丢掉
 trPackBtn.addEventListener('click', () => {
   const seq = ++trSeq;
   showTrPack(`${trPair()}：下载中…`);
-  void translateDownload('panel', '', trLangIn.value).then(
+  void translateDownload('panel', trSecond.value, trFields().translateLang).then(
     () => seq === trSeq && paintTrPack(),
     (e: AppError) => {
       if (!packBusy(e)) toast(e.message);
@@ -3026,7 +3127,7 @@ const setTrResult = (t: string, cls = '') => {
 trTestBtn.addEventListener('click', () => {
   trTestBtn.disabled = true;
   setTrResult('测试中…');
-  void translateTest('openai', trBaseIn.value.trim().replace(/\/+$/, ''), trKeyIn.value, trModelIn.value.trim(), trLangIn.value).then(
+  void translateTest('openai', trBaseIn.value.trim().replace(/\/+$/, ''), trKeyIn.value, trModelIn.value.trim(), trFields().translateLang).then(
     (t) => setTrResult(`✓ 可以翻译：${t}`, 'is-ok'),
     (e: AppError) => setTrResult(e.message, 'is-err'),
   ).finally(() => (trTestBtn.disabled = false));
@@ -3038,7 +3139,8 @@ function openTranslateTab(st: Settings) {
   trKeyIn.type = 'password';
   $('#trKeyBtn').textContent = '显示';
   trModelIn.value = st.translateModel;
-  trLangIn.value = st.translateLang;
+  trLangIn.value = isMas ? st.translatePrimary : st.translateLang;
+  trSecond.value = st.translateSecondary ?? '';
   // 文案一组的状态读这里刚填好的值（paintProHome 在它之前跑过一次）
   paintMemeCaption();
   trTouched = false;
@@ -3049,7 +3151,7 @@ function openTranslateTab(st: Settings) {
   paintTrEngine();
   if (!mac) return;
   const seq = ++trOpenSeq;
-  void translateStatus(st.translateLang).then(
+  void translateStatus(trFields().translateLang).then(
     (r) => {
       // 上一次打开设置的迟到回复丢掉；结果跨打开保留，只在能力和先前假设不同时重画
       if (seq !== trOpenSeq) return;
@@ -3311,7 +3413,7 @@ function openSettings() {
   draftStyle = st.panelStyle;
   paintStyle();
   pendingHotkey = st.hotkey;
-  hotkeyIn.value = hotkeyLabel(st.hotkey, S.platform.os);
+  hotkeyIn.value = hotkeyLabel(st.hotkey, S.platform.os, keycaps);
   setHotkeyHelp(hotkeyIdleText());
   shotKey.reset(st.shotHotkey);
   recKey.reset(st.recHotkey);
@@ -3345,6 +3447,8 @@ function openSettings() {
   paintEditClearErr();
   mixerKey.reset(st.mixerHotkey);
   snippetKey.reset(st.snippetHotkey);
+  ignoreCaseIn.checked = !st.expansionMatchCase;
+  systemDateIn.checked = st.snippetDateFormat === 'system';
   autoExpandIn.checked = st.autoExpand;
   paintAutoHelp();
   void paintAutoPerm();
@@ -3404,7 +3508,7 @@ function openSettings() {
     if (h.line && S.line.available) lineKey.setHelp(taken('便签'), true);
     if (h.belt && S.line.available) beltKey.setHelp(taken('传送带'), true);
     if (!isMas && h.mixer && S.line.available) mixerKey.setHelp(taken('搅拌机'), true);
-    if (h.meme && S.line.available) memeKey.setHelp(taken('表情包'), true);
+    if (h.meme && S.line.available) memeKey.setHelp(taken('表情包制作'), true);
     if (h.edit && S.line.edit) editKey.setHelp(taken('改字'), true);
     if (h.snippets) snippetKey.setHelp(taken('片段'), true);
     if (h.snippetsPerm) snippetKey.setHelp(doublePermText(), true);
@@ -3455,7 +3559,25 @@ function openSettings() {
     updUrl = u.url ?? '';
   }, (e: AppError) => void info(`读取新版本失败 kind=${e.kind}`));
   ocrOnIn.checked = st.ocrEnabled;
+  // 换机后仍显示已保存但不可用的选项。用户可以明确切回自动，保存其它设置不会改掉原偏好。
+  ocrLanguageIn.value = st.ocrLanguage;
+  const paintOcrPreference = () => {
+    const available = S.platform.ocrLanguages;
+    for (const option of ocrLanguageIn.options) {
+      option.disabled = option.value !== 'auto' && !available.includes(option.value);
+      option.hidden = option.disabled && !option.selected;
+    }
+    const fallback = mac && ocrLanguageIn.value !== 'auto' && !available.includes(ocrLanguageIn.value);
+    $('#ocrLanguageRow').hidden = !available.length && !fallback;
+    $('#ocrLanguageFallback').hidden = !fallback;
+  };
+  paintOcrPreference();
+  ocrLanguageIn.onchange = paintOcrPreference;
   ocrBackfillIn.checked = st.ocrBackfill;
+  $('#searchOptions').hidden = !isMas;
+  pinyinIn.value = st.pinyinMode;
+  matchCaseIn.checked = st.searchMatchCase;
+  foldAccentsIn.checked = st.searchFoldAccents;
   fileTextIn.checked = st.searchFileText;
   $('#fileTextHelp').textContent = fileTextHelp(S.platform.os);
   paintOcrBackfill();
@@ -3510,7 +3632,7 @@ hotkeyIn.addEventListener('blur', () => setHotkeyHelp(hotkeyIdleText()));
 recordKeys(hotkeyIn, setHotkeyHelp, recordHotkey);
 function recordHotkey(h: string) {
   pendingHotkey = h;
-  hotkeyIn.value = hotkeyLabel(h, S.platform.os);
+  hotkeyIn.value = hotkeyLabel(h, S.platform.os, keycaps);
   setHotkeyHelp('已记录，保存后生效');
   fx(hotkeyIn, [{ transform: 'scale(.98)' }, { transform: 'scale(1)' }], { duration: 300, easing: EASE_SPRING });
 }
@@ -3525,6 +3647,10 @@ form.addEventListener('submit', (e) => {
 });
 async function submitSettings() {
   if (saving) return;
+  if (conflictingLanguages()) {
+    paintTrPack();
+    return showStControl($('#trSecondBtn'));
+  }
   const limit = parseLimit(limitIn.value), frequent = parseFrequent(frequentIn.value);
   limitErr.hidden = limit !== null;
   limitIn.setAttribute('aria-invalid', String(limit === null));
@@ -3540,7 +3666,7 @@ async function submitSettings() {
   if (limit === null || frequent === null || urlErr || memeUrlBad) return showStControl(stPanes.map((p) => p.querySelector<HTMLElement>('[aria-invalid="true"]')).find(Boolean)!);
   const s = formToSettings(S.settings, {
     hotkey: pendingHotkey, retain: retainIn.value, limit, frequent, ignored: addIgnored(draftIgnored, ignoreIn.value), skipSensitive: sensitiveIn.checked,
-    moveToTop: moveTopIn.checked, launchAtLogin: autostartIn.checked, updateCheck: updCheckIn.checked, ocrEnabled: ocrOnIn.checked, ocrBackfill: ocrBackfillIn.checked, searchFileText: fileTextIn.checked,
+    moveToTop: moveTopIn.checked, launchAtLogin: autostartIn.checked, updateCheck: updCheckIn.checked, ocrEnabled: ocrOnIn.checked, ocrLanguage: ocrLanguageIn.value, ocrBackfill: ocrBackfillIn.checked, searchFileText: fileTextIn.checked,
     shotHotkey: shotKey.pending, shotDir: shotDir.pending, shotSaveCopy: shotSaveCopyIn.checked, longAutoScroll: longAutoIn.checked,
     recHotkey: recKey.pending, recDir: recDir.pending, recSystemAudio: recSystemAudioIn.checked, recMicrophone: recMicIn.checked, recCopy: recCopyIn.checked,
     recQuality: recQualityIn.value, recFps: recFpsIn.value, panelStyle: draftStyle, lineHotkey: lineKey.pending,
@@ -3551,7 +3677,7 @@ async function submitSettings() {
   });
   // 翻译字段和晾衣绳的样式、开关、位置不经 SettingsForm；末尾的 / 由后端去掉。engine 没动过就原样写回（可能是空串）
   Object.assign(s, {
-    translateEngine: trSave(), translateBaseUrl: trBaseIn.value.trim(), translateApiKey: trKeyIn.value, translateModel: trModelIn.value.trim(), translateLang: trLangIn.value,
+    translateEngine: trSave(), translateBaseUrl: trBaseIn.value.trim(), translateApiKey: trKeyIn.value, translateModel: trModelIn.value.trim(), ...trFields(),
     translateHotkey: trKey.pending, pinsHotkey: pinsKey.pending, restorePins: restorePinsIn.checked, lineStyle: draftLineStyle, lineEnabled: draftLineEnabled, lineSide: draftLineSide, linePinned: draftLinePinned,
     lineAppear: draftPace.lineAppear, lineLeave: draftPace.lineLeave,
     memeEnabled: memeOnIn.checked, memeHotkey: memeKey.pending, memeImageProvider: memeProvider, memeImageFormat: memeFormat,
@@ -3577,13 +3703,26 @@ async function submitSettings() {
     // 新的保留时长 / 条数上限会立即清理记录：先告诉用户删几条（设计 §5.5）
     if (s.retentionDays !== S.settings.retentionDays || s.maxRecords !== S.settings.maxRecords) {
       const n = await prunePreview(s.retentionDays, s.maxRecords);
-      if (n > 0 && !(await confirm({ title: '保存设置', body: `将删除 ${n} 条记录`, ok: '删除并保存' }))) return;
+      if (n > 0 && !(await confirm({ title: '保存设置', body: formatCount('willDelete', n), ok: '删除并保存' }))) return;
+    }
+    if (isMas) {
+      s.pinyinMode = pinyinIn.value as Settings['pinyinMode'];
+      s.searchMatchCase = matchCaseIn.checked;
+      s.searchFoldAccents = foldAccentsIn.checked;
+      s.expansionMatchCase = !ignoreCaseIn.checked;
+      s.snippetDateFormat = systemDateIn.checked ? 'system' : 'iso';
+      const conflicts = s.expansionMatchCase ? [] : expansionConflicts(snipOthers());
+      if (conflicts.length) {
+        showStControl(ignoreCaseIn);
+        toast('关键词冲突，请修改后再保存' + ' · ' + conflicts.join(', '));
+        return;
+      }
     }
     await saveSettings(s);
     // 表情包制作的开关也改分类栏：关掉时“表情包”分类和搜索里的表情包都不出现；改字的开关改行上的按钮
     const favChanged = s.frequentMinUses !== S.settings.frequentMinUses || s.memeEnabled !== S.settings.memeEnabled || s.editEnabled !== S.settings.editEnabled;
     const styleChanged = s.panelStyle !== S.settings.panelStyle;
-    S.settings = s;
+    acceptSettings(s);
     refreshEngines();
     if (snipDlg.open) syncSnipKw();
     // 常用阈值只在前端用：立即按新阈值重算分类计数、列表与预览标签
@@ -3692,7 +3831,7 @@ async function openSnippet(mode: SnipMode, id?: number, via = '?') {
   snipAutoIn.checked = mode === 'edit' && !!r?.snippetAuto;
   snipAutoRow.hidden = fixed;
   snipOverSettings = dlg.classList.contains('is-shown');
-  $('#snipPhHelp').textContent = phHelp(new Date());
+  $('#snipPhHelp').textContent = phHelp(new Date(), isMas && S.settings.snippetDateFormat === 'system');
   syncSnipKw();
   clearTimeout(snipTimer);
   if (!snipDlg.open) {
@@ -3970,6 +4109,12 @@ alDlg.addEventListener('click', (e) => {
 const obDlg = $<HTMLDialogElement>('#onboard'), obNext = $<HTMLButtonElement>('#obNext'), obSkip = $<HTMLButtonElement>('#obSkip');
 const obDots = $('#obDots'), obAuto = $<HTMLInputElement>('#obAutostart');
 let obSteps: Step[] = [], obStep: Step | null = null, obOk = false, obPoll = 0, obTimer = 0, obReturn: HTMLElement | null = null;
+if (isMas) {
+  const hint = $('#obLanguage');
+  hint.hidden = false;
+  hint.textContent = languageHint(true);
+  bindLocale(() => { hint.textContent = languageHint(true); });
+}
 const obSection = () => obDlg.querySelector<HTMLElement>(`[data-step="${obStep}"]`)!;
 // 开机启动步没有成功态
 function paintObOk(pop: boolean) {
@@ -4018,7 +4163,7 @@ function startOnboarding() {
   obStep = obSteps[0];
   obOk = false;
   obDots.innerHTML = obSteps.map(() => '<i></i>').join('');
-  $('#obKey').textContent = hotkeyLabel(S.settings.hotkey, S.platform.os);
+  $('#obKey').textContent = hotkeyLabel(S.settings.hotkey, S.platform.os, keycaps);
   obAuto.checked = !isMas && S.settings.launchAtLogin;
 }
 function openOnboard() {
@@ -4315,8 +4460,8 @@ await onRecordsRemoved((ids) => {
   if (dlg.open) paintAutoHelp();
 });
 // 面板翻译的增量（截图翻译的 id 为 null）；只接进行中的那条，结果先于最后一段到达时不把完成态改回翻译中
-await onTranslateDelta(({ id, lang, engine, text }) => {
-  if (id === null || trs.get(id)?.state !== 'busy' || staleDelta(engine, trReq.get(id)?.want)) return;
+await onTranslateDelta(({ id, lang, engine, text, seq, source }) => {
+  if (id === null || !acceptsDelta(trReq.get(id), seq, source, lang) || trs.get(id)?.state !== 'busy' || staleDelta(engine, trReq.get(id)?.want)) return;
   trs.set(id, trAfterDelta(trs.get(id), lang, engine, text));
   paintTr(id);
 });
@@ -4333,7 +4478,7 @@ await onSettingsChanged((s) => {
       paintMixerSum();
     }
   }
-  S.settings = s;
+  acceptSettings(s);
 });
 // 托盘“设置…”：后端已先唤起面板
 if (isStore) {
@@ -4434,15 +4579,16 @@ await onShotNeedPermission(({ pane, mode }) =>
 // 焦点不在录制框里时截图、录屏照常开始，翻译照常弹卡片（M15 交互规则 4、M26 规则 18；在录制框里时写入，不翻译）
 // 只认面板有焦点时的按键：失焦时后端不发到这里，这里再防一道
 const hkOn = (el: Element) => document.activeElement === el && document.hasFocus();
-const hkOpts = [[shotKey, '截图', 'shot'], [recKey, '录屏', 'rec'], [trKey, '翻译', 'translate'], [pinsKey, '贴图', 'pins'], [lineKey, '便签', 'line'], [beltKey, '传送带', 'belt'],
-  [beltBackKey, '退回', 'beltBack'], [mixerKey, '搅拌机', 'mixer'], [memeKey, '表情包', 'meme'], [editKey, '改字', 'edit'], [snippetKey, '片段', 'snippets']] as const;
+// 功能名称在按键时读取，避免窗口切换语言后冲突提示沿用启动时的译名。
+const hkOpts = () => [[shotKey, '截图', 'shot'], [recKey, '录屏', 'rec'], [trKey, '翻译', 'translate'], [pinsKey, '贴图', 'pins'], [lineKey, '便签', 'line'], [beltKey, '传送带', 'belt'],
+  [beltBackKey, '退回', 'beltBack'], [mixerKey, '搅拌机', 'mixer'], [memeKey, '表情包制作', 'meme'], [editKey, '改字', 'edit'], [snippetKey, '片段', 'snippets']] as const;
 await onHotkeyPressed((role) => {
   // 被自己的全局快捷键拦下的组合也算收到了主键，松开修饰键时不报“没收到组合键”
   hotkeyGot = true;
   // 片段快捷键（M25 规则 13）：面板可见时后端发到这里。录制框聚焦时写入或提示冲突；设置、确认框、片段对话框开着时不动；
   // 已在“片段”分类时隐藏面板（同唤起快捷键是开关），否则切到“片段”，保留已打的字
   if (role === 'snippets') {
-    const other = hkOpts.find(([f]) => f !== snippetKey && hkOn(f.input));
+    const other = hkOpts().find(([f]) => f !== snippetKey && hkOn(f.input));
     // 录制框聚焦时连按两下修饰键：它自己的 keydown 也录到了同一个值，这里再记一次无妨；别的录制框录不了这种形式，不报相同
     if (hkOn(snippetKey.input)) snippetKey.record(S.settings.snippetHotkey);
     else if (isDoubleTap(S.settings.snippetHotkey) && (hkOn(hotkeyIn) || other)) return;
@@ -4465,8 +4611,9 @@ await onHotkeyPressed((role) => {
     return;
   }
   if (role !== 'panel') {
-    const [self, name] = hkOpts.find((o) => o[2] === role)!;
-    const other = hkOpts.find(([f]) => f !== self && hkOn(f.input));
+    const options = hkOpts();
+    const [self, name] = options.find((o) => o[2] === role)!;
+    const other = options.find(([f]) => f !== self && hkOn(f.input));
     const pressed = { shot: S.settings.shotHotkey, rec: S.settings.recHotkey, translate: S.settings.translateHotkey, pins: S.settings.pinsHotkey, meme: S.settings.memeHotkey, edit: S.settings.editHotkey }[role];
     if (hkOn(self.input)) self.record(pressed);
     else if (hkOn(hotkeyIn)) setHotkeyHelp(`不能与${name}快捷键相同`, true);
@@ -4477,7 +4624,7 @@ await onHotkeyPressed((role) => {
     return;
   }
   if (hkOn(hotkeyIn)) return recordHotkey(S.settings.hotkey);
-  for (const [f, name] of hkOpts) if (hkOn(f.input)) return f.setHelp(`${name}快捷键不能与唤起快捷键相同`, true);
+  for (const [f, name] of hkOpts()) if (hkOn(f.input)) return f.setHelp(`${name}快捷键不能与唤起快捷键相同`, true);
   if (obStep === 'hotkey' && obDlg.open) obSucceed();
 });
 // 面板可见时按了便签快捷键（后端只发给面板）：焦点在便签录制框里就写入，在别的录制框里提示冲突，
@@ -4487,7 +4634,7 @@ if (!isFreeMas) await onLineHangSelected(() => {
   hotkeyGot = true;
   if (hkOn(lineKey.input)) return lineKey.record(S.settings.lineHotkey);
   if (hkOn(hotkeyIn)) return setHotkeyHelp('不能与便签快捷键相同', true);
-  const other = hkOpts.find(([f]) => f !== lineKey && hkOn(f.input));
+  const other = hkOpts().find(([f]) => f !== lineKey && hkOn(f.input));
   if (other) return other[0].setHelp(`${other[1]}快捷键不能与便签快捷键相同`, true);
   hangRecord(S.sel);
 });
@@ -4496,7 +4643,7 @@ if (!isFreeMas) await onBeltPutSelected(() => {
   hotkeyGot = true;
   if (hkOn(beltKey.input)) return beltKey.record(S.settings.beltHotkey);
   if (hkOn(hotkeyIn)) return setHotkeyHelp('不能与传送带快捷键相同', true);
-  const other = hkOpts.find(([f]) => f !== beltKey && hkOn(f.input));
+  const other = hkOpts().find(([f]) => f !== beltKey && hkOn(f.input));
   if (other) return other[0].setHelp(`${other[1]}快捷键不能与传送带快捷键相同`, true);
   putOnBelt(S.sel);
 });
@@ -4505,7 +4652,7 @@ if (!isMas) await onMixerPutSelected(() => {
   hotkeyGot = true;
   if (hkOn(mixerKey.input)) return mixerKey.record(S.settings.mixerHotkey);
   if (hkOn(hotkeyIn)) return setHotkeyHelp('不能与搅拌机快捷键相同', true);
-  const other = hkOpts.find(([f]) => f !== mixerKey && hkOn(f.input));
+  const other = hkOpts().find(([f]) => f !== mixerKey && hkOn(f.input));
   if (other) return other[0].setHelp(`${other[1]}快捷键不能与搅拌机快捷键相同`, true);
   putInMixer(S.sel);
 });
@@ -4520,6 +4667,7 @@ if (!isFreeMas) await onLineChanged((v) => {
 // 页面重载时对话框都已关闭：先复位后端标志（重载前若有对话框开着，它会停在 true；读取失败也照样复位）
 syncDialogOpen();
 if (isMas) {
+  watchSystemLocale(systemLocale);
   const picker = $<HTMLSelectElement>('#uiLanguage');
   $('#languageRow').hidden = false;
   picker.value = language;
@@ -4549,13 +4697,36 @@ if (isMas) {
   picker.addEventListener('change', syncLanguage);
   window.addEventListener('languagechange', () => { if (language === 'system') syncLanguage(); });
   syncLanguage();
+  window.addEventListener('xpaste-region-changed', () => {
+    if (!S.settings.hotkey) return;
+    renderList();
+    renderPreview();
+    renderSpectrum();
+  });
   window.addEventListener('xpaste-language-changed', () => {
     picker.value = language;
     if (!S.settings.hotkey) return;
     paintSearchMode();
+    paintVerbLabels();
+    paintPanelTips();
     renderTabs(true);
     renderList();
     renderPreview();
+    // 同一条记录平时只刷新预览头部。切换语言时正文的操作和提示也要更新，保留阅读位置和手选语言。
+    if (split) paintSplit();
+    else if (S.detail && S.detail.id === bodyFor) {
+      const top = pbody.scrollTop;
+      const open = [...pbody.querySelectorAll('details')].map(el => el.open);
+      const fields = ['[data-source]', '[data-target]'].map(selector =>
+        [selector, pbody.querySelector<HTMLSelectElement>(selector)?.value] as const);
+      showBody(S.detail, false);
+      pbody.querySelectorAll('details').forEach((el, i) => { if (i < open.length) el.open = open[i]; });
+      for (const [selector, value] of fields) {
+        const field = pbody.querySelector<HTMLSelectElement>(selector);
+        if (field && value !== undefined) field.value = value;
+      }
+      pbody.scrollTop = top;
+    }
     renderSpectrum();
     paintPause();
     if (!dlg.open) return;
@@ -4571,7 +4742,6 @@ if (isMas) {
     paintAutoHelp();
     if (S.line.available) paintLineSide();
     paintTrEngine();
-    paintTrPack();
     shotDir.paint();
     recDir.paint();
     clearNote.textContent = keptNote(memeOn());
@@ -4594,6 +4764,15 @@ S.settings = b.settings;
 savedAppearance = b.settings.appearance;
 paintSpCollapsed(b.settings.spectrumCollapsed);
 S.platform = b.platform;
+void refreshKeycaps();
+window.addEventListener('focus', refreshKeycaps);
+if (S.platform.os === 'macos') {
+  await onKeyboardLayoutChanged(refreshKeycaps);
+} else {
+  window.setInterval(() => {
+    if (document.hasFocus() && (dlg.open || obDlg.open)) void refreshKeycaps();
+  }, 1000);
+}
 S.paused = b.paused;
 // 订阅后到达的 line-changed 比快照新，快照不覆盖它
 if (!isFreeMas && !S.line.available) S.line = b.line;
@@ -4617,9 +4796,14 @@ const MOD = mac0 ? '⌘' : 'Ctrl';
 document.querySelectorAll('.mod').forEach((k) => (k.textContent = MOD));
 $('.modp').textContent = `${MOD} P`;
 $('.modsp').textContent = `${MOD} ⇧ P`;
-pinScreenBtn.title = pinScreenBtn.ariaLabel = `钉在屏幕上 ${mac0 ? '⌘⇧P' : 'Ctrl+Shift+P'}`;
+function paintPanelTips() {
+  const macOS = S.platform.os === 'macos';
+  pinScreenBtn.dataset.tip = pinScreenBtn.ariaLabel = `钉在屏幕上 ${macOS ? '⌘⇧P' : 'Ctrl+Shift+P'}`;
+  trBtn.dataset.tip = macOS ? '翻译 ⌘T' : '翻译 Ctrl+T';
+}
+pinScreenBtn.removeAttribute('title');
+paintPanelTips();
 document.querySelectorAll<HTMLElement>('[data-modk]').forEach((k) => (k.textContent = `${MOD} ${k.dataset.modk}`));
-trBtn.title = b.platform.os === 'macos' ? '翻译 ⌘T' : '翻译 Ctrl+T';
 const mac = b.platform.os === 'macos';
 // 录屏只在 macOS 上做（M24）；麦克风要 macOS 15 起
 document.querySelectorAll<HTMLElement>('.os-mac').forEach((el) => (el.hidden = !mac));
@@ -4655,10 +4839,12 @@ $('.sp-head').addEventListener('click', () => {
 });
 q.addEventListener('input', (e) => {
   if ((e as InputEvent).isComposing) return;
+  ++searchSeq;
   updateSug(q.value);
   typedSearch.push(q.value);
 });
 q.addEventListener('compositionend', () => {
+  ++searchSeq;
   updateSug(q.value);
   typedSearch.push(q.value);
 });
@@ -4853,7 +5039,7 @@ function renderMemes() {
   // 有搜索词时不显示“＋ 做一个”和任务格
   memeAddEl.hidden = searching;
   paintTaskCells();
-  const hk = S.settings.memeHotkey ? `，或按 ${hotkeyLabel(S.settings.memeHotkey, S.platform.os)} 做一个` : '';
+  const hk = S.settings.memeHotkey ? `，或按 ${hotkeyLabel(S.settings.memeHotkey, S.platform.os, keycaps)} 做一个` : '';
   memeGridEl.innerHTML = v.length ? cells.map(({ item: { r }, count, folded, inSet }, i) => cellHTML(r, i, false, S.removing.has(r.id), folded ? count : 0, inSet)).join('')
     : `<p class="mempty">${searching || S.memeSrc !== 'all' ? '没有找到' : `还没有表情包。在图片上点笑脸${hk}`}</p>`;
   S.sel = ensureSelection(v, S.sel);
@@ -5158,17 +5344,29 @@ pbody.addEventListener('click', (e) => {
     block.querySelector<HTMLElement>('summary')!.focus({ preventScroll: true });
     const cur = S.records.get(d.id);
     if (cur) pmeta.innerHTML = metaHTML({ ...cur, ocrState: 0 }, d);
-    reocr(d.id).catch((err: AppError) => {
+    reocr(d.id).then((changed) => {
+      if (d.ocrState !== 1 && d.ocrState !== 2) return;
+      if (invalidateRecordTranslation(d.id, changed, trReq, trs, packOwner)) ++packSeq;
+      if (changed) {
+        details.delete(d.id);
+        scheduleUpdatedPaint(undefined, true);
+      }
+      if (bodyFor === d.id) refreshOcr(d.id);
+    }).catch((err: AppError) => {
       toast(err.message);
-      refreshOcr(d.id);
+      if (bodyFor === d.id) refreshOcr(d.id);
     });
     return;
   }
-  // 译文区块：复制译文不进历史（同“复制文字”）；重新翻译丢掉旧译文再请求（M26 规则 4）
+  // 译文区块：复制译文不进历史；重新翻译失败时保留旧译文。
   const tb = t.closest<HTMLElement>('[data-tr]'), tid = S.detail?.id;
   if (tb && tid !== undefined) {
-    if (tb.dataset.tr === 'again') return doTranslate(tid, true);
-    if (tb.dataset.tr === 'switch') return doTranslate(tid, true, tb.dataset.engine as Engine);
+    if (tb.dataset.tr === 'settings') return openTrSettings();
+    if (tb.dataset.tr === 'again' || tb.dataset.tr === 'switch') {
+      const read = (key: string) => tb.closest('.tr-block')?.querySelector<HTMLSelectElement>(`[data-${key}]`)?.value;
+      const pair = requestLanguages(read('source'), read('target'), trReq.get(tid));
+      return doTranslate(tid, true, tb.dataset.engine as Engine | undefined, pair.source, pair.target);
+    }
     const tr = trOf(tid);
     if (tr) copyTextPlain(tr.text).then(() => toast('已复制译文'), (err: AppError) => toast(err.message, { icon: 'copy' }));
     return;

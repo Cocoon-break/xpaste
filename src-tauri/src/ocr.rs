@@ -2,7 +2,7 @@
 //! 面板可见期间只暂停回填，正在识别的那张不打断。
 //! 日志只记 id、状态、耗时与计数，不记文字与路径。
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use image::ImageReader;
 use tauri::{AppHandle, Manager};
 use xpaste_core::ocr_state::{EMPTY, FAILED, PENDING, SKIPPED, TEXT, UNSUPPORTED};
 use xpaste_core::{QrCode, detect};
-use xpaste_platform::OcrError;
+use xpaste_platform::{OcrError, OcrLanguages};
 
 use crate::events::{RECORD_UPDATED, emit_summary};
 use crate::state::AppState;
@@ -43,6 +43,7 @@ struct Item {
 #[derive(Default)]
 pub struct Queue {
     items: VecDeque<Item>,
+    reocr: HashSet<i64>,
     paused: bool,
 }
 
@@ -89,7 +90,26 @@ pub struct Handle {
     pub supported: bool,
 }
 
+pub struct ReocrGuard<'a> {
+    handle: &'a Handle,
+    id: i64,
+}
+
+impl Drop for ReocrGuard<'_> {
+    fn drop(&mut self) {
+        self.handle.queue().reocr.remove(&self.id);
+    }
+}
+
 impl Handle {
+    /// 只在登记和释放时锁队列，识别期间允许其他记录并行。
+    pub fn try_reocr(&self, id: i64) -> Option<ReocrGuard<'_>> {
+        if !self.queue().reocr.insert(id) {
+            return None;
+        }
+        Some(ReocrGuard { handle: self, id })
+    }
+
     pub fn new(supported: bool) -> Self {
         Self {
             inner: Arc::default(),
@@ -224,12 +244,15 @@ fn process(app: &AppHandle, supported: bool, id: i64) -> bool {
             return false;
         }
     };
-    let enabled = state.settings().ocr_enabled;
+    let (enabled, preference) = {
+        let settings = state.settings();
+        (settings.ocr_enabled, settings.ocr_language.clone())
+    };
     let t0 = Instant::now();
     let (k, text, ran) = match (enabled, supported) {
         (false, _) => (SKIPPED, None, false),
         (true, false) => (UNSUPPORTED, None, false),
-        (true, true) => recognize(&state, id),
+        (true, true) => recognize(&state, id, &OcrLanguages::new(&preference), Scan::Initial),
     };
     let ms = t0.elapsed().as_millis();
     log::info!("ocr id={id} state={k} ms={ms}");
@@ -275,8 +298,14 @@ fn dimensions(path: &Path) -> Option<(u32, u32)> {
         .ok()
 }
 
-/// 位图记录识别 `images/<id>.png`；文件引用识别其中仍存在的图片文件（最多 `MAX_IMAGES` 个，混合文件列表也算）。
-fn sources(state: &AppState, id: i64) -> Vec<PathBuf> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scan {
+    Initial,
+    Replace,
+}
+
+/// 重识别必须保留缺失图片的位置，防止后面的图片递补后覆盖历史。
+fn sources(state: &AppState, id: i64, scan: Scan) -> Vec<PathBuf> {
     let bitmap = state.data_dir.join("images").join(format!("{id}.png"));
     if bitmap.exists() {
         return vec![bitmap];
@@ -286,7 +315,7 @@ fn sources(state: &AppState, id: i64) -> Vec<PathBuf> {
     };
     d.files
         .into_iter()
-        .filter(|f| f.exists)
+        .filter(|f| scan == Scan::Replace || f.exists)
         .map(|f| PathBuf::from(f.path))
         .filter(|p| detect::is_image_file(p))
         .take(MAX_IMAGES)
@@ -295,30 +324,49 @@ fn sources(state: &AppState, id: i64) -> Vec<PathBuf> {
 
 /// `(状态, 文字, 是否调用了引擎)`。多张图片的文字按顺序用换行拼接；
 /// 状态取最有信息量的一个：有文字 > 识别失败 > 本机不支持 > 已跳过 > 无文字。
-fn recognize(state: &AppState, id: i64) -> (u8, Option<String>, bool) {
-    let paths = sources(state, id);
+pub(crate) fn recognize(
+    state: &AppState,
+    id: i64,
+    languages: &OcrLanguages,
+    scan: Scan,
+) -> (u8, Option<String>, bool) {
+    let paths = sources(state, id, scan);
+    let t0 = Instant::now();
+    let result = recognize_paths(&paths, scan, |path| recognize_one(id, path, languages));
+    if t0.elapsed() > SLOW {
+        log::warn!("ocr id={id} 超过 {} s", SLOW.as_secs());
+    }
+    result
+}
+
+fn recognize_paths(
+    paths: &[PathBuf],
+    scan: Scan,
+    read: impl Fn(&Path) -> Result<Option<String>, u8>,
+) -> (u8, Option<String>, bool) {
     if paths.is_empty() {
         return (FAILED, None, false);
     }
-    let t0 = Instant::now();
     let mut texts = Vec::new();
     let mut worst = EMPTY;
     let mut ran = false;
-    for path in &paths {
-        match recognize_one(id, path) {
+    for path in paths {
+        match read(path) {
             Ok(Some(t)) => {
                 ran = true;
                 texts.push(t);
             }
+            // 历史只有拼接后的文字，无法单独保留某张图片的旧结果。
+            Ok(None) if scan == Scan::Replace => return (EMPTY, None, true),
             Ok(None) => ran = true,
             Err(k) => {
                 ran |= k != SKIPPED;
+                if scan == Scan::Replace {
+                    return (k, None, ran);
+                }
                 worst = fold_state(worst, k);
             }
         }
-    }
-    if t0.elapsed() > SLOW {
-        log::warn!("ocr id={id} 超过 {} s", SLOW.as_secs());
     }
     if !texts.is_empty() {
         return (TEXT, Some(texts.join("\n")), ran);
@@ -397,11 +445,14 @@ fn fold_state(a: u8, b: u8) -> u8 {
 }
 
 /// 单张：`Ok(Some)` 有文字，`Ok(None)` 无文字，`Err(状态)` 为跳过 / 不支持 / 失败。
-fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
+fn recognize_one(id: i64, path: &Path, languages: &OcrLanguages) -> Result<Option<String>, u8> {
     if too_big(path) {
         return Err(SKIPPED);
     }
-    match xpaste_platform::ocr_png(path, OCR_SIDE) {
+    match std::fs::read(path)
+        .map_err(|_| OcrError::Decode)
+        .and_then(|png| languages.text(&png, OCR_SIDE))
+    {
         Ok(Some(t)) if !t.text.trim().is_empty() && t.confidence >= MIN_CONFIDENCE => {
             Ok(Some(t.text))
         }
@@ -423,6 +474,44 @@ fn recognize_one(id: i64, path: &Path) -> Result<Option<String>, u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reocr_excludes_only_the_same_record_until_guard_drops() {
+        let handle = Handle::new(true);
+        let first = handle.try_reocr(7).unwrap();
+        let other = handle.clone();
+        assert!(other.try_reocr(7).is_none());
+        let _independent = other.try_reocr(8).unwrap();
+        drop(first);
+        assert!(other.try_reocr(7).is_some());
+    }
+
+    #[test]
+    fn reocr_requires_text_from_every_image_before_replacing_history() {
+        let paths = [PathBuf::from("first.png"), PathBuf::from("second.png")];
+        for missing in [0, 1] {
+            for result in [Err(FAILED), Err(SKIPPED), Err(UNSUPPORTED), Ok(None)] {
+                let read = |p: &Path| {
+                    if p == paths[missing] {
+                        result.clone()
+                    } else {
+                        Ok(Some("partial".into()))
+                    }
+                };
+                let (status, text, _) = recognize_paths(&paths, Scan::Replace, read);
+                assert_ne!(status, TEXT);
+                assert_eq!(text, None);
+                assert_eq!(
+                    recognize_paths(&paths, Scan::Initial, read),
+                    (TEXT, Some("partial".into()), true)
+                );
+            }
+        }
+        assert_eq!(
+            recognize_paths(&paths, Scan::Replace, |p| Ok(Some(p.display().to_string()))),
+            (TEXT, Some("first.png\nsecond.png".into()), true)
+        );
+    }
 
     /// 找码失败只再试一次：临时失败第二次找到；每次都失败的图一共只试 2 次；没有码不算失败（M22 规则 13）
     #[test]

@@ -54,8 +54,16 @@ export interface Settings {
   translateBaseUrl: string;
   translateApiKey: string;
   translateModel: string;
-  /** zh-Hans | zh-Hant | en | ja | ko */
+  /** zh-Hans | zh-Hant | en | ja | ko | es | fr | de | it | pt */
   translateLang: string;
+  translatePrimary: string;
+  translateSecondary: string | null;
+  ocrLanguage: string;
+  pinyinMode: 'auto' | 'on' | 'off';
+  searchMatchCase: boolean;
+  searchFoldAccents: boolean;
+  expansionMatchCase: boolean;
+  snippetDateFormat: 'iso' | 'system';
   /** 划词翻译全局快捷键；'' 表示不启用（M15、M26 规则 18） */
   translateHotkey: string;
   /** 隐藏 / 显示全部贴图的全局快捷键；'' 表示不启用，默认不设（M23 规则 9） */
@@ -143,6 +151,7 @@ export interface PlatformInfo {
   material: 'glass' | 'opaque';
   /** macOS 主版本号；Windows 为 null */
   macosMajor: number | null;
+  ocrLanguages: string[];
 }
 
 export interface Bootstrap {
@@ -201,6 +210,7 @@ export interface OcrProgress {
 
 /** `snippet` 只在命中来自识别文字时出现；`mark` 只在按拼音命中时出现（命中的原汉字）。 */
 export interface SearchHit {
+  rank: number;
   id: number;
   snippet: string | null;
   mark: string | null;
@@ -252,6 +262,7 @@ export interface RecordDetail extends RecordSummary {
   /** 最新一份译文及其目标语言代码 */
   translation: string | null;
   translationLang: string | null;
+  translationSource?: string | null;
   /** 翻译方式标签：`system` 或 `openai:{模型 ID}` */
   translationEngine: string | null;
 }
@@ -286,6 +297,7 @@ export interface AppError {
     | 'lineExpired'
     | 'duplicate';
   message: string;
+  pair?: TranslationPair;
   /** 只有 translatePack：识别出的源语言代码与目标语言代码，下载语言包并重试时用（M26 规则 17） */
   source?: string;
   target?: string;
@@ -305,7 +317,10 @@ export interface BoundDevice {
 }
 
 /** `translate_record` 的结果：去掉首尾空白的译文与实际翻成的语言代码（M26 规则 8、9）。 */
+export type TranslationPair = { source: string; target: string; state: 'ready' | 'download' | 'unsupported' };
+
 export interface Translated {
+  pair?: TranslationPair | null;
   text: string;
   lang: string;
   /** 翻译方式标签：`system` 或 `openai:{模型 ID}` */
@@ -321,14 +336,16 @@ export interface Engines {
   current: string;
 }
 
-/** 系统翻译可用性；`pack` 为英语 ↔ 目标语言的语言包状态，不支持系统翻译时为 null。 */
+/** 系统翻译可用性；`pair` 为实际语言对的语言包状态，不支持系统翻译时为 null。 */
 export interface TranslateStatus {
   supported: boolean;
-  pack: 'installed' | 'download' | 'unsupported' | null;
+  pair: TranslationPair | null;
 }
 
 /** `translate-delta` 载荷：`id` 为记录 id，截图翻译时为 null；`text` 是本次新增的部分。 */
 export interface TranslateDelta {
+  seq: number;
+  source: string | null;
   id: number | null;
   lang: string;
   /** 翻译方式标签 */
@@ -338,7 +355,7 @@ export interface TranslateDelta {
 
 export type CopyResult =
   | { result: 'copied' }
-  | { result: 'copiedOnly'; reason: 'needAccessibility' | 'elevated' | 'pasteFailed' }
+  | { result: 'copiedOnly'; reason: 'needAccessibility' | 'elevated' | 'pasteFailed' | 'clipboardChanged' }
   | { result: 'pasted' };
 
 /** 拼接参数，对应 `collage::CollageOpts`；gap 只能是 0 / 8 / 24 */
@@ -398,7 +415,7 @@ export type CardShow = {
   elevated: boolean;
 };
 /** 划词卡片 `trcard-done`，对应 `trcard::Done`。已被取代或关闭的请求不发。 */
-export type CardDone = { seq: number; ok: boolean; text: string | null; lang: string | null; engine: string; error: AppError | null };
+export type CardDone = { pair?: TranslationPair | null; seq: number; ok: boolean; text: string | null; lang: string | null; engine: string; error: AppError | null };
 /** `trcard_translate` 的结果：新序号（恒为传入的 + 1）与这次用的翻译方式标签，对应 `trcard::Again`。 */
 export type CardAgain = { seq: number; engine: string };
 

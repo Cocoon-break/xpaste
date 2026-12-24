@@ -1,6 +1,6 @@
 // 视图状态：过滤、排序、分组、选中、撤销。纯函数，不碰 DOM。
 import type { RecordSummary } from './api/types';
-import { FILTERS, isFav, isMeme, isSnip, type Filter } from './format.ts';
+import { FILTERS, searchKey, type SearchStyle, isFav, isMeme, isSnip, type Filter } from './format.ts';
 import { memeOrder } from './meme-grid.ts';
 
 const isHist = (r: RecordSummary) => !isSnip(r) && !isMeme(r);
@@ -15,30 +15,39 @@ export const memeCategory = (available: boolean, enabled: boolean, compact: bool
 /** 分类栏上的分类：全部、常用、片段、表情包 ｜ 文本……；没有表情包分类时去掉它 */
 export const tabFilters = (meme: boolean): Filter[] => FILTERS.map(([k]) => k).filter((k) => meme || k !== 'meme');
 
-/** 片段关键词对搜索词的档次（M25 规则 12，不分大小写）：0 完全一样，1 以搜索词开头，2 其他（含没有关键词、没有搜索词） */
-export const kwRank = (r: RecordSummary, q: string): 0 | 1 | 2 => {
-  const k = r.snippetKeyword?.toLowerCase(), t = q.trim().toLowerCase();
+/** 片段关键词对搜索词的档次（M25 规则 12，采用搜索偏好）：0 完全一样，1 以搜索词开头，2 其他（含没有关键词、没有搜索词） */
+export const kwRank = (r: RecordSummary, q: string, style?: SearchStyle): 0 | 1 | 2 => {
+  if (!r.snippetKeyword || !q) return 2;
+  const k = searchKey(r.snippetKeyword, style), t = searchKey(q.trim(), style);
   return !k || !t ? 2 : k === t ? 0 : k.startsWith(t) ? 1 : 2;
 };
 
 /** 分类 ∩ 搜索结果（`null` 表示无搜索），常用按次数排，表情包按用过次数、上次使用排，其余片段、表情包在前，
- *  片段里关键词完全对上、前缀对上的依次在前（`q` 为搜索词），置顶优先再按时间、id 倒序。 */
+ *  片段里关键词完全对上、前缀对上的依次在前（`q` 为搜索词），置顶优先，日期分组内按命中等级、原有次序排序。 */
 export const visible = (
   records: Map<number, RecordSummary>,
   f: Filter,
-  matchIds: Set<number> | null,
+  matchIds: Set<number> | Map<number, number> | null,
   min: number,
   q = '',
-): RecordSummary[] =>
-  [...records.values()]
-    .filter((r) => inFilter(r, f, min, matchIds !== null) && (matchIds === null || matchIds.has(r.id)))
-    .sort(
-      f === 'fav'
-        ? (a, b) => b.uses - a.uses || b.copiedAt - a.copiedAt
-        : f === 'meme' ? memeOrder
-        : (a, b) => Number(isSnip(b)) - Number(isSnip(a)) || Number(isMeme(b)) - Number(isMeme(a)) || (isMeme(a) && isMeme(b) ? memeOrder(a, b) : 0)
-          || kwRank(a, q) - kwRank(b, q) || Number(b.pinned) - Number(a.pinned) || b.copiedAt - a.copiedAt || b.id - a.id,
-    );
+  style?: SearchStyle,
+): RecordSummary[] => {
+  const rows = [...records.values()]
+    .filter((r) => inFilter(r, f, min, matchIds !== null) && (matchIds === null || matchIds.has(r.id)));
+  if (f === 'fav') return rows.sort((a, b) => b.uses - a.uses || b.copiedAt - a.copiedAt);
+  if (f === 'meme') return rows.sort(memeOrder);
+
+  const now = Date.now();
+  const ranks = q.trim() && matchIds instanceof Map ? matchIds : null;
+  const group = ranks && new Map(rows.map(r => [r.id, groupOf(r, f, now)]));
+  return rows.sort((a, b) =>
+    Number(isSnip(b)) - Number(isSnip(a)) || Number(isMeme(b)) - Number(isMeme(a))
+    || kwRank(a, q, style) - kwRank(b, q, style) || Number(b.pinned) - Number(a.pinned)
+    || (ranks && group && group.get(a.id) === group.get(b.id) ? (ranks.get(a.id) ?? 3) - (ranks.get(b.id) ?? 3) : 0)
+    || (isMeme(a) && isMeme(b) ? memeOrder(a, b) : 0)
+    || b.copiedAt - a.copiedAt || b.id - a.id,
+  );
+};
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
 

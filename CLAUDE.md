@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+每次提交和推送前遵循 [公开仓库提交约定](AGENTS.md)，检查暂存内容、提交说明和完整待推送历史。
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 xPaste：Tauri 2 写的 macOS / Windows 剪切板历史工具。仓库里的文档、代码注释、日志和提交信息都用中文。

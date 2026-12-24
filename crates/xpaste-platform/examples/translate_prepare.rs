@@ -41,7 +41,7 @@ mod mac {
             // translate_pack 也靠主队列，要在工作线程查
             println!(
                 "translate_pack({target}) 下载前: {:?}",
-                xpaste_platform::translate_pack(&target)
+                xpaste_platform::translate_pack(&source, &target)
             );
             let t0 = Instant::now();
             // SAFETY: panel 从不释放

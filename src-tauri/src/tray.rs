@@ -78,15 +78,15 @@ pub fn rec_stop_label(hotkey_label: &str) -> String {
 
 /// 菜单“表情包制作…（<快捷键>）”；没设快捷键时不带括号。
 pub fn meme_label(hotkey_label: &str) -> String {
-    label("表情包制作…", "Create Meme…", hotkey_label)
+    label("表情包制作…", "Meme Maker…", hotkey_label)
 }
 
 /// 菜单“隐藏全部贴图（n）”或“显示全部贴图（n）”；没有贴图时为“隐藏全部贴图”（菜单项禁用）。
 pub fn pins_label(n: usize, hidden: bool) -> String {
     match (n, hidden) {
-        (0, _) => text("隐藏全部贴图", "Hide All Pins").into(),
-        (n, true) => label("显示全部贴图", "Show All Pins", &n.to_string()),
-        (n, false) => label("隐藏全部贴图", "Hide All Pins", &n.to_string()),
+        (0, _) => text("隐藏全部贴图", "Hide All Floating Images").into(),
+        (n, true) => label("显示全部贴图", "Show All Floating Images", &n.to_string()),
+        (n, false) => label("隐藏全部贴图", "Hide All Floating Images", &n.to_string()),
     }
 }
 
@@ -309,6 +309,16 @@ pub fn refresh_language(app: &AppHandle) {
     if let Err(e) = h.health_pause.set_text(health_pause_label()) {
         log::warn!("更新健康提醒菜单文字失败：{e}");
     }
+    refresh_hotkeys(app);
+    let state = app.state::<AppState>();
+    set_text(
+        |h| &h.pause,
+        pause_label(state.paused.load(Ordering::SeqCst)),
+    );
+    crate::shot::refresh_pins_tray();
+}
+
+pub fn refresh_hotkeys(app: &AppHandle) {
     let state = app.state::<AppState>();
     let (open, rec, meme) = {
         let s = state.settings();
@@ -325,15 +335,10 @@ pub fn refresh_language(app: &AppHandle) {
     }
     set_text(|h| &h.rec_stop, &rec_stop_label(&rec));
     set_text(|h| &h.meme, &meme_label(&meme));
-    set_text(
-        |h| &h.pause,
-        pause_label(state.paused.load(Ordering::SeqCst)),
-    );
-    crate::shot::refresh_pins_tray();
 }
 
 fn health_pause_label() -> &'static str {
-    text("暂停健康提醒", "Pause Health Reminders")
+    text("暂停健康提醒", "Pause Wellness Reminders")
 }
 
 pub fn setup(app: &App) -> tauri::Result<()> {
@@ -369,9 +374,13 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
-    let edit = fixed("edit", "改字…", "Edit Image Text…")?;
+    let edit = fixed("edit", "改字…", "Edit Text in Images…")?;
     let meme = MenuItem::with_id(app, "meme", meme_label(""), true, None::<&str>)?;
-    let edit_settings = fixed("edit-settings", "改字设置…", "Image Text Settings…")?;
+    let edit_settings = fixed(
+        "edit-settings",
+        "改字设置…",
+        "Edit Text in Images Settings…",
+    )?;
     let quit = fixed("quit", "退出 xPaste", "Quit xPaste")?;
     let rec_stop = MenuItem::with_id(app, "rec-stop", rec_stop_label(""), true, None::<&str>)?;
     #[cfg(feature = "direct")]
@@ -392,7 +401,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             &fixed("health-pause-tomorrow", "到明天", "Until Tomorrow")?,
         ],
     )?;
-    let health_resume = fixed("health-resume", "继续健康提醒", "Resume Health Reminders")?;
+    let health_resume = fixed("health-resume", "继续健康提醒", "Resume Wellness Reminders")?;
     let menu = Menu::with_items(
         app,
         &[
@@ -474,6 +483,19 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            // 面板隐藏时 Windows 也可能换布局。右键松开即弹菜单，提前更新键帽。
+            #[cfg(windows)]
+            if matches!(
+                &event,
+                TrayIconEvent::Enter { .. }
+                    | TrayIconEvent::Click {
+                        button: MouseButton::Right,
+                        button_state: MouseButtonState::Down,
+                        ..
+                    }
+            ) {
+                hotkey::keyboard_layout(tray.app_handle().clone());
+            }
             #[cfg(windows)]
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -541,7 +563,10 @@ mod tests {
             with_detail("Open xPaste", "⌘ + V", true),
             "Open xPaste (⌘ + V)"
         );
-        assert_eq!(with_detail("Show All Pins", "2", true), "Show All Pins (2)");
+        assert_eq!(
+            with_detail("Show All Floating Images", "2", true),
+            "Show All Floating Images (2)"
+        );
         assert_eq!(with_detail("Stop Recording", "", true), "Stop Recording");
     }
 

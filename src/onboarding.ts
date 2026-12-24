@@ -9,3 +9,5 @@ export function onboardSteps(os: 'macos' | 'windows', mas = false): Step[] {
 }
 
 export const nextStep = (steps: Step[], cur: Step): Step | null => steps[steps.indexOf(cur) + 1] ?? null;
+
+export const languageHint = (mas: boolean) => mas ? '在设置的“通用”里切换界面语言，在“翻译”里单独选择目标语言。' : '';

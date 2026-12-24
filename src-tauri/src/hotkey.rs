@@ -459,12 +459,15 @@ pub fn failure_notice(
         (shot_failed, crate::locale::text("截图", "Screenshot")),
         (rec_failed, crate::locale::text("录屏", "Screen Recording")),
         (translate_failed, crate::locale::text("翻译", "Translate")),
-        (pins_failed, crate::locale::text("贴图", "Pins")),
-        (line_failed, crate::locale::text("便签", "Notes")),
-        (belt_failed, crate::locale::text("传送带", "Conveyor Belt")),
+        (pins_failed, crate::locale::text("贴图", "Floating Images")),
+        (line_failed, crate::locale::text("便签", "Quick Notes")),
+        (belt_failed, crate::locale::text("传送带", "Paste Queue")),
         (mixer_failed, crate::locale::text("搅拌机", "Mixer")),
-        (meme_failed, crate::locale::text("表情包", "Meme")),
-        (edit_failed, crate::locale::text("改字", "Edit Image Text")),
+        (meme_failed, crate::locale::text("表情包", "Meme Maker")),
+        (
+            edit_failed,
+            crate::locale::text("改字", "Edit Text in Images"),
+        ),
         (snippets_failed, crate::locale::text("片段", "Snippets")),
     ]
     .into_iter()
@@ -484,9 +487,66 @@ pub fn failure_notice(
     Some(format!("{names}快捷键被其他应用占用，请在设置中更换"))
 }
 
+type Layout = std::collections::BTreeMap<String, String>;
+static KEYCAPS: Mutex<Layout> = Mutex::new(Layout::new());
+
+/// TIS 要在主线程上查询。原生菜单和后台生成的提示共享最近一次的键帽。
+#[tauri::command]
+pub fn keyboard_layout(app: AppHandle) -> Layout {
+    let layout = xpaste_platform::keyboard_layout();
+    {
+        let mut old = KEYCAPS.lock().unwrap_or_else(PoisonError::into_inner);
+        if *old == layout {
+            return layout;
+        }
+        old.clone_from(&layout);
+    }
+    crate::tray::refresh_hotkeys(&app);
+    layout
+}
+
 /// 快捷键字符串 → 显示标签（如 `⌘ + Shift + V`）；规则与前端 `hotkeyLabel` 一致。
 pub fn label(shortcut: &str) -> String {
+    let caps = KEYCAPS.lock().unwrap_or_else(PoisonError::into_inner);
+    label_in(shortcut, &caps)
+}
+
+fn label_in(shortcut: &str, caps: &Layout) -> String {
     let mac = cfg!(target_os = "macos");
+    if let Some(tap) = xpaste_core::double_tap(shortcut) {
+        use xpaste_core::TapMod;
+        let cap = match tap {
+            TapMod::Alt => {
+                if mac {
+                    "⌥"
+                } else {
+                    "Alt"
+                }
+            }
+            TapMod::Control => {
+                if mac {
+                    "⌃"
+                } else {
+                    "Ctrl"
+                }
+            }
+            TapMod::Command => {
+                if mac {
+                    "⌘"
+                } else {
+                    "Win"
+                }
+            }
+            TapMod::Shift => {
+                if mac {
+                    "⇧"
+                } else {
+                    "Shift"
+                }
+            }
+        };
+        return format!("{cap} {cap}");
+    }
     let (mut m, mut c, mut a, mut s, mut key) = (false, false, false, false, String::new());
     for t in shortcut.split('+').map(|t| t.trim().to_ascii_lowercase()) {
         match t.as_str() {
@@ -505,7 +565,7 @@ pub fn label(shortcut: &str) -> String {
         "DOWN" => "↓",
         "LEFT" => "←",
         "RIGHT" => "→",
-        k => k,
+        k => caps.get(k).map_or(k, String::as_str),
     };
     let parts = [
         (m, if mac { "⌘" } else { "Ctrl" }),
@@ -853,6 +913,55 @@ mod tests {
             f[i..].fill(false);
             assert_eq!(kind(f), *name);
         }
+    }
+
+    #[test]
+    fn hotkey_input_boundaries() {
+        use xpaste_platform::{KeyInput, mac_key_input, windows_key_input};
+        assert_eq!(
+            mac_key_input(16, false, false, "z"),
+            KeyInput::Chars("z".into())
+        );
+        assert_eq!(
+            mac_key_input(8, false, true, "ç"),
+            KeyInput::Chars("ç".into())
+        );
+        assert_eq!(mac_key_input(14, false, true, ""), KeyInput::Reset);
+        assert_eq!(
+            windows_key_input(0xde, false, false, false, None),
+            KeyInput::Reset
+        );
+    }
+
+    #[test]
+    fn hotkey_label_respects_layout_without_changing_registration() {
+        let de = super::Layout::from([("Y".to_string(), "Z".to_string())]);
+        assert_eq!(
+            super::label_in("Alt+Y", &de),
+            if cfg!(target_os = "macos") {
+                "⌥ + Z"
+            } else {
+                "Alt + Z"
+            }
+        );
+        assert_ne!(
+            "Alt+Y"
+                .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                .unwrap(),
+            "Alt+Z".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn hotkey_double_label() {
+        assert_eq!(
+            label("Double+Alt"),
+            if cfg!(target_os = "macos") {
+                "⌥ ⌥"
+            } else {
+                "Alt Alt"
+            }
+        );
     }
 
     #[test]

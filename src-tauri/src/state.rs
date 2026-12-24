@@ -26,7 +26,7 @@ pub struct AppState {
     pub own_writing: AtomicBool,
     /// 本应用正在写剪切板（序号尚未存入 `last_write_seq`），监听期间到来的变化一律视为自身写入
     pub writing: AtomicBool,
-    /// 唤起面板前的前台窗口（Windows HWND），粘贴时切回；0 表示无（macOS 恒为 0）
+    /// 唤起面板前的前台窗口。Windows 切回 HWND，macOS 只核对窗口编号，0 表示无
     pub previous_window: AtomicIsize,
     /// 首次启动引导进行中：快捷键不隐藏面板，改发 `hotkey-pressed`
     pub onboarding: AtomicBool,

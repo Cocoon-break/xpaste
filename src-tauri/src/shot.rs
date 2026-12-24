@@ -420,7 +420,13 @@ pub fn begin(app: &AppHandle, mode: Mode) {
     // 录制中不开遮罩（M24）：录屏快捷键在录制中已改为停止，到这里的只有截图快捷键
     if crate::rec::is_recording(app) {
         log::info!("{} 录屏中，不开始", mode.as_str());
-        crate::rec::frame_note(app, "正在录屏，停止录制后再截图");
+        crate::rec::frame_note(
+            app,
+            crate::locale::text(
+                "正在录屏，停止录制后再截图",
+                "Stop recording before taking a screenshot.",
+            ),
+        );
         return;
     }
     let granted = xpaste_platform::screen_capture_granted();
@@ -489,7 +495,11 @@ pub fn begin(app: &AppHandle, mode: Mode) {
         }
         // Windows 上本进程窗口（面板、刚点过的贴图）在前台时，foreground_window 取最后一个外部前台窗口；
         // 取不到时（前台切换钩子没装上）面板开着就用面板唤起时记下的那个，面板没开时那个值可能早已过期，不用
-        s.previous_window = xpaste_platform::foreground_window().or_else(|| {
+        #[cfg(target_os = "macos")]
+        let previous = xpaste_platform::current_paste_window();
+        #[cfg(windows)]
+        let previous = xpaste_platform::foreground_window();
+        s.previous_window = previous.or_else(|| {
             Some(
                 app.state::<AppState>()
                     .previous_window
@@ -1016,7 +1026,7 @@ fn show_overlay(app: &AppHandle, i: usize, focus: bool) {
 }
 
 /// 隐藏全部遮罩并释放冻结图。Windows 上把键盘还给截图前的前台窗口（Esc / 右键 / 工具栏退出），
-/// 不然系统按 z 序交给下一个窗口，可能是贴图；macOS 上 `previous_window` 恒为 `None`。
+/// 不然系统按 z 序交给下一个窗口，可能是贴图；macOS 只记录窗口编号，不主动激活。
 pub fn end(app: &AppHandle) {
     let (generation, previous) = {
         let mut s = session(app);
@@ -1604,11 +1614,26 @@ pub(crate) fn shot_dir(app: &AppHandle) -> Result<(PathBuf, bool), AppError> {
 
 /// 保存到截图文件夹；“保存截图时同时复制”开着时也写剪切板。截图、贴图、改字共用。
 pub(crate) fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
+    save_generated(app, png, xpaste_core::capture::GeneratedKind::Screenshot)
+}
+
+pub(crate) fn save_generated(
+    app: &AppHandle,
+    png: Vec<u8>,
+    kind: xpaste_core::capture::GeneratedKind,
+) -> Result<ShotOutcome, AppError> {
     let (dir, also_copy) = shot_dir(app)?;
     let stamp = xpaste_core::capture::local_stamp(crate::clock::now_ms());
-    let name = write_unique(&dir, "截图", &stamp, &png)?;
+    let name = write_unique(&dir, crate::locale::generated(kind), &stamp, &png)?;
     // 文件已存好，复制失败不算整次失败（已记日志），提示条按“已保存”显示
-    let copied = also_copy && copy_png(app, png).is_ok();
+    let copied = also_copy
+        && crate::clipboard::write_own(
+            &app.state::<AppState>(),
+            &xpaste_platform::png_flavors(png),
+            crate::locale::generated(kind),
+        )
+        .inspect(|seq| crate::clipboard::generated_image(*seq, kind))
+        .is_ok();
     Ok(ShotOutcome {
         action: "save",
         chars: None,
@@ -1620,9 +1645,9 @@ pub(crate) fn save(app: &AppHandle, png: Vec<u8>) -> Result<ShotOutcome, AppErro
 }
 
 /// 识别选区文字：PNG 字节直接交给系统识别（不落盘），长边缩到 `SHOT_OCR_SIDE`；没有文字为 `None`。
-pub fn ocr_text(png: &[u8]) -> Result<Option<String>, AppError> {
+fn ocr_text(png: &[u8], preference: &str) -> Result<Option<String>, AppError> {
     let t = Instant::now();
-    let text = match xpaste_platform::ocr_png_bytes(png, SHOT_OCR_SIDE) {
+    let text = match xpaste_platform::OcrLanguages::new(preference).text(png, SHOT_OCR_SIDE) {
         Ok(Some(t)) if !t.text.trim().is_empty() => Some(t.text),
         Ok(_) => None,
         Err(e) => {
@@ -1645,7 +1670,8 @@ pub fn ocr_text(png: &[u8]) -> Result<Option<String>, AppError> {
 
 /// 识别文字：有文字就按普通写入写纯文本，由监听器作为文字记录入库（M23 规则 7）。
 fn ocr(app: &AppHandle, generation: u64, png: Vec<u8>) -> Result<ShotOutcome, AppError> {
-    let text = ocr_text(&png)?;
+    let preference = app.state::<AppState>().settings().ocr_language.clone();
+    let text = ocr_text(&png, &preference)?;
     let chars = text.as_ref().map_or(0, |t| t.chars().count());
     // 识别期间用户已按 Esc 关掉遮罩：不再写剪切板
     if !session(app).is_current(generation) {
@@ -1674,12 +1700,16 @@ fn run_translate(
     png: &[u8],
 ) -> Result<ShotOutcome, AppError> {
     // 先看配置：没配置时不必等识别文字（M26 规则 5）
-    let cfg = translate::cfg(&app.state::<AppState>().settings());
+    let (cfg, preference) = {
+        let state = app.state::<AppState>();
+        let settings = state.settings();
+        (translate::cfg(&settings), settings.ocr_language.clone())
+    };
     if translate::unconfigured(&cfg) {
         log::info!("translate shot 失败 config");
         return Err(Fail::Config.into());
     }
-    let Some(text) = ocr_text(png)? else {
+    let Some(text) = ocr_text(png, &preference)? else {
         return Err(AppError::Invalid("选区里没有识别到文字".into()));
     };
     let tr = {
@@ -1701,6 +1731,8 @@ pub fn translate_again(
     generation: u64,
     i: usize,
     engine: Option<translate::Engine>,
+    from: Option<translate::Lang>,
+    target: Option<translate::Lang>,
 ) -> Result<ShotOutcome, AppError> {
     let (text, tr) = {
         let mut s = session(app);
@@ -1710,7 +1742,9 @@ pub fn translate_again(
         s.finishing = true;
         (t, s.next_tr())
     };
-    let cfg = translate::cfg_for(&app.state::<AppState>().settings(), engine);
+    let mut cfg = translate::cfg_for(&app.state::<AppState>().settings(), engine);
+    cfg.from = from;
+    cfg.explicit = target;
     stream(app, generation, tr, &label(i), &cfg, &text)
 }
 

@@ -14,7 +14,29 @@ pub const MAX_BITMAP_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_FLAVOR_BYTES: usize = 50 * 1024 * 1024;
 
 const TITLE_MAX_CHARS: usize = 200;
-const EMPTY_TITLE: &str = "(空)";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratedKind {
+    Screenshot,
+    ScreenRecording,
+    ScrollingScreenshot,
+    Collage,
+    Edited,
+    Untitled,
+}
+
+pub fn generated_label(kind: GeneratedKind, english: bool) -> &'static str {
+    use GeneratedKind::*;
+    let (zh, en) = match kind {
+        Screenshot => ("截图", "Screenshot"),
+        ScreenRecording => ("录屏", "Screen Recording"),
+        ScrollingScreenshot => ("长截图", "Scrolling Screenshot"),
+        Collage => ("拼图", "Collage"),
+        Edited => ("改字", "Edited"),
+        Untitled => ("(空)", "Untitled"),
+    };
+    if english { en } else { zh }
+}
+
 /// 文件记录里文本类文件读入搜索文本的总预算（每条记录）
 pub const FILE_TEXT_BYTES: usize = 64 * 1024;
 /// 按扩展名判定的文本类文件：内容进搜索文本（只搜，不显示）。无扩展名、`.env` 一类点文件不在其中
@@ -37,6 +59,26 @@ pub fn build_record_with(
     now_ms: i64,
     file_text: bool,
 ) -> NewRecord {
+    build_localized(
+        snapshot,
+        kind,
+        now_ms,
+        file_text,
+        false,
+        GeneratedKind::Screenshot,
+    )
+    .0
+}
+
+/// 第二项表示文件正文是否读取完整，部分读取只能用于新记录。
+fn build_localized(
+    snapshot: Snapshot,
+    kind: Kind,
+    now_ms: i64,
+    file_text: bool,
+    english: bool,
+    generated: GeneratedKind,
+) -> (NewRecord, bool) {
     let hash = detect::content_hash(&snapshot, kind);
     let Snapshot {
         flavors,
@@ -47,6 +89,7 @@ pub fn build_record_with(
         url_title,
         source: app,
         file_texts,
+        file_texts_failed,
         ..
     } = snapshot;
     let is_file_kind = matches!(kind, Kind::Image | Kind::Video | Kind::File);
@@ -69,15 +112,20 @@ pub fn build_record_with(
             .map(Into::into),
         Kind::Link => link_title.clone().or_else(|| non_blank(text.as_deref())),
         Kind::Image | Kind::Video | Kind::File => match paths.as_slice() {
-            [] => bitmap
-                .as_ref()
-                .map(|_| format!("截图 {}.png", local_stamp(now_ms))),
+            [] => bitmap.as_ref().map(|_| {
+                format!(
+                    "{} {}.png",
+                    generated_label(generated, english),
+                    local_stamp(now_ms)
+                )
+            }),
             [p] => Some(file_name(p)),
+            [p, ..] if english => Some(format!("{} and {} more", file_name(p), paths.len() - 1)),
             [p, ..] => Some(format!("{} 等 {} 个", file_name(p), paths.len())),
         },
     }
     .map_or_else(
-        || EMPTY_TITLE.into(),
+        || generated_label(GeneratedKind::Untitled, english).into(),
         |t| t.chars().take(TITLE_MAX_CHARS).collect(),
     );
 
@@ -97,20 +145,32 @@ pub fn build_record_with(
     parts.extend(app.as_ref().map(|a| a.name.to_lowercase()));
     // 标题也要能搜到：位图截图没有文本与路径，否则只剩来源应用名可搜
     parts.push(title.to_lowercase());
+    let mut originals = Vec::new();
+    let mut complete = true;
     if file_text && kind == Kind::File {
-        let texts = files_text(&paths, FILE_TEXT_BYTES);
+        let (texts, all_read) = files_text(&paths, FILE_TEXT_BYTES);
+        complete = all_read && !file_texts_failed;
         // 平台层读出的 PDF 文字接在后面，共用同一份预算
         let mut left = FILE_TEXT_BYTES - texts.iter().map(String::len).sum::<usize>();
-        parts.extend(texts.iter().map(|t| t.to_lowercase()));
+        originals.extend(texts);
         for t in &file_texts {
             let t = prefix(t, left);
             left -= t.len();
-            parts.push(t.to_lowercase());
+            originals.push(t.to_owned());
+        }
+        // macOS 对每个成功读取的 PDF 返回一项（包括空字符串）。预算用完后不再要求余下的文件。
+        if cfg!(target_os = "macos") && left > 0 {
+            let pdf_count = paths
+                .iter()
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+                .count();
+            complete &= file_texts.len() >= pdf_count;
         }
     }
+    parts.extend(originals.iter().map(|t| t.to_lowercase()));
     let search_text = parts.join("\n");
 
-    NewRecord {
+    let record = NewRecord {
         hash,
         kind,
         title,
@@ -121,10 +181,12 @@ pub fn build_record_with(
         size,
         meta: None,
         search_text,
+        search_original: (!originals.is_empty()).then(|| originals.join("\n")),
         app,
         flavors,
         bitmap,
-    }
+    };
+    (record, complete)
 }
 
 /// 内容部分的搜索文本（已小写）：正文、链接标题、各文件名、各路径，以换行连接。
@@ -164,13 +226,70 @@ pub enum Outcome {
 /// 设计 5.2 的 1–7 步：依次过滤，通过后识别类型、去重入库。
 #[cfg(feature = "store")]
 pub fn process(
-    mut snapshot: Snapshot,
+    snapshot: Snapshot,
     settings: &Settings,
     paused: bool,
     store: &mut Store,
     now_ms: i64,
 ) -> Result<Outcome, CoreError> {
-    let skip = if paused {
+    process_localized(
+        snapshot,
+        settings,
+        paused,
+        store,
+        now_ms,
+        false,
+        GeneratedKind::Screenshot,
+    )
+}
+
+/// 只在采集时生成标题，已有记录和文件名不随语言切换重写。
+#[cfg(feature = "store")]
+pub fn process_localized(
+    mut snapshot: Snapshot,
+    settings: &Settings,
+    paused: bool,
+    store: &mut Store,
+    now_ms: i64,
+    english: bool,
+    generated: GeneratedKind,
+) -> Result<Outcome, CoreError> {
+    if let Some(s) = skip_reason(&snapshot, settings, paused) {
+        return Ok(Outcome::Skipped(s));
+    }
+
+    let kind = detect::kind(&snapshot);
+    snapshot.flavors.retain(|f| {
+        let keep = f.data.len() <= MAX_FLAVOR_BYTES;
+        if !keep {
+            log::debug!("丢弃过大的 flavor：{} {} 字节", f.format, f.data.len());
+        }
+        keep
+    });
+    let (mut record, complete) = build_localized(
+        snapshot,
+        kind,
+        now_ms,
+        settings.search_file_text,
+        english,
+        generated,
+    );
+    // 多文件的正文合并存储，部分读取无法安全替换旧索引。首次采集仍可搜索读到的部分。
+    if !complete && store.has_hash(&record.hash)? {
+        record.search_original = None;
+    }
+    Ok(
+        match store.insert_or_merge(&record, now_ms, settings.max_records)? {
+            (Upsert::Added(id), removed) => Outcome::Added(id, removed),
+            (Upsert::Merged(id), removed) => Outcome::Merged(id, removed),
+        },
+    )
+}
+
+/// 平台层预读 PDF 和正式采集共用过滤规则。
+#[cfg(feature = "store")]
+pub fn skip_reason(snapshot: &Snapshot, settings: &Settings, paused: bool) -> Option<Skip> {
+    if paused {
         Some(Skip::Paused)
     } else if snapshot.sensitive && settings.skip_sensitive {
         Some(Skip::Sensitive)
@@ -191,26 +310,7 @@ pub fn process(
         Some(Skip::Empty)
     } else {
         None
-    };
-    if let Some(s) = skip {
-        return Ok(Outcome::Skipped(s));
     }
-
-    let kind = detect::kind(&snapshot);
-    snapshot.flavors.retain(|f| {
-        let keep = f.data.len() <= MAX_FLAVOR_BYTES;
-        if !keep {
-            log::debug!("丢弃过大的 flavor：{} {} 字节", f.format, f.data.len());
-        }
-        keep
-    });
-    let record = build_record_with(snapshot, kind, now_ms, settings.search_file_text);
-    Ok(
-        match store.insert_or_merge(&record, now_ms, settings.max_records)? {
-            (Upsert::Added(id), removed) => Outcome::Added(id, removed),
-            (Upsert::Merged(id), removed) => Outcome::Merged(id, removed),
-        },
-    )
 }
 
 /// 按应用名称匹配，去首尾空白、不区分大小写（含非 ASCII）。监听回调读剪切板前也用它。
@@ -239,9 +339,9 @@ fn prefix(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// 目录与不存在的文件记 0。
-/// 文件记录中文本类文件的内容，按顺序读到预算用完；非 UTF-8（二进制）与读不到的文件跳过。
-fn files_text(paths: &[std::path::PathBuf], budget: usize) -> Vec<String> {
+/// 文本文件按顺序读到预算用完。成功读到空文件也保留一项，读取失败则标记不完整。
+fn files_text(paths: &[std::path::PathBuf], budget: usize) -> (Vec<String>, bool) {
+    let mut complete = true;
     let mut left = budget;
     let mut out = Vec::new();
     for p in paths {
@@ -256,12 +356,13 @@ fn files_text(paths: &[std::path::PathBuf], budget: usize) -> Vec<String> {
             continue;
         }
         let Some(t) = read_text_prefix(p, left) else {
+            complete = false;
             continue;
         };
         left -= t.len();
         out.push(t);
     }
-    out
+    (out, complete)
 }
 
 /// 读文件前 `max` 字节；末尾被截断的多字节字符丢掉，中间出现无效 UTF-8 或 NUL 视为二进制返回 None。
@@ -284,7 +385,11 @@ fn read_text_prefix(p: &Path, max: usize) -> Option<String> {
     };
     buf.truncate(valid);
     let t = String::from_utf8(buf).ok()?;
-    (!t.trim().is_empty()).then_some(t)
+    Some(if t.trim().is_empty() {
+        String::new()
+    } else {
+        t
+    })
 }
 
 fn file_len(p: &Path) -> u64 {
@@ -409,6 +514,29 @@ mod tests {
             "a.png 等 2 个"
         );
     }
+    #[test]
+    fn capture_generated_titles_are_searchable_without_renaming_files() {
+        use GeneratedKind::*;
+        for (kind, label) in [
+            (Screenshot, "Screenshot"),
+            (ScreenRecording, "Screen Recording"),
+            (ScrollingScreenshot, "Scrolling Screenshot"),
+            (Collage, "Collage"),
+            (Edited, "Edited"),
+            (Untitled, "Untitled"),
+        ] {
+            assert_eq!(generated_label(kind, true), label);
+            assert_ne!(generated_label(kind, false), label);
+        }
+        let build =
+            |snap| build_localized(snap, Kind::Image, 0, false, true, ScrollingScreenshot).0;
+        let r = build(snap_bitmap());
+        assert!(r.title.starts_with("Scrolling Screenshot "));
+        assert!(r.search_text.contains(&r.title.to_lowercase()));
+        assert_eq!(build(snap_files(&["/tmp/原图.a.JPG"])).title, "原图.a.JPG");
+        assert_eq!(build(snap("")).title, "Untitled");
+    }
+
     #[test]
     fn bitmap_title_is_timestamped_png() {
         let t = build_record(snap_bitmap(), Kind::Image, 1_792_348_701_015).title;

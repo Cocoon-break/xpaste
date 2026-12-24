@@ -71,3 +71,6 @@ export const TRANSLATE_DELTA = 'translate-delta';
 
 export const onTranslateDelta = (cb: (d: TranslateDelta) => void): Promise<UnlistenFn> =>
   listen<TranslateDelta>(TRANSLATE_DELTA, (e) => cb(e.payload));
+
+export const onKeyboardLayoutChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen('keyboard-layout-changed', () => cb());

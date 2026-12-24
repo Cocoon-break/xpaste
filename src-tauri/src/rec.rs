@@ -254,9 +254,12 @@ fn launch(
     }
     let stamp = xpaste_core::capture::local_stamp(crate::clock::now_ms());
     // 写入器直接写最终路径；失败或太短时平台层删掉
-    let path = dir.join(shot::unique_file_name("录屏", &stamp, "mp4", |n| {
-        dir.join(n).symlink_metadata().is_ok()
-    }));
+    let path = dir.join(shot::unique_file_name(
+        crate::locale::generated(xpaste_core::capture::GeneratedKind::ScreenRecording),
+        &stamp,
+        "mp4",
+        |n| dir.join(n).symlink_metadata().is_ok(),
+    ));
 
     state(app).frame = Some(rect);
     let exclude = show_frame(app, bounds);

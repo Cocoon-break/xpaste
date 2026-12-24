@@ -39,12 +39,15 @@ fn pdf_text_reads_page_text() {
     std::fs::write(&p, tiny_pdf("Invoice 482913")).unwrap();
     let got = pdf_text(&p, 64 * 1024);
     let short = pdf_text(&p, 7);
+    std::fs::write(&p, tiny_pdf("")).unwrap();
+    let empty = pdf_text(&p, 1024);
     std::fs::remove_file(&p).unwrap();
     // Windows 没有系统自带的读法，恒为 None（M05 规则 2）
     if !cfg!(target_os = "macos") {
         assert!(got.is_none());
         return;
     }
+    assert_eq!(empty.as_deref(), Some(""));
     assert!(got.unwrap().contains("Invoice 482913"));
     // 不超过上限
     assert_eq!(short.as_deref(), Some("Invoice"));

@@ -410,7 +410,7 @@ pub fn config(app: &AppHandle) -> Config {
 }
 
 /// 登记，开始读字；同一张已经有了就用那一份。从盘上读回来的给 `dir`：读图要一会儿，这中间可能有人改完又放手了
-fn enlist(mut live: Live, dir: Option<&Path>) -> Arc<Live> {
+fn enlist(mut live: Live, dir: Option<&Path>, preference: String) -> Arc<Live> {
     let live = {
         let mut all = lock(&LIVE);
         all.retain(|l| l.strong_count() > 0);
@@ -429,7 +429,9 @@ fn enlist(mut live: Live, dir: Option<&Path>) -> Arc<Live> {
         live
     };
     let l = live.clone();
-    if !crate::housekeeping::spawn("xpaste-textedit-read", move || l.start(job::ocr)) {
+    if !crate::housekeeping::spawn("xpaste-textedit-read", move || {
+        l.start_reader(job::reader(&preference))
+    }) {
         live.no_reading();
     }
     live
@@ -446,7 +448,11 @@ pub fn find(app: &AppHandle, id: &str) -> Result<Arc<Live>, AppError> {
     }
     let dir = dir(app);
     let live = Live::load(&dir, id).map_err(|_| no(GONE))?;
-    Ok(enlist(live, Some(&dir)))
+    Ok(enlist(
+        live,
+        Some(&dir),
+        app.state::<AppState>().settings().ocr_language.clone(),
+    ))
 }
 
 /// 打开一张图，换掉窗口里的。粘贴目标按这一刻的前台应用记。要读文件、解码，不在主线程调用
@@ -707,7 +713,11 @@ fn open_as(
         _ => {
             let bytes = bytes_of(&app.state::<AppState>(), &mut src)?;
             let (img, icc) = decode(&bytes).map_err(|e| no(e.text()))?;
-            Some(enlist(Live::fresh(img, icc), None))
+            Some(enlist(
+                Live::fresh(img, icc),
+                None,
+                app.state::<AppState>().settings().ocr_language.clone(),
+            ))
         }
     };
     let entered = lock(&RT).enter(seq, origin, live.clone(), kept(src, from));
@@ -824,9 +834,9 @@ pub fn back(app: &AppHandle) {
 /// 窗口重新拿到焦点：更新并返回粘贴目标的名字（macOS 换成此刻最前面的应用，Windows 不变）
 pub fn refresh_target() -> Option<String> {
     #[cfg(target_os = "macos")]
-    let front = meme::front_name();
+    let front = meme::foreground();
     #[cfg(not(target_os = "macos"))]
-    let front = None;
+    let front = (None, None);
     let mut rt = lock(&RT);
     if !rt.open {
         return None;
@@ -1149,7 +1159,7 @@ mod tests {
             cands: vec![],
         });
         store::save(&tmp.0, &job).unwrap();
-        let got = enlist(stale, Some(&tmp.0));
+        let got = enlist(stale, Some(&tmp.0), "auto".into());
         assert_eq!(got.view().edits.len(), 1);
         assert_eq!(got.view().edits[0].id, 7);
     }
@@ -1440,10 +1450,13 @@ mod tests {
     /// 有人拿着的图只有一份
     #[test]
     fn one_live_per_job() {
-        let l = enlist(Live::fresh(scene(), None), None);
+        // 此处验证任务复用与引用释放。固定读字结果，避免等待系统首次加载 Vision。
+        let first = Live::fresh(scene(), None);
+        first.start(|_, _| Ok(None));
+        let l = enlist(first, None, "auto".into());
         let mut twin = Live::fresh(scene(), None);
         twin.id.clone_from(&l.id);
-        assert!(Arc::ptr_eq(&l, &enlist(twin, None)));
+        assert!(Arc::ptr_eq(&l, &enlist(twin, None, "auto".into())));
         let id = l.id.clone();
         // 读字的线程放手之后
         l.read();

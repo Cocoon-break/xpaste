@@ -44,3 +44,7 @@ test('snippetHTML 命中前只留 4 个字符，列表一行里看得到关键�
 test('snippetHTML 用命中的汉字高亮', () => {
   assert.equal(snippetHTML('…会议号：482 913 776…', '会议号'), '…<mark>会议号</mark>：482 913 776…');
 });
+
+test('识别文字搜索保留大小写转换前的完整字符', () => {
+  assert.equal(snippetHTML('📷İstanbul', 'i'), '📷<mark>İ</mark>stanbul');
+});

@@ -288,7 +288,11 @@ fn run(
         Err(e) => {
             log::warn!("long 画面流失败：{e}");
             end(app);
-            return rec::frame_result(app, "长截图失败", false);
+            return rec::frame_result(
+                app,
+                crate::locale::text("长截图失败", "Scrolling screenshot failed."),
+                false,
+            );
         }
     };
     let (w, h, first) = match settled(first_grab(&stream)) {
@@ -297,7 +301,11 @@ fn run(
             log::warn!("long 截屏失败：{e}");
             end(app);
             stream.stop();
-            return rec::frame_result(app, "长截图失败", false);
+            return rec::frame_result(
+                app,
+                crate::locale::text("长截图失败", "Scrolling screenshot failed."),
+                false,
+            );
         }
     };
     let dump = dump_frames();
@@ -503,7 +511,10 @@ fn run(
     end(app);
     // 停画面流、编码与写剪切板要一会儿（开发构建 1–4 秒）：边框一淡出就提示在生成，完成后换成结果（M23 规则 13）
     if st.is_some() {
-        rec::frame_busy(app, "正在生成长图…");
+        rec::frame_busy(
+            app,
+            crate::locale::text("正在生成长图…", "Creating scrolling screenshot…"),
+        );
     }
     let mode = stream.mode();
     stream.stop();
@@ -514,7 +525,18 @@ fn run(
     let t = Instant::now();
     let (notice, ok) = match encode(w, h, rgba).and_then(|png| {
         let n = png.len();
-        shot::copy_png(app, png).map(|()| n)
+        crate::clipboard::write_own(
+            &app.state::<crate::state::AppState>(),
+            &xpaste_platform::png_flavors(png),
+            "长截图",
+        )
+        .map(|seq| {
+            crate::clipboard::generated_image(
+                seq,
+                xpaste_core::capture::GeneratedKind::ScrollingScreenshot,
+            );
+            n
+        })
     }) {
         Ok(bytes) => {
             log::info!(
@@ -526,15 +548,27 @@ fn run(
             );
             // 超过 M01 的大小上限，监听器不入库
             let text = if bytes > xpaste_core::capture::MAX_BITMAP_BYTES {
-                format!("长截图已复制，超过 50 MB，没有加入历史 · {w} × {h}")
+                format!(
+                    "{} · {w} × {h}",
+                    crate::locale::text(
+                        "长截图已复制，超过 50 MB，没有加入历史",
+                        "Scrolling screenshot copied. Over 50 MB, so it was omitted from history."
+                    )
+                )
             } else {
-                format!("长截图已复制，已加入历史 · {w} × {h}")
+                format!(
+                    "{} · {w} × {h}",
+                    crate::locale::text("长截图已复制，已加入历史", "Scrolling screenshot copied")
+                )
             };
             (text, true)
         }
         Err(e) => {
             log::warn!("long 输出失败：{e:?}");
-            ("长截图失败".into(), false)
+            (
+                crate::locale::text("长截图失败", "Scrolling screenshot failed.").into(),
+                false,
+            )
         }
     };
     rec::frame_result(app, &notice, ok);

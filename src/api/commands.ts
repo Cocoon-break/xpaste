@@ -100,7 +100,7 @@ export const updateSnippet = (id: number, name: string, text: string | null, key
 export const clearHistory = () => invoke<number>('clear_history');
 export const countUnpinned = () => invoke<number>('count_unpinned');
 /** 只对失败、跳过、本机不支持的记录生效。 */
-export const reocr = (id: number) => invoke<void>('reocr', { id });
+export const reocr = (id: number) => invoke<boolean>('reocr', { id });
 export const ocrProgress = () => invoke<OcrProgress>('ocr_progress');
 export const prunePreview = (retentionDays: number | null, maxRecords: number) =>
   invoke<number>('prune_preview', { retentionDays, maxRecords });
@@ -127,16 +127,18 @@ export const hotkeyStatus = () =>
   }>('hotkey_status');
 
 /** again 为 false 且已有存库译文时直接返回它，不发请求；只有“重新翻译”传 true（M26 规则 4）。 */
-export const translateRecord = (id: number, again: boolean, engine?: 'system' | 'openai') =>
-  invoke<Translated>('translate_record', { id, again, engine: engine ?? null });
+export const translateRecord = (id: number, again: boolean, seq: number, from: string | null, target: string | null, engine?: 'system' | 'openai') =>
+  invoke<Translated>('translate_record', { id, again, seq, from, target, engine: engine ?? null });
 export const translateEngines = () => invoke<Engines>('translate_engines');
 /** 测试翻译：用表单里（未保存）的值翻译固定短句，返回译文。 */
 export const translateTest = (engine: string, baseUrl: string, apiKey: string, model: string, lang: string) =>
   invoke<string>('translate_test', { engine, baseUrl, apiKey, model, lang });
-export const translateStatus = (lang: string) => invoke<TranslateStatus>('translate_status', { lang });
+export const translateStatus = (lang: string, source: string | null = null) => invoke<TranslateStatus>('translate_status', { lang, source });
 /**
  * 在 windowLabel 窗口里弹出系统的下载语言包确认，等下载结束：`installed` 已下载，`download` 取消了（M26 规则 17）。
- * source 为空串时为设置那一行的语言对。确认框弹不出时后端打开“语言与地区”并报错说明。
+ * 确认框弹不出时后端打开“语言与地区”并报错说明。
  */
 export const translateDownload = (windowLabel: string, source: string, target: string) =>
   invoke<'installed' | 'download'>('translate_download', { windowLabel, source, target });
+
+export const keyboardLayout = () => invoke<Record<string, string>>('keyboard_layout');

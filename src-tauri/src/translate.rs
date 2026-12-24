@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 pub use xpaste_core::translate::Lang;
 use xpaste_core::translate::{
-    MAX_CHARS, SseLine, chat_body, completion_text, endpoint, http_error, is_loopback,
-    resolve_target, sse_line,
+    DirectionError, MAX_CHARS, SseLine, chat_body, completion_text, endpoint, http_error,
+    is_loopback, resolve_direction, resolve_target, sse_line,
 };
 use xpaste_core::{Secret, Settings};
 
@@ -45,7 +45,11 @@ pub struct Cfg {
     pub api_key: Secret,
     pub model: String,
     pub lang: Lang,
-    /// 用户在划词卡片上指定的源语言，None 为系统识别；只有系统翻译用（M26 规则 20）
+    pub secondary: Option<Lang>,
+    pub explicit: Option<Lang>,
+    pub strict: bool,
+    pub seq: u64,
+    /// 用户手选优先于本地识别。
     pub from: Option<Lang>,
 }
 
@@ -53,6 +57,7 @@ pub struct Cfg {
 pub fn cfg(s: &Settings) -> Cfg {
     // 没选过，或选了系统翻译但本机用不了（换到 macOS 26 以下）：按本机能力选，与设置页显示一致（M26 规则 6）
     let engine = match s.translate_engine.as_str() {
+        _ if cfg!(feature = "mas") => Engine::System,
         "openai" => Engine::OpenAi,
         _ if xpaste_platform::translate_supported() => Engine::System,
         _ => Engine::OpenAi,
@@ -62,7 +67,11 @@ pub fn cfg(s: &Settings) -> Cfg {
         base_url: s.translate_base_url.clone(),
         api_key: s.translate_api_key.clone(),
         model: s.translate_model.clone(),
-        lang: Lang::from_code(&s.translate_lang).unwrap_or(Lang::ZhHans),
+        lang: primary(s),
+        secondary: s.translate_secondary.as_deref().and_then(Lang::from_code),
+        strict: cfg!(feature = "mas"),
+        explicit: None,
+        seq: 0,
         from: None,
     }
 }
@@ -76,7 +85,50 @@ pub fn cfg_for(s: &Settings, engine: Option<Engine>) -> Cfg {
     }
 }
 
+fn primary(s: &Settings) -> Lang {
+    #[cfg(all(feature = "mas", target_os = "macos"))]
+    if s.translate_primary == "system" {
+        return xpaste_platform::system_locale()
+            .0
+            .iter()
+            .find_map(|s| Lang::from_locale(s))
+            .unwrap_or(Lang::En);
+    }
+    Lang::from_code(if cfg!(feature = "mas") {
+        &s.translate_primary
+    } else {
+        &s.translate_lang
+    })
+    .unwrap_or(Lang::ZhHans)
+}
+
 impl Cfg {
+    /// 每次请求只识别一次，缓存检查、增量和实际翻译共用同一结果。
+    pub fn resolve(&mut self, text: &str) -> Result<Lang, Fail> {
+        if text.chars().count() > MAX_CHARS {
+            return Err(Fail::TooLong);
+        }
+        if self.strict && self.from.is_none() {
+            self.from = xpaste_platform::translate_detect(text)
+                .as_deref()
+                .and_then(Lang::from_locale);
+        }
+        let target = if !self.strict && self.from.is_none() {
+            self.explicit
+                .unwrap_or_else(|| resolve_target(text, self.lang))
+        } else {
+            let primary = self.explicit.unwrap_or(self.lang);
+            let secondary = if self.explicit.is_none() {
+                self.secondary
+            } else {
+                None
+            };
+            resolve_direction(self.from, primary, secondary).map_err(Fail::Direction)?
+        };
+        self.explicit = Some(target);
+        Ok(target)
+    }
+
     /// 存库与增量里标注翻译方式的标签（M26 规则 16）。
     pub fn tag(&self) -> String {
         match self.engine {
@@ -86,11 +138,35 @@ impl Cfg {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct TranslationPair {
+    pub source: String,
+    pub target: String,
+    pub state: &'static str,
+}
+
+impl TranslationPair {
+    pub fn new(source: &str, target: &str, status: xpaste_platform::PackStatus) -> Self {
+        use xpaste_platform::PackStatus::*;
+        Self {
+            source: source.into(),
+            target: target.into(),
+            state: match status {
+                Installed => "ready",
+                Download => "download",
+                Unsupported => "unsupported",
+            },
+        }
+    }
+}
+
 /// `translate-delta` 的载荷（M26 规则 3、5）。
 /// 不派生 Debug：带着译文（日志不能出现剪切板内容）
 #[derive(Clone, Serialize)]
 pub struct Delta {
     pub id: Option<i64>,
+    pub seq: u64,
+    pub source: Option<&'static str>,
     pub lang: String,
     /// 翻译方式标签，见 `Cfg::tag`
     pub engine: String,
@@ -127,6 +203,7 @@ pub const HTML_HINT: &str = "这个地址返回的是网页，不是接口。接
 /// 失败原因：转成 `AppError` 给前端，`tag` 写日志。
 #[derive(Debug)]
 pub enum Fail {
+    Direction(DirectionError),
     Config,
     TooLong,
     Http(u16),
@@ -152,6 +229,7 @@ impl Fail {
     pub fn tag(&self) -> String {
         match self {
             Fail::Http(s) => format!("http={s}"),
+            Fail::Direction(_) => "direction".into(),
             Fail::Config => "config".into(),
             Fail::TooLong => "toolong".into(),
             Fail::Timeout => "timeout".into(),
@@ -173,6 +251,10 @@ impl From<Fail> for AppError {
     fn from(f: Fail) -> Self {
         let t = |s: &str| AppError::Translate(s.into());
         match f {
+            Fail::Direction(DirectionError::NeedSource) => t("请选择原文语言"),
+            Fail::Direction(DirectionError::NeedSecondary) => {
+                t("请选择不同的目标语言，可在设置中保存第二语言")
+            }
             Fail::Config => AppError::TranslateConfig,
             Fail::TooLong => t("内容太长，最多翻译 10000 字"),
             Fail::Http(s) => AppError::Translate(http_error(s)),
@@ -198,7 +280,7 @@ impl From<Fail> for AppError {
     }
 }
 
-/// 语言代码的显示名：五种界面语言用 `Lang::label`，其余用系统的本地化名，都认不出时用原代码（M26 规则 13）。
+/// 语言代码的显示名：内置语言用 `Lang::label`，其余用系统的本地化名，都认不出时用原代码（M26 规则 13）。
 pub fn lang_name(code: &str) -> String {
     Lang::from_code(code)
         .map(|l| l.label().to_string())
@@ -244,10 +326,14 @@ pub async fn exec_streamed(
     live: impl Fn() -> bool + Sync,
     emit: impl Fn(Delta) + Sync,
 ) -> Result<(Lang, String), Fail> {
+    let mut cfg = cfg.clone();
+    cfg.resolve(text)?;
     let tag = cfg.tag();
     let send = |l: Lang, text: String| {
         emit(Delta {
             id,
+            seq: cfg.seq,
+            source: cfg.from.map(Lang::code),
             lang: l.code().into(),
             engine: tag.clone(),
             text,
@@ -255,7 +341,7 @@ pub async fn exec_streamed(
     };
     let mut co = Coalescer::default();
     let mut lang = None;
-    let r = exec(cfg, text, timeouts, |l, d| {
+    let r = exec(&cfg, text, timeouts, |l, d| {
         if !live() {
             return false;
         }
@@ -295,10 +381,9 @@ pub async fn exec(
     if unconfigured(cfg) {
         return Err(Fail::Config);
     }
-    if text.chars().count() > MAX_CHARS {
-        return Err(Fail::TooLong);
-    }
-    let target = resolve_target(text, cfg.lang);
+    let mut resolved = cfg.clone();
+    let target = resolved.resolve(text)?;
+    let cfg = &resolved;
     let out = match cfg.engine {
         Engine::System => {
             let out = system(text, cfg.from, target).await?;
@@ -329,7 +414,13 @@ async fn system(text: &str, from: Option<Lang>, target: Lang) -> Result<String, 
     r.map_err(|e| match e {
         E::OsTooOld => Fail::Os,
         E::NotInstalled { source } => Fail::Pack { source, target },
-        E::Unsupported => Fail::Unsupported,
+        E::Unsupported => match from {
+            Some(lang) => Fail::Internal(AppError::TranslateUnsupported {
+                from: lang.code().into(),
+                to: target.code().into(),
+            }),
+            None => Fail::Unsupported,
+        },
         E::Timeout => Fail::Timeout,
         E::Failed => Fail::System,
     })
@@ -383,7 +474,7 @@ async fn openai(
     timeouts: Option<Timeouts>,
     on_delta: &mut (impl FnMut(Lang, &str) -> bool + Send),
 ) -> Result<String, Fail> {
-    let body = chat_body(cfg.model.trim(), target, text);
+    let body = chat_body(cfg.model.trim(), cfg.from, target, text);
     chat_stream(
         &cfg.base_url,
         &cfg.api_key,
@@ -541,6 +632,10 @@ pub(crate) mod tests {
             api_key: "k".into(),
             model: "m".into(),
             lang: Lang::ZhHans,
+            strict: false,
+            secondary: None,
+            explicit: None,
+            seq: 0,
             from: None,
         }
     }
@@ -755,15 +850,60 @@ pub(crate) mod tests {
 
     /// 缺语言包的提示同时点出两种语言，不写成“A→B”（M26 规则 13）。
     #[test]
+    fn translate_pair_states_and_manual_source() {
+        use xpaste_platform::PackStatus::*;
+        for (status, expected) in [
+            (Installed, "ready"),
+            (Download, "download"),
+            (Unsupported, "unsupported"),
+        ] {
+            let pair = TranslationPair::new("fr", "en", status);
+            assert_eq!(pair.state, expected);
+            assert_eq!((pair.source.as_str(), pair.target.as_str()), ("fr", "en"));
+        }
+        let mut cfg = openai("");
+        cfg.strict = true;
+        cfg.lang = Lang::En;
+        cfg.secondary = Some(Lang::Fr);
+        for src in [Lang::Fr, Lang::Es, Lang::Pt, Lang::En] {
+            cfg.explicit = None;
+            cfg.from = Some(src);
+            assert_eq!(
+                cfg.resolve("Hola").unwrap(),
+                if src == Lang::En { Lang::Fr } else { Lang::En }
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn translate_local_recognizer_does_not_assume_english() {
+        let mut cfg = openai("");
+        cfg.strict = true;
+        cfg.lang = Lang::En;
+        assert_eq!(
+            cfg.resolve("Bonjour, comment allez-vous aujourd’hui ?")
+                .unwrap(),
+            Lang::En
+        );
+        assert_eq!(cfg.from, Some(Lang::Fr));
+        cfg.from = None;
+        assert!(matches!(
+            cfg.resolve("123"),
+            Err(Fail::Direction(DirectionError::NeedSource))
+        ));
+    }
+
+    #[test]
     fn pack_message_names_both_languages() {
         let e = AppError::from(Fail::Pack {
             source: "en".into(),
             target: Lang::ZhHans,
         });
         assert_eq!(e.to_string(), "系统翻译还没有English和简体中文的语言包");
-        // 不在五种之内的语言：系统本地化名，macOS 以外退回原代码
+        // 不在内置列表的语言：系统本地化名，macOS 以外退回原代码
         let e = AppError::from(Fail::Pack {
-            source: "fr".into(),
+            source: "pl".into(),
             target: Lang::Ja,
         });
         let msg = e.to_string();
@@ -771,6 +911,6 @@ pub(crate) mod tests {
             msg.starts_with("系统翻译还没有") && msg.ends_with("和日本語的语言包"),
             "{msg}"
         );
-        assert!(!cfg!(windows) || msg.contains("fr"));
+        assert!(!cfg!(windows) || msg.contains("pl"));
     }
 }

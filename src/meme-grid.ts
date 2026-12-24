@@ -1,7 +1,7 @@
 // 面板“表情包”分类：网格里按格移动、排序、格子与右侧预览的 HTML。纯函数，不碰 DOM。
 import type { TaskView } from './api/meme';
 import type { RecordSummary } from './api/types';
-import { esc, fmtInt, rel } from './format.ts';
+import { esc, formatCount, rel } from './format.ts';
 
 export type Arrow = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
 
@@ -109,7 +109,7 @@ export const memeMeta = (r: RecordSummary, w: number, h: number): string => {
 export const previewHTML = (r: RecordSummary, o: { nameHTML: string; src: string | null; w: number; h: number; verb: string; mod: string; now?: number }): string =>
   `<div class="mpv"><div class="mbig">${o.src ? `<img src="${esc(o.src)}" alt="${esc(r.meme!.name)}">` : ''}</div>`
   + `<h3 class="mnm">${o.nameHTML}</h3>`
-  + `<p class="mmt">${esc(memeMeta(r, o.w, o.h))}<br>${r.uses ? `用过 ${fmtInt(r.uses)} 次 · ` : ''}${rel(r.copiedAt, o.now)}</p>`
+  + `<p class="mmt">${esc(memeMeta(r, o.w, o.h))}<br>${r.uses ? `${formatCount('used', r.uses)} · ` : ''}${rel(r.copiedAt, o.now)}</p>`
   + `<div class="macts"><button class="btn" type="button" data-mact="edit">接着改<kbd>${o.mod} E</kbd></button>`
   + `<button class="btn" type="button" data-mact="del">删除</button>`
   + `<button class="btn primary" type="button" data-mact="paste"><span data-verb>${o.verb}</span><kbd>Enter</kbd></button></div></div>`;

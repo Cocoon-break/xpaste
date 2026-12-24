@@ -458,13 +458,10 @@ mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; pa
 /* 图中文字：默认收起，开合不加动效；操作在展开内容的右上角 */
 .ocr-block { position: relative; margin-top: 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--glass-2); }
 .ocr-block summary { padding: 9px 14px; font-size: 13px; line-height: 26px; cursor: pointer; border-radius: 9px; }
-.ocr-block[open] summary { padding-right: 104px; }
 .ocr-block summary:focus-visible { outline-offset: -2px; }
 .ocr-block .muted { margin-left: 4px; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.ocr-actions { position: absolute; top: 9px; right: 10px; display: flex; gap: 6px; }
+.ocr-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 10px; }
 .ocr-text { margin: 0; padding: 0 14px 12px; font: 12.5px/1.7 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
-/* 有文字时右上角多一个“翻译”（M26 规则 2） */
-.ocr-block[open]:has([data-ocr="translate"]) summary { padding-right: 150px; }
 /* 译文：容器与标题行同图中文字，默认展开、不可折叠；逐段追加不加动效（M26 规则 3） */
 .tr-block { margin-top: 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--glass-2); }
 /* 标题行带翻译方式、按钮多了“换用…”（M26 规则 16）：放不下时按钮整组换到下一行，靠右 */
@@ -690,6 +687,7 @@ dialog > form { display: contents; }
 .suffix input { padding-right: 34px; font-variant-numeric: tabular-nums; }
 .line .suffix { flex: none; width: 96px; }
 .line select { flex: none; width: 112px; }
+#ocrLanguage { width: auto; max-width: 50%; }
 .switches { display: grid; border-top: 1px solid var(--line); }
 .switch { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .switch b, .line b { display: block; font-weight: 500; font-size: 13px; }
@@ -1099,8 +1097,36 @@ dialog > form { display: contents; }
 
 /* 英文标签比中文长。让面板在紧凑模式也不因聚焦末项而整页横移。 */
 :lang(en):root #settings { width: min(680px, calc(100% - 32px)); }
-:lang(en):root .st-tabs { gap: 1px; overflow-x: auto; scrollbar-width: none; }
+:lang(en):root .st-tabs { gap: 1px; flex-wrap: wrap; }
 :lang(en):root .st-tabs [role="tab"] { flex: none; padding: 0 7px; font-size: 12px; }
 :lang(en):root .st-panes { grid-template-columns: minmax(0, 1fr); }
 :lang(en):root .statusbar { gap: 10px; font-size: 11px; }
 :lang(en):root .tab { padding-inline: 8px; }
+
+/* 英文分类和设置标签可以折行。原来的滑块只计算横坐标，折行时让选中标记跟随按钮。 */
+:lang(en):root .st-ind { display: none; }
+:lang(en):root .st-tabs [aria-selected="true"] { box-shadow: inset 0 -2px var(--beam); }
+:lang(en):root .st-panes > .dlg-body { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+:lang(en):root .pro-feat .t small { white-space: normal; flex-wrap: wrap; }
+:lang(en):root #settings .line { flex-wrap: wrap; row-gap: 6px; }
+:lang(en):root #settings .line > span:first-child { flex: 1 1 min-content; }
+:lang(en):root .tabs { width: auto; }
+:lang(en):root .tabs-base { flex-wrap: wrap; min-width: 0; }
+:lang(en):root .tabs-over { display: none; }
+:lang(en):root .tab[aria-pressed="true"] { color: var(--fg); background: var(--seg-on); box-shadow: var(--seg-ring); }
+:lang(en):root .tab:focus-visible { outline-offset: -2px; }
+
+/* 菜单按最长操作名和快捷键一起测量，矮窗口内允许键盘聚焦滚动。 */
+:lang(en):root .menu {
+  width: max-content; max-width: calc(100% - 16px); max-height: calc(100% - 16px);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+:lang(en):root .menu button { min-height: 34px; height: auto; padding-block: 5px; }
+:lang(en):root .menu button kbd { flex: none; white-space: nowrap; }
+:lang(en):root #moreMenu { max-height: calc(100% - 54px); }
+
+/* 精简模式同时显示分类和来源时，给搜索输入保留空间。 */
+:lang(en):root[data-style="compact"] .q-chip:not([hidden]) ~ :is(.q-app, .q-sug):not([hidden]) {
+  flex-shrink: 1; max-width: 35%;
+}
+:lang(en):root[data-style="compact"] .search input { flex-basis: 4ch; }

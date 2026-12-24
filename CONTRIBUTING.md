@@ -191,3 +191,9 @@ cargo install cargo-xwin        # MSVC 运行库与 Windows SDK（首次运行�
   1. 把代码签名证书导入“当前用户 → 个人”证书存储。
   2. 在 `src-tauri/tauri.windows.conf.json` 的 `bundle.windows` 下加三项：`certificateThumbprint`（证书指纹）、`digestAlgorithm: "sha256"`、`timestampUrl`（证书颁发机构提供的时间戳服务地址）。
   3. 运行 `make release`。
+
+## 提交前的公开范围检查
+
+本仓库只接收可公开的代码与文档。首次检出后在根目录运行 `python3 scripts/public_check.py install`。该命令为本地仓库安装暂存区、提交说明和推送历史检查，不会覆盖其他钩子。已有自定义钩子时，在对应钩子中调用 `python3 scripts/public_check.py <钩子名> "$@"`，推送钩子还需传入原始标准输入。
+
+提交前按 [公开仓库提交约定](AGENTS.md) 检查差异与作者信息。命中规则时先在本机检查对应提交，不要把原文复制进公开日志或问题单。规则只覆盖常见路径和文字特征，截图、二进制内容及业务细节仍需人工复核。PR 检查是补充措施，推送到公开分支后内容已经公开。

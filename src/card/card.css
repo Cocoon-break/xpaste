@@ -32,7 +32,7 @@ kbd {
   user-select: text; -webkit-user-select: text; cursor: text;
 }
 /* 标题行右侧“对照原文 / 收起”（M26 规则 19） */
-.card .c-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 8px 0 14px; }
+.card .c-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 8px 0 14px; }
 .card .c-head .c-title { flex: 1; min-width: 0; padding: 0; }
 .card .c-head button {
   flex: none; height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent;

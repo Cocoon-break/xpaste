@@ -235,3 +235,46 @@ fn ocr_child_rejects_bad_input() {
         xpaste_platform::ocr_child(&args("text", "abc"), &mut &b"x"[..], &mut Vec::new()).is_err()
     );
 }
+
+#[test]
+fn recognition_order_uses_only_supported_codes_once() {
+    let list = |codes: &[&str]| codes.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let supported = list(&["zh-Hans", "zh-Hant", "en-US", "ko-KR", "en-US", "de-DE"]);
+    let order = |p, prefs: &[&str]| xpaste_platform::recognition_order(p, &list(prefs), &supported);
+    assert_eq!(
+        order("auto", &["en-GB", "zh_TW", "en-US"]),
+        ["en-US", "zh-Hant", "zh-Hans"]
+    );
+    assert_eq!(
+        order("auto", &["zh-Hans-HK", "zh-HK", "zh-CN"]),
+        ["zh-Hans", "zh-Hant", "en-US"]
+    );
+    assert_eq!(
+        order("ko", &["en"]),
+        ["ko-KR", "en-US", "zh-Hans", "zh-Hant"]
+    );
+    assert_eq!(
+        order("ja", &["zh-Hant-TW"]),
+        ["zh-Hant", "en-US", "zh-Hans"]
+    );
+    assert!(xpaste_platform::recognition_order("auto", &list(&["en"]), &[]).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn child_rejects_non_allowlisted_language() {
+    let args = ["text", "2000", "--other"].map(String::from);
+    assert!(xpaste_platform::ocr_child(&args, &mut &b"x"[..], &mut Vec::new()).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn english_first_keeps_mixed_chinese_text_and_lines() {
+    let languages = xpaste_platform::OcrLanguages::new("en");
+    let png = fixture("ocr-zh.png");
+    let text = languages.text(&png, 2000).unwrap().unwrap().text;
+    assert!(text.contains("预算") && text.contains("Budget"), "{text}");
+    let rows = languages.lines(&png, 2000).unwrap().unwrap();
+    assert!(rows.iter().any(|line| line.text.contains("预算")));
+    assert!(rows.iter().any(|line| line.text.contains("Budget")));
+}

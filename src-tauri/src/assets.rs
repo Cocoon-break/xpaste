@@ -127,6 +127,7 @@ mod tests {
             translation: None,
             translation_lang: None,
             translation_engine: None,
+            translation_source: None,
             qr: vec![],
         };
         let src = |s| detail_dto(d(s)).video.unwrap().src;

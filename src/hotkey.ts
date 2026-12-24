@@ -5,7 +5,7 @@ import type { PlatformInfo } from './api/types';
 /** mod = Tauri 的 CommandOrControl（macOS ⌘、Windows Ctrl）；ctrl = 字面的 Control 键（macOS ⌃，Windows 上与 Ctrl 相同） */
 export type Hotkey = { mod: boolean; ctrl: boolean; alt: boolean; shift: boolean; key: string };
 /** 录制时用到的按键事件字段（ctrl / meta 分开：macOS 上 ⌃ 与 ⌘ 是两个键） */
-export type ModEv = { key: string; code: string; ctrl: boolean; meta: boolean; alt: boolean; shift: boolean };
+export type ModEv = { keyCode?: number; isComposing?: boolean; repeat?: boolean; altGraph?: boolean; key: string; code: string; ctrl: boolean; meta: boolean; alt: boolean; shift: boolean };
 
 const MOD = ['commandorcontrol', 'cmdorctrl', 'command', 'cmd', 'super'];
 const CTRL = ['control', 'ctrl'];
@@ -37,7 +37,7 @@ export function isDoubleTap(s: string): boolean {
   return DOUBLE.test(s);
 }
 
-export function hotkeyLabel(s: string, os: PlatformInfo['os']): string {
+export function hotkeyLabel(s: string, os: PlatformInfo['os'], layout: Record<string, string> = {}): string {
   const d = DOUBLE.exec(s);
   if (d) {
     const k = TAP_LABEL[d[1].toLowerCase()][os === 'macos' ? 0 : 1];
@@ -45,7 +45,7 @@ export function hotkeyLabel(s: string, os: PlatformInfo['os']): string {
   }
   const h = parseHotkey(s), mac = os === 'macos';
   // Windows 上 Control 与 CommandOrControl 是同一个键，只显示一次
-  return [h.mod && (mac ? '⌘' : 'Ctrl'), h.ctrl && (mac ? '⌃' : !h.mod && 'Ctrl'), h.alt && (mac ? '⌥' : 'Alt'), h.shift && 'Shift', KEY_LABEL[h.key] ?? h.key]
+  return [h.mod && (mac ? '⌘' : 'Ctrl'), h.ctrl && (mac ? '⌃' : !h.mod && 'Ctrl'), h.alt && (mac ? '⌥' : 'Alt'), h.shift && 'Shift', KEY_LABEL[h.key] ?? layout[h.key] ?? h.key]
     .filter(Boolean)
     .join(' + ');
 }
@@ -63,10 +63,27 @@ export function keyFromEvent(e: { key: string; code: string }): string | null {
   return m ? (m[1] ?? m[2] ?? m[3]) : CODE_KEY[e.code] ?? null;
 }
 
+export function skipRecording(e: Pick<ModEv, 'key' | 'isComposing' | 'repeat' | 'keyCode' | 'altGraph'>): boolean {
+  return !!(e.repeat || e.isComposing || e.altGraph || e.keyCode === 229 || e.key === 'Process');
+}
+
+// WebView2 的 keyCode 与 RegisterHotKey 使用的 VK 一致。法语 M 在美式分号位置，不能按 code 存。
+const OEM: Record<number, string> = {
+  186: ';', 187: '=', 188: ',', 189: '-', 190: '.', 191: '/', 192: '`',
+  219: '[', 220: '\\', 221: ']', 222: "'",
+};
+function windowsKey(e: ModEv): string | null {
+  const vk = e.keyCode!;
+  if ((vk >= 65 && vk <= 90) || (vk >= 48 && vk <= 57)) return String.fromCharCode(vk);
+  if (OEM[vk]) return OEM[vk];
+  return /^(Space|Arrow|F\d)/.test(e.code) ? keyFromEvent(e) : null;
+}
+
 /** 必须带 ⌘ / Ctrl、⌃ 或 Alt，且主键是字母、数字、符号、空格、方向键或 F1–F20，否则不算一个可用的全局快捷键。
  *  macOS：⌘ → CommandOrControl，⌃ → Control（两个键，不能混）；Windows：Ctrl → CommandOrControl，Win 键不参与。 */
 export function hotkeyFromEvent(e: ModEv, os: PlatformInfo['os']): string | null {
-  const key = keyFromEvent(e);
+  if (skipRecording(e)) return null;
+  const key = os === 'windows' && e.keyCode ? windowsKey(e) : keyFromEvent(e);
   const mac = os === 'macos';
   const mod = mac ? e.meta : e.ctrl, ctrl = mac && e.ctrl;
   return (mod || ctrl || e.alt) && key ? hotkeyString({ mod, ctrl, alt: e.alt, shift: e.shift, key }) : null;

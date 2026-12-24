@@ -20,6 +20,7 @@ pub struct PlatformInfo {
     pub material: &'static str,
     /// macOS 主版本号；Windows 为 `None`。设置页据此禁用“录制麦克风”（macOS 15 起，M24）
     pub macos_major: Option<u32>,
+    pub ocr_languages: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -63,6 +64,7 @@ pub fn bootstrap_inner(state: &AppState) -> Result<Bootstrap, AppError> {
             os: xpaste_platform::OS,
             material: crate::panel::material(),
             macos_major: xpaste_platform::macos_version(),
+            ocr_languages: xpaste_platform::ocr_languages(),
         },
         records,
         first_run,
@@ -203,6 +205,32 @@ pub fn changed_fields(old: &Settings, new: &Settings) -> Vec<&'static str> {
         ),
         ("translateModel", old.translate_model != new.translate_model),
         ("translateLang", old.translate_lang != new.translate_lang),
+        (
+            "translatePrimary",
+            old.translate_primary != new.translate_primary,
+        ),
+        (
+            "translateSecondary",
+            old.translate_secondary != new.translate_secondary,
+        ),
+        ("ocrLanguage", old.ocr_language != new.ocr_language),
+        ("pinyinMode", old.pinyin_mode != new.pinyin_mode),
+        (
+            "searchMatchCase",
+            old.search_match_case != new.search_match_case,
+        ),
+        (
+            "searchFoldAccents",
+            old.search_fold_accents != new.search_fold_accents,
+        ),
+        (
+            "expansionMatchCase",
+            old.expansion_match_case != new.expansion_match_case,
+        ),
+        (
+            "snippetDateFormat",
+            old.snippet_date_format != new.snippet_date_format,
+        ),
         (
             "translateHotkey",
             old.translate_hotkey != new.translate_hotkey,
@@ -759,6 +787,38 @@ mod tests {
         let state = AppState::for_test();
         state.paused.store(true, Ordering::SeqCst);
         assert!(bootstrap_inner(&state).unwrap().paused);
+    }
+
+    #[test]
+    fn settings_locale_fields_survive_save() {
+        let state = AppState::for_test();
+        let settings = Settings {
+            translate_primary: "ja".into(),
+            translate_secondary: Some("en".into()),
+            ocr_language: "ko".into(),
+            pinyin_mode: "off".into(),
+            search_match_case: true,
+            search_fold_accents: true,
+            expansion_match_case: false,
+            snippet_date_format: "system".into(),
+            ..Settings::default()
+        };
+        let keys = changed_fields(&Settings::default(), &settings);
+        assert_eq!(
+            keys,
+            [
+                "translatePrimary",
+                "translateSecondary",
+                "ocrLanguage",
+                "pinyinMode",
+                "searchMatchCase",
+                "searchFoldAccents",
+                "expansionMatchCase",
+                "snippetDateFormat"
+            ]
+        );
+        save_settings_inner(&state, settings.clone()).unwrap();
+        assert_eq!(state.store().load_settings(), settings);
     }
 
     #[test]

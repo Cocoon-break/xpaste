@@ -37,5 +37,21 @@ export const insertAt = (text: string, start: number, end: number, token: string
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** 占位符按钮下的说明，带当天日期和当时时间作例子。 */
-export const phHelp = (d: Date): string =>
+export const phHelp = (d: Date, system = false): string => system
+  ? '{cursor} · {clipboard} · {date} · {time} — ' + '日期和时间按系统格式插入'
+  :
   `{cursor} 粘贴后光标停在这里，{clipboard} 换成当时剪切板里的文字，{date}、{time} 换成当天日期（${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}）和当时时间（${pad(d.getHours())}:${pad(d.getMinutes())}）；别的花括号原样保留`;
+
+
+/** 与 SQLite NOCASE 及 Rust eq_ignore_ascii_case 一致，保留冲突关键词的原文。 */
+export function expansionConflicts(items: { kw: string | null; auto: boolean }[]): string[] {
+  const groups = new Map<string, string[]>();
+  for (const { kw, auto } of items) {
+    if (!auto || !kw) continue;
+    const key = kw.replace(/[A-Z]/g, c => c.toLowerCase());
+    const group = groups.get(key) ?? [];
+    group.push(kw);
+    groups.set(key, group);
+  }
+  return [...groups.values()].filter(group => group.length > 1).flat();
+}
