@@ -370,6 +370,8 @@ export type SplitPlan = { w: number; h: number; bands: [number, number][] };
 export type LRect = { x: number; y: number; w: number; h: number };
 /** `shot-begin` 的载荷，对应 `shot::BeginPayload`。 */
 export type BeginPayload = {
+  pixels: [number, number];
+  native: boolean;
   index: number;
   generation: number;
   /** 与该屏相交的窗口，由前到后 */

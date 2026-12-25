@@ -4,7 +4,7 @@ import './shot.css';
 // 拼音原样上屏去掉分隔空格（文字标注、卡片原文框，见 ime.ts）
 import '../ime';
 import {
-  onShotBegin, onShotClaim, onShotEnd, onShotTranslateDelta, recStart, shotAlive, shotCancel, shotClaim, shotCopyText, shotEditCard, shotEditClip, shotEngines,
+  onShotBegin, onShotClaim, onShotEnd, onShotTranslateDelta, recStart, shotAlive, shotCancel, shotClaim, shotCopyText, shotDismiss, shotEditCard, shotEditClip, shotEngines,
   shotFinish, shotFrame, shotLongStart, shotQr, shotReady, shotTranslateAgain, shotTyping, type BeginPayload, type ShotAction, type ShotClip, type ShotOutcome,
 } from '../api/shot';
 import { copyTextPlain, openUrl } from '../api/commands';
@@ -15,6 +15,7 @@ import { cardInner, type CardState } from '../card/view';
 import { otherEngine, staleDelta, type Engine } from '../translate';
 import { badgePos, hit, loupePos, norm, outputSize, placeBar, placeCard, resize, type Handle, type Rect } from './geom';
 import { COLORS, drawObj, FONT, nextStep, type Obj, type Tool } from './ink';
+import { cropPixels, loupeTile, type PixelRect, type Size } from './pixels';
 import { shotKey } from './keys';
 
 // 遮罩页出错时整个截图会静默失败：报错写进日志（只记消息，不含截图内容）
@@ -106,7 +107,16 @@ const S = {
   recScale: 1, fps: 30,
 };
 let W = innerWidth, H = innerHeight, tc = '#FFB84D';
-let pix: HTMLCanvasElement | null = null; // 马赛克底图，第一次用马赛克时生成
+let native = false, pixels: Size = [0, 0];
+let tile: { x: number; y: number; canvas: HTMLCanvasElement } | null = null;
+let tilePending = false;
+type Mosaic = {
+  key: string; rect: PixelRect; size: Size; ready: Promise<boolean>;
+  finish: (ok: boolean) => void; canvas?: HTMLCanvasElement;
+};
+let mosaic: Mosaic | null = null, fetching: Mosaic | null = null;
+const small = mk(0, 0);
+let loadingGen = 0, endedThrough = 0, inkRevision = 0;
 let thumbUrl = '', toastT = 0, endT = 0, cdT = 0;
 /** 本屏已调用 shot_ready 的代数：只有已上屏的屏发心跳 */
 let readyGen = 0;
@@ -137,59 +147,72 @@ addEventListener('xpaste-language-changed', () => {
 ov.appendChild(card);
 const cardBody = () => card.querySelector<HTMLElement>('.c-body');
 
-/* —— 开始：画冻结帧，画完才让后端上屏 —— */
+async function readRegion(gen: number, rect: PixelRect, size: Size) {
+  const f = await shotFrame(gen, size, rect);
+  if (!live(gen)) throw new Error('截图已结束');
+  return new ImageData(f.rgba, f.w, f.h);
+}
+
 async function begin(p: BeginPayload) {
   // 推送与主动拉取都会到；代数单调递增，迟到的旧载荷也不能拿旧帧重开
-  if (p.generation <= S.gen) return;
+  if (p.generation <= Math.max(S.gen, endedThrough)) return;
   const gen = (S.gen = p.generation);
   const t0 = performance.now();
-  const f = await shotFrame();
-  if (gen !== S.gen) return;
-  const t1 = performance.now();
-  for (const c of [frozen, ink]) { c.width = f.w; c.height = f.h; }
-  frozen.getContext('2d')!.putImageData(new ImageData(f.rgba, f.w, f.h), 0, 0);
-  const t2 = performance.now();
-  pix = null;
+  // 旧会话可能在淡出或等待像素，不能让旧画面重新上屏。
+  release();
+  qrInvalidate();
+  loadingGen = gen;
+  S.index = p.index;
+  S.locked = false;
+  const [w, h] = p.pixels;
+  native = p.native;
+  pixels = p.pixels;
+  // 原生底图在事件发出前已装好。Windows 和原生安装失败时仍先画完冻结图再上屏。
+  if (!native) {
+    const f = await shotFrame(gen, pixels);
+    if (gen !== loadingGen) return;
+    frozen.width = w;
+    frozen.height = h;
+    frozen.getContext('2d')!.putImageData(new ImageData(f.rgba, w, h), 0, 0);
+  }
+  loadingGen = 0;
+  const prepared = performance.now();
   W = innerWidth; H = innerHeight;
   // 缩放系数以帧与窗口的实际尺寸为准（窗口摆位与显示器缩放不一致时，坐标仍能对上冻结帧）
   let scale = p.scale;
-  if (W > 0 && Math.abs(f.w / W - p.scale) > 0.01) {
-    scale = f.w / W;
-    void info(`shot 屏 ${p.index} 缩放不一致：载荷 ${p.scale}，帧 ${f.w}×${f.h} / 窗口 ${W}×${H}`);
+  if (W > 0 && Math.abs(w / W - p.scale) > 0.01) {
+    scale = w / W;
+    void info(`shot 屏 ${p.index} 缩放不一致：载荷 ${p.scale}，帧 ${w}×${h} / 窗口 ${W}×${H}`);
   }
   Object.assign(S, {
-    index: p.index, scale, saveCopy: p.saveCopy, mode: p.mode, edit: p.edit, clip: null, sys: p.systemAudio, mic: p.microphone, recScale: p.recScale, fps: p.recFps, locked: false, rects: p.rects, phase: 'idle', here: !!p.cursor, sel: null, drag: null,
+    scale, saveCopy: p.saveCopy, mode: p.mode, edit: p.edit, clip: null, sys: p.systemAudio, mic: p.microphone, recScale: p.recScale, fps: p.recFps, rects: p.rects, phase: 'idle', here: !!p.cursor, sel: null, drag: null,
     tool: null, color: 0, size: 1, objs: [], redo: [], cur: null, editing: null,
     mx: p.cursor?.[0] ?? 0, my: p.cursor?.[1] ?? 0,
   });
   S.snap = S.here ? hit(S.rects, S.mx, S.my, W, H) : null;
-  clearTimeout(toastT); clearTimeout(endT); clearTimeout(cdT);
-  count.hidden = true;
-  if (thumbUrl) URL.revokeObjectURL(thumbUrl);
-  thumbUrl = '';
   toastEl.setAttribute('data-instant', ''); toastEl.dataset.open = 'false'; void toastEl.offsetWidth; toastEl.removeAttribute('data-instant');
   document.querySelectorAll('.txt').forEach((el) => el.remove());
   tr = null;
   card.hidden = true;
-  ic.clearRect(0, 0, ink.width, ink.height);
   ov.dataset.mode = p.mode;
   ov.hidden = false;
   ov.classList.remove('out');
   tc = getComputedStyle(ov).getPropertyValue('--tc').trim() || tc;
-  buildBar();
   hintKey = null;
   paintHint();
   restart(hint, 'hintbar');
   setCursor();
   update();
   restart(ov, 'in');
-  setTimeout(() => ov.classList.remove('in'), 120);
+  setTimeout(() => { if (S.gen === gen) ov.classList.remove('in'); }, 120);
   readyGen = gen;
-  const t3 = performance.now();
-  await shotReady(gen);
-  // 分段耗时：后端的“上屏”慢时据此看卡在取帧、画帧、页面其余准备还是就绪往返（M23 规则 12）
-  const ms = (a: number, b: number) => Math.round(b - a);
-  void info(`shot 屏 ${p.index} 页面 取帧 ${ms(t0, t1)}ms 画帧 ${ms(t1, t2)}ms 准备 ${ms(t2, t3)}ms 就绪 ${ms(t3, performance.now())}ms`);
+  const ready = performance.now();
+  if (!await shotReady(gen)) {
+    if (gen === S.gen) release();
+    return;
+  }
+  if ('__TAURI_INTERNALS__' in window) void info(`shot 屏 ${p.index} 原生 ${native} 底图 ${Math.round(prepared - t0)}ms 准备 ${Math.round(ready - prepared)}ms 就绪 ${Math.round(performance.now() - ready)}ms`);
+  if (!live(gen)) return;
   // 卡片要读文件头，上屏之后再取，不拖慢上屏
   if (p.mode !== 'edit') return;
   const clip = await shotEditCard(gen).catch(() => null);
@@ -210,26 +233,50 @@ function paintHint() {
     + '<span><b>单击</b>选中窗口</span><span><b>拖动</b>框选</span><span><kbd>F</kbd>全屏</span><span><kbd>Esc</kbd>退出</span>' + more;
 }
 
-/** 退出截图：遮罩淡出后后端隐藏全部遮罩。 */
+/** 等本屏淡出后再撤原生底图，过期动画不影响下一次截图。 */
+async function fadeOverlay(gen: number, peer = false) {
+  ov.classList.add('out');
+  await Promise.allSettled(ov.getAnimations().map(a => a.finished));
+  if (gen !== S.gen || S.phase !== 'done') return;
+  ov.hidden = true;
+  if (native) void shotDismiss(gen).catch(() => logError('截图底图撤下失败'));
+  if (peer) release();
+}
+
 function closeOverlay() {
   if (S.phase === 'off') return;
+  const gen = S.gen;
   S.phase = 'off';
   S.editing?.el.remove();
   S.editing = null;
-  ov.classList.add('out');
-  // 后端 end 只隐藏窗口：告诉其他屏一起淡出并放掉像素
-  const gen = S.gen;
-  void shotClaim({ generation: gen, index: S.index, state: 'done' });
-  endT = window.setTimeout(() => { release(); void shotCancel(gen); }, reduced.matches ? 0 : 160);
+  void shotCancel(gen).catch(() => logError('退出截图失败')).finally(() => { if (gen === S.gen) release(); });
+}
+
+function watchOutput(gen: number, slow = false) {
+  return window.setTimeout(() => {
+    if (live(gen) && S.phase === 'busy') {
+      void logError('截图输出超时');
+      closeOverlay();
+    }
+  }, slow ? 120_000 : 30_000);
 }
 
 /** 遮罩隐藏后留着复用：放掉冻结帧、标注与马赛克底图的像素（5K 屏每张一百多 MB），用户的屏幕画面不留在内存里。 */
 function release() {
   S.phase = 'off';
+  S.drag = null;
+  loadingGen = readyGen = 0;
+  clearTimeout(toastT); clearTimeout(endT);
+  ov.hidden = true;
+  toastEl.dataset.open = 'false';
+  tile = null;
+  tilePending = false;
+  mosaic?.finish(false);
+  fetching = mosaic = null;
+  small.width = small.height = 0;
   clearTimeout(cdT);
   count.hidden = true;
   for (const c of [frozen, ink]) { c.width = 0; c.height = 0; }
-  pix = null;
   S.clip = null;
   clipEl.replaceChildren();
   lc.clearRect(0, 0, 122, 122);
@@ -282,9 +329,34 @@ function update() {
 
 function drawLoupe(rect: Rect | null) {
   const r = S.scale, N = 15, Z = 122 / N;
+  let source = frozen, x = (S.mx - N / 2) * r, y = (S.my - N / 2) * r;
+  if (native) {
+    // 同时最多一个小块请求。等待期间鼠标移动时只追最新位置，不能显示旧位置的像素。
+    if (!tile || tile.x > Math.max(0, x) || tile.y > Math.max(0, y)
+      || tile.x + tile.canvas.width < Math.min(pixels[0], x + N * r)
+      || tile.y + tile.canvas.height < Math.min(pixels[1], y + N * r)) {
+      loupe.hidden = true;
+      if (tilePending) return;
+      tilePending = true;
+      const gen = S.gen, region = loupeTile(S.mx, S.my, r, pixels);
+      const [tx, ty, w, h] = region;
+      void readRegion(gen, region, [w, h]).then(data => {
+        if (!live(gen)) return;
+        const canvas = mk(w, h);
+        canvas.getContext('2d')!.putImageData(data, 0, 0);
+        tile = { x: tx, y: ty, canvas };
+        tilePending = false;
+        update();
+      }).catch(() => { if (live(gen)) tilePending = false; });
+      return;
+    }
+    source = tile.canvas;
+    x -= tile.x;
+    y -= tile.y;
+  }
   lc.imageSmoothingEnabled = false;
   lc.fillStyle = '#000'; lc.fillRect(0, 0, 122, 122);
-  lc.drawImage(frozen, (S.mx - N / 2) * r, (S.my - N / 2) * r, N * r, N * r, 0, 0, 122, 122);
+  lc.drawImage(source, x, y, N * r, N * r, 0, 0, 122, 122);
   lc.strokeStyle = 'rgba(255,255,255,.08)'; lc.lineWidth = 1;
   for (let i = 1; i < N; i++) { lc.beginPath(); lc.moveTo(i * Z, 0); lc.lineTo(i * Z, 122); lc.moveTo(0, i * Z); lc.lineTo(122, i * Z); lc.stroke(); }
   lc.strokeStyle = tc; lc.lineWidth = 1.5;
@@ -316,20 +388,21 @@ clipEl.addEventListener('click', () => void useClip());
 async function useClip() {
   if (S.phase !== 'idle' || S.locked || !S.clip) return;
   const gen = S.gen;
-  S.phase = 'done';
-  ov.classList.add('out');
-  void shotClaim({ generation: gen, index: S.index, state: 'done' });
+  S.phase = 'busy';
+  void shotClaim({ generation: gen, index: S.index, state: 'busy' });
+  const timer = watchOutput(gen);
   try {
     await shotEditClip(gen);
   } catch (e) {
     if (!live(gen)) return;
     ov.classList.remove('out');
     S.phase = 'idle';
+    void shotClaim({ generation: gen, index: S.index, state: 'selected' });
     update();
     toast((e as AppError)?.message || '改字没有打开', { icon: 'close', danger: true });
     toastT = window.setTimeout(() => (toastEl.dataset.open = 'false'), 2800);
     return;
-  }
+  } finally { clearTimeout(timer); }
   if (live(gen)) release();
 }
 
@@ -418,6 +491,7 @@ function place(): boolean {
 /** 进入选区后。`animate`：鼠标触发时工具栏浮入，键盘触发（F）即时出现（M20 原则 2）。 */
 function enterSelected(animate: boolean) {
   S.phase = 'selected';
+  buildBar();
   qrArm();
   update();
   tb.classList.remove('pop-in');
@@ -479,7 +553,7 @@ ov.addEventListener('pointerdown', (e) => {
 });
 
 ov.addEventListener('pointermove', (e) => {
-  if (S.phase === 'off') return;
+  if (S.phase !== 'idle' && S.phase !== 'selected') return;
   const x = e.clientX, y = e.clientY, d = S.drag;
   Object.assign(S, { mx: x, my: y, here: true });
   if (!d) {
@@ -565,7 +639,6 @@ function startDraw(x: number, y: number, shift: boolean) {
   S.cur = t === 'pen' || t === 'mosaic'
     ? { t, color, size, pts: [[x, y]] }
     : { t, color, size, x0: x, y0: y, x1: x, y1: y, shift };
-  if (t === 'mosaic' && !pix) pix = mosaicBase();
   S.drag = { k: 'draw' };
   renderInk();
 }
@@ -587,26 +660,95 @@ function finishDraw() {
   if (keep) { S.objs.push(o); S.redo = []; qrArm(); }
   renderInk(); syncBar();
 }
-/** 马赛克底图：冻结帧缩小 10 × 缩放系数倍再不平滑地放大，块为 10 逻辑像素。 */
-function mosaicBase() {
-  const B = 10 * S.scale, w = frozen.width, h = frozen.height;
-  const small = mk(Math.ceil(w / B), Math.ceil(h / B));
-  small.getContext('2d')!.drawImage(frozen, 0, 0, small.width, small.height);
-  const out = mk(w, h), c = out.getContext('2d')!;
-  c.imageSmoothingEnabled = false;
-  c.drawImage(small, 0, 0, w, h);
-  return out;
+/** 马赛克只保留选区的小图，绘制时按物理像素对齐并禁用平滑。 */
+function mosaicBase(sel: Rect) {
+  const { rect } = cropPixels(sel, S.scale, pixels);
+  const key = rect.join(',');
+  if (mosaic?.key === key) return mosaic;
+  const [, , w, h] = rect, block = 10 * S.scale;
+  let finish!: (ok: boolean) => void;
+  const ready = new Promise<boolean>(resolve => { finish = resolve; });
+  mosaic?.finish(false);
+  const job: Mosaic = { key, rect, size: [Math.ceil(w / block), Math.ceil(h / block)], ready, finish };
+  mosaic = job;
+  if (!fetching) void loadMosaic(job);
+  return job;
 }
+
+// 一次只读一块，拖动时只保留最后的位置。跨会话的旧响应不能复用新会话的画布。
+async function loadMosaic(job: Mosaic) {
+  fetching = job;
+  try {
+    const data = native ? await readRegion(S.gen, job.rect, job.size) : null;
+    if (job !== mosaic) return;
+    [small.width, small.height] = job.size;
+    const ctx = small.getContext('2d')!;
+    if (data) ctx.putImageData(data, 0, 0);
+    else ctx.drawImage(frozen, ...job.rect, 0, 0, ...job.size);
+    if (ctx.isContextLost?.()) throw new Error('马赛克绘制失败');
+    job.canvas = small;
+    job.finish(true);
+    if (data) paintInk();
+  } catch {
+    job.finish(false);
+    if (mosaic === job) mosaic = null;
+  } finally {
+    if (fetching === job) {
+      fetching = null;
+      if (mosaic && mosaic !== job) void loadMosaic(mosaic);
+    }
+  }
+}
+
+function hasMosaic() {
+  return S.cur?.t === 'mosaic' || S.objs.some(o => o.t === 'mosaic');
+}
+
 function renderInk() {
+  inkRevision++;
+  paintInk();
+}
+
+function paintInk(): boolean {
+  if (!ink.width) {
+    if (!S.objs.length && !S.cur) return true;
+    [ink.width, ink.height] = pixels;
+  }
   const r = S.scale;
-  ic.setTransform(1, 0, 0, 1, 0, 0);
-  ic.clearRect(0, 0, ink.width, ink.height);
-  if (!S.sel) return;
-  ic.setTransform(r, 0, 0, r, 0, 0);
-  ic.save(); ic.beginPath(); ic.rect(S.sel.x, S.sel.y, S.sel.w, S.sel.h); ic.clip();
-  for (const o of S.objs) drawObj(ic, o, pix ?? frozen);
-  if (S.cur) drawObj(ic, S.cur, pix ?? frozen);
-  ic.restore();
+  ic.save();
+  try {
+    ic.setTransform(1, 0, 0, 1, 0, 0);
+    ic.clearRect(0, 0, ink.width, ink.height);
+    if (!S.sel) return !hasMosaic();
+    ic.setTransform(r, 0, 0, r, 0, 0);
+    let pattern: CanvasPattern | null = null;
+    if (hasMosaic()) {
+      const { rect: [x, y, w, h] } = cropPixels(S.sel, r, pixels);
+      const base = mosaicBase(S.sel).canvas;
+      // 底图未到或图案创建失败时预览用实色覆盖，禁止导出。
+      if (base && !base.getContext('2d')?.isContextLost?.()) {
+        try {
+          pattern = ic.createPattern(base, 'no-repeat');
+          pattern?.setTransform(ic.getTransform().invertSelf().translate(x, y).scale(w / base.width, h / base.height));
+        } catch { pattern = null; }
+      }
+    }
+    ic.beginPath(); ic.rect(S.sel.x, S.sel.y, S.sel.w, S.sel.h); ic.clip();
+    ic.imageSmoothingEnabled = false;
+    for (const o of S.objs) drawObj(ic, o, pattern);
+    if (S.cur) drawObj(ic, S.cur, pattern);
+    return (!hasMosaic() || !!pattern) && !ic.isContextLost?.();
+  } catch {
+    // 某个笔迹抛错时，余下的马赛克也可能没有画到。
+    if (hasMosaic() && S.sel && !ic.isContextLost?.()) {
+      ic.setTransform(r, 0, 0, r, 0, 0);
+      ic.fillStyle = '#333';
+      ic.fillRect(S.sel.x, S.sel.y, S.sel.w, S.sel.h);
+    }
+    return false;
+  } finally {
+    ic.restore();
+  }
 }
 function undo() { commitText(); const o = S.objs.pop(); if (!o) return; S.redo.push(o); renderInk(); syncBar(); qrArm(); }
 function redo() { const o = S.redo.pop(); if (!o) return; S.objs.push(o); renderInk(); syncBar(); qrArm(); }
@@ -646,17 +788,24 @@ function commitText() {
 
 /* —— 输出：选区 × 缩放系数，从冻结帧与标注合成 PNG；maxSide 给了时长边缩到不超过它（只缩不放）—— */
 async function exportPng(sel: Rect, maxSide = Infinity): Promise<Blob> {
-  const r = S.scale;
-  const sx = Math.round(sel.x * r), sy = Math.round(sel.y * r);
-  const sw = clamp(Math.round(sel.w * r), 1, frozen.width - sx), sh = clamp(Math.round(sel.h * r), 1, frozen.height - sy);
-  const k = Math.min(1, maxSide / Math.max(sw, sh));
-  const dw = Math.max(1, Math.round(sw * k)), dh = Math.max(1, Math.round(sh * k));
+  const gen = S.gen, revision = inkRevision;
+  const { rect, size } = cropPixels(sel, S.scale, pixels, maxSide);
+  const [sx, sy, sw, sh] = rect, [dw, dh] = size;
+  if (hasMosaic()) {
+    const base = mosaicBase(sel);
+    if (!await base.ready || !live(gen) || base !== mosaic || !mosaic.canvas) throw new Error('马赛克绘制失败');
+  }
+  const data = native ? await readRegion(gen, rect, size) : null;
+  if (!live(gen)) throw new Error('截图已结束');
+  // 最后一次异步读取之后重新绘制，绝不合成一次失败重绘留下的透明图层。
+  if (revision !== inkRevision || !paintInk()) throw new Error('标注绘制失败');
   const out = mk(dw, dh), oc = out.getContext('2d')!;
   // 缩小时用高质量插值，码的小格不至于糊掉或丢掉
   oc.imageSmoothingEnabled = true;
   oc.imageSmoothingQuality = 'high';
-  oc.drawImage(frozen, sx, sy, sw, sh, 0, 0, dw, dh);
-  oc.drawImage(ink, sx, sy, sw, sh, 0, 0, dw, dh);
+  if (data) oc.putImageData(data, 0, 0);
+  else oc.drawImage(frozen, sx, sy, sw, sh, 0, 0, dw, dh);
+  if (ink.width) oc.drawImage(ink, sx, sy, sw, sh, 0, 0, dw, dh);
   const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/png'));
   if (!blob) throw { message: '截图编码失败' };
   return blob;
@@ -716,32 +865,33 @@ qrChip.addEventListener('click', async (e) => {
 });
 
 /** 等待期间没有退出、也没有开始新的一次截图 */
-const live = (gen: number) => gen === S.gen && S.phase !== 'off';
+const live = (gen: number) => gen === S.gen && gen > endedThrough && S.phase !== 'off';
 
 /** 复制 / 保存 / 识别文字 / 贴图 / 翻译 / 改字。一次截图只做一个动作；识别文字、翻译期间显示进行中提示。 */
 async function act(a: ShotAction) {
   if (S.phase !== 'selected' || !S.sel) return;
   commitText();
   const gen = S.gen, sel = { ...S.sel }, slow = a === 'ocr' || a === 'translate';
-  busy.lastChild!.textContent = a === 'translate' ? '正在翻译…' : '正在识别文字…';
-  S.phase = slow ? 'busy' : 'done';
+  busy.lastChild!.textContent = a === 'translate' ? '正在翻译…' : slow ? '正在识别文字…' : '正在准备截图…';
+  if (S.drag?.k === 'draw') finishDraw();
+  S.drag = null;
+  S.phase = 'busy';
   if (a === 'translate') {
     const t: ShotTr = tr = { gen, seq: ++trSeq, kind: 'busy', source: '', engine: '', text: '', noAccess: false, other: null };
     // 出第一段前就失败时，标题行按设置标出方式；增量、返回值带的是实际用的方式
     void shotEngines().then((e) => { engines = e; if (tr === t) { t.engine ||= e.current; renderCard(); } }, () => {});
   }
   update();
-  // 复制、保存、贴图：确认的一刻遮罩就开始淡出，不等编码与写剪切板（整屏 5K 编码要几百毫秒），
-  // 也不再播光扫：光扫、停顿、再淡出叠在一起，真机反馈像“抖一下”（M23 规则 7）。失败时恢复
-  // 其他屏的蒙层一起淡出（succeed 时再广播一次也无妨）；万一失败，其他屏留着透明遮罩直到这次截图结束
-  if (!slow) { ov.classList.add('out'); void shotClaim({ generation: gen, index: S.index, state: 'done' }); }
-  // 识别、翻译要几秒：期间其他屏不能框选、出第二个动作
-  if (slow) void shotClaim({ generation: gen, index: S.index, state: 'busy' });
+  // 原生底图在网页下方，导出完成前保留标注，不能先淡出马赛克露出原图。
+  void shotClaim({ generation: gen, index: S.index, state: 'busy' });
+  const timer = watchOutput(gen, slow);
   const seq0 = tr?.seq;
   let out: ShotOutcome, blob: Blob;
   try {
     blob = await exportPng(sel);
-    out = await shotFinish(new Uint8Array(await blob.arrayBuffer()), a, S.index, sel);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (!live(gen) || S.phase !== 'busy') return;
+    out = await shotFinish(bytes, gen, a, S.index, sel);
   } catch (e) {
     const msg = (e as AppError)?.message || '截图处理失败';
     // 期间已按 Esc 退出；截图结束时后端中止翻译，结果丢弃。翻译中换用了：结果归换用那次
@@ -754,11 +904,11 @@ async function act(a: ShotAction) {
     ov.classList.remove('out');
     S.phase = 'selected';
     update();
-    if (slow) void shotClaim({ generation: gen, index: S.index, state: 'selected' });
+    void shotClaim({ generation: gen, index: S.index, state: 'selected' });
     toast(msg, { icon: 'close', danger: true });
     toastT = window.setTimeout(() => (toastEl.dataset.open = 'false'), 2800);
     return;
-  }
+  } finally { clearTimeout(timer); }
   if (!live(gen)) return;
   // 后端已结束这次截图、去开改字窗口，没有提示条
   if (a === 'edit') return release();
@@ -781,7 +931,7 @@ async function act(a: ShotAction) {
 /** 动作完成：后端已让遮罩鼠标穿透并交还键盘，其余部分淡出，只留提示条，随后退出。 */
 function succeed(gen: number, msg: string, lead: Lead) {
   S.phase = 'done';
-  ov.classList.add('out');
+  void fadeOverlay(gen);
   void shotClaim({ generation: gen, index: S.index, state: 'done' });
   toast(msg, lead);
   const exit = reduced.matches ? 0 : 160;
@@ -866,7 +1016,8 @@ async function again(engine: Engine) {
 async function copyTranslation() {
   if (S.phase !== 'card' || tr?.kind !== 'done') return;
   const gen = S.gen, text = tr.text;
-  S.phase = 'done';
+  S.phase = 'busy';
+  const timer = watchOutput(gen);
   try {
     await shotCopyText(gen, text);
   } catch (e) {
@@ -875,7 +1026,7 @@ async function copyTranslation() {
     toast((e as AppError)?.message || '复制失败', { icon: 'close', danger: true });
     toastT = window.setTimeout(() => (toastEl.dataset.open = 'false'), 2800);
     return;
-  }
+  } finally { clearTimeout(timer); }
   if (live(gen)) succeed(gen, `已复制译文 · ${[...text].length} 字，已加入历史`, { icon: 'check' });
 }
 
@@ -1012,26 +1163,37 @@ addEventListener('keydown', (e) => {
 // 别的屏有了选区：放弃这块屏的选区；正在识别文字：这块屏先不能框选；动作完成：这块屏的蒙层一起淡出，随后放掉像素
 // （只有动作那块屏调 shot_cancel）
 void onShotClaim((c) => {
-  if (c.generation !== S.gen || c.index === S.index || S.phase === 'off') return;
   if (c.state === 'done') {
-    // 正在识别的屏直接 off：迟到的识别结果不能再起提示条和 shot_cancel 计时
-    S.phase = S.phase === 'busy' ? 'off' : 'done';
-    ov.classList.add('out');
-    endT = window.setTimeout(release, reduced.matches ? 0 : 160);
+    endedThrough = Math.max(endedThrough, c.generation);
+    if (c.generation !== S.gen || c.index === S.index) return;
+    if (loadingGen === c.generation) return release();
+    if (S.phase === 'off' || S.phase === 'done') return;
+    S.drag = null;
+    S.phase = 'done';
+    void fadeOverlay(c.generation, true);
     return;
   }
+  if (c.generation !== S.gen || c.index === S.index || c.generation <= endedThrough) return;
   S.locked = c.state === 'busy';
   S.here = false;
   if (S.phase === 'selected') clearSelection();
   else if (S.phase === 'idle') { S.snap = null; S.drag = null; update(); }
 });
 // 后端结束了这次截图（再按截图快捷键、看门狗等）：窗口已隐藏，立即放掉像素
-void onShotEnd((gen) => { if (gen === S.gen && S.phase !== 'off') release(); });
+void onShotEnd((gen) => {
+  endedThrough = Math.max(endedThrough, gen);
+  if (gen === S.gen) release();
+});
 // 心跳：已上屏期间每秒一次，后端 3 s 收不到就撤下遮罩（M23 规则 1）。事件丢了时靠心跳的返回值兜底放掉像素
 setInterval(() => {
   const gen = S.gen;
   if (readyGen !== gen || S.phase === 'off') return;
   void shotAlive(gen).then((ok) => { if (!ok && gen === S.gen && S.phase !== 'off') release(); }, () => {});
 }, 1000);
-// 取帧失败（截图已结束）时什么也不做，后端 3 秒后视为卡住，下次快捷键重新开始
-void onShotBegin((p) => void begin(p).catch(() => {}));
+// 底图准备失败时收回同一代的全部遮罩。
+void onShotBegin((p) => void begin(p).catch(() => {
+  if (p.generation !== S.gen || p.generation <= endedThrough) return;
+  void logError('截图遮罩准备失败');
+  release();
+  void shotCancel(p.generation);
+}));

@@ -8,15 +8,36 @@ fn index_of(window: &WebviewWindow) -> Result<usize, AppError> {
     shot::overlay_index(window.label()).ok_or_else(|| AppError::Invalid("不是截图遮罩".into()))
 }
 
-/// 调用方遮罩那块屏的冻结图：前 8 字节为小端 `u32` 宽、高，其后是 RGBA。每次截图每块屏只能取一次：
-/// 响应体在冻结时已拼好，这里原样移交，不再拷贝。
+/// 网页底图只取一次完整 RGBA；尺寸由 shot-begin 提供。
 #[tauri::command(async)]
-pub fn shot_frame(app: AppHandle, window: WebviewWindow) -> Result<Response, AppError> {
+pub fn shot_frame(
+    app: AppHandle,
+    window: WebviewWindow,
+    generation: u64,
+) -> Result<Response, AppError> {
     let i = index_of(&window)?;
     let bytes = shot::session(&app)
-        .take_frame(i)
+        .take_frame(generation, i)
         .ok_or_else(|| AppError::Invalid("截图已结束".into()))?;
     Ok(Response::new(bytes))
+}
+
+/// 原生底图仅按需读取本屏选区，物理像素坐标；缩小在传输前完成。
+#[tauri::command]
+pub async fn shot_pixels(
+    app: AppHandle,
+    window: WebviewWindow,
+    generation: u64,
+    rect: [u32; 4],
+    size: [u32; 2],
+) -> Result<Response, AppError> {
+    let i = index_of(&window)?;
+    tauri::async_runtime::spawn_blocking(move || shot::read_pixels(&app, generation, i, rect, size))
+        .await
+        .ok()
+        .flatten()
+        .map(Response::new)
+        .ok_or_else(|| AppError::Invalid("截图已结束或选区无效".into()))
 }
 
 /// 调用方遮罩本次截图的 `shot-begin` 载荷；没有进行中的截图或这块屏已上屏时为 `null`。
@@ -30,10 +51,27 @@ pub fn shot_begin_payload(
     Ok(shot::session(&app).payload(index_of(&window)?))
 }
 
-/// 遮罩已画好冻结图，可以上屏。`generation` 取自 `shot-begin` 载荷；不是当前这次截图时忽略。
+/// 遮罩已能框选，可以上屏。`generation` 取自 `shot-begin` 载荷；不是当前这次截图时忽略。
 #[tauri::command]
-pub fn shot_ready(app: AppHandle, window: WebviewWindow, generation: u64) -> Result<(), AppError> {
-    shot::ready(&app, generation, index_of(&window)?);
+pub fn shot_ready(
+    app: AppHandle,
+    window: WebviewWindow,
+    generation: u64,
+) -> Result<bool, AppError> {
+    Ok(shot::ready(&app, generation, index_of(&window)?))
+}
+
+#[tauri::command]
+pub fn shot_dismiss(
+    app: AppHandle,
+    window: WebviewWindow,
+    generation: u64,
+) -> Result<(), AppError> {
+    let i = index_of(&window)?;
+    #[cfg(target_os = "macos")]
+    shot::dismiss(&app, generation, i);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, generation, i);
     Ok(())
 }
 
@@ -88,6 +126,9 @@ pub async fn shot_finish(
 ) -> Result<shot::ShotOutcome, AppError> {
     let invalid = |m: &str| AppError::Invalid(m.into());
     let header = |k| request.headers().get(k).and_then(|v| v.to_str().ok());
+    let generation = header("x-generation")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| invalid("截图已结束"))?;
     let action = header("x-action")
         .and_then(shot::parse_action)
         .ok_or_else(|| invalid("未知的截图动作"))?;
@@ -104,7 +145,7 @@ pub async fn shot_finish(
     let label = window.label().to_string();
     // 编码、写文件、识别文字、等翻译都是阻塞调用
     tauri::async_runtime::spawn_blocking(move || {
-        shot::finish(&app, action, index, &label, rect, png)
+        shot::finish(&app, action, generation, index, &label, rect, png)
     })
     .await
     .map_err(|_| invalid("截图处理中断"))?
@@ -202,7 +243,7 @@ pub fn rec_frame(app: AppHandle) -> Option<shot::LRect> {
     rec::frame_rect(&app).or_else(crate::longshot::frame_rect)
 }
 
-/// 长截图拼接结果的预览（M23 规则 13）：宽 `width`、最多高 `height`（物理像素），响应体同 `shot_frame`
+/// 长截图拼接结果的预览：宽 `width`、最多高 `height`（物理像素），响应体为小端宽高各四字节和 RGBA
 /// （前 8 字节宽、高，其后 RGBA）。不在长截图时报错。
 #[tauri::command(async)]
 pub fn long_preview(width: u32, height: u32) -> Result<Response, AppError> {

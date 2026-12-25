@@ -9,6 +9,8 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
+    println!("cargo:rerun-if-changed=swift/shot.swift");
+    println!("cargo:rustc-link-lib=framework=WebKit");
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
         other => other,
@@ -31,6 +33,7 @@ fn main() {
         .args(["-sdk", &sdk])
         .arg("-o")
         .arg(Path::new(&out).join("libxptranslate.a"))
+        .arg("swift/shot.swift")
         .arg("swift/translate.swift")
         .output()
         .expect("无法运行 swiftc");

@@ -38,15 +38,18 @@ export async function onShotBegin(cb: (p: BeginPayload) => void): Promise<void> 
   if (p) cb(p);
 }
 
-export async function shotFrame(): Promise<Frame> {
+/** 网页回退路径一次取完整底图。原生路径按物理像素选区读取，可在传输前缩小。 */
+export async function shotFrame(generation: number, [w, h]: [number, number], rect?: [number, number, number, number]): Promise<Frame> {
   if (stub) return dev.frame();
-  const buf = await invoke<ArrayBuffer>('shot_frame');
-  const v = new DataView(buf);
-  const w = v.getUint32(0, true), h = v.getUint32(4, true);
-  return { w, h, rgba: new Uint8ClampedArray(buf, 8, w * h * 4) };
+  const buf = rect
+    ? await invoke<ArrayBuffer>('shot_pixels', { generation, rect, size: [w, h] })
+    : await invoke<ArrayBuffer>('shot_frame', { generation });
+  if (buf.byteLength !== w * h * 4) throw new Error('截图尺寸无效');
+  return { w, h, rgba: new Uint8ClampedArray(buf) };
 }
 
-export const shotReady = (generation: number) => (stub ? Promise.resolve() : invoke<void>('shot_ready', { generation }));
+export const shotDismiss = (generation: number) => (stub ? Promise.resolve() : invoke<void>('shot_dismiss', { generation }));
+export const shotReady = (generation: number) => (stub ? Promise.resolve(true) : invoke<boolean>('shot_ready', { generation }));
 
 /** 遮罩页心跳；返回这次截图是否仍在进行（后端已结束时为 false）。 */
 export const shotAlive = (generation: number) => (stub ? Promise.resolve(true) : invoke<boolean>('shot_alive', { generation }));
@@ -58,10 +61,10 @@ export const shotTyping = (typing: boolean) => (stub ? Promise.resolve() : invok
 export const shotCancel = (generation: number) => (stub ? dev.cancel() : invoke<void>('shot_cancel', { generation }));
 
 /** 合成好的 PNG 交给后端；`rect` 为显示器内逻辑像素（贴图用）。 */
-export function shotFinish(png: Uint8Array, action: ShotAction, index: number, rect: LRect): Promise<ShotOutcome> {
+export function shotFinish(png: Uint8Array, generation: number, action: ShotAction, index: number, rect: LRect): Promise<ShotOutcome> {
   if (stub) return dev.finish(action);
   const r = [rect.x, rect.y, rect.w, rect.h].map((n) => Math.round(n * 100) / 100).join(',');
-  return invoke<ShotOutcome>('shot_finish', png, { headers: { 'x-action': action, 'x-index': String(index), 'x-rect': r } });
+  return invoke<ShotOutcome>('shot_finish', png, { headers: { 'x-generation': String(generation), 'x-action': action, 'x-index': String(index), 'x-rect': r } });
 }
 
 /** 选区里的二维码（M22、M23 规则 15）；截图已结束或没找到时为空数组。 */
@@ -249,6 +252,7 @@ const dev = {
   q: new URLSearchParams(location.search),
   payload(): BeginPayload {
     return {
+      native: false, pixels: [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)],
       index: 0, generation: ++this.gen, rects: this.wins(), cursor: [innerWidth / 2, innerHeight / 2], scale: devicePixelRatio || 1, saveCopy: true,
       mode: this.q.has('rec') ? 'rec' : this.q.has('edit') ? 'edit' : 'shot', systemAudio: false, microphone: this.q.get('mic') === 'none' ? null : false,
       recScale: 1, recFps: 30,
