@@ -954,33 +954,49 @@ pub fn paste_with_cursor(
     if !crate::wait_until(|| current_paste_window() == target, 10, 150) {
         return Err(unavailable());
     }
-    let (focus, false) = native_focus().ok_or_else(unavailable)? else {
-        return Err(unavailable());
-    };
-    let _com = ComGuard::init().ok_or_else(unavailable)?;
+    let focus = native_focus().ok_or_else(unavailable)?;
+    let com = ComGuard::init();
     // SAFETY: 所有 UIA 对象都在本线程创建并先于 _com 销毁。
     unsafe {
-        let uia = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
-            .map_err(|_| unavailable())?;
-        if let Ok(u2) = uia.cast::<IUIAutomation2>() {
-            let _ = u2.SetConnectionTimeout(200);
-            let _ = u2.SetTransactionTimeout(200);
-        }
-        let field = uia.GetFocusedElement().map_err(|_| unavailable())?;
-        let verified = || {
-            field.CurrentIsEnabled().is_ok_and(|b| b.as_bool())
-                && field.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool())
-                && field.CurrentIsPassword().is_ok_and(|b| !b.as_bool())
-                && uia
-                    .GetFocusedElement()
-                    .and_then(|f| uia.CompareElements(&field, &f))
-                    .is_ok_and(|b| b.as_bool())
+        // 自绘控件可能不支持 UIA。缺失时仍核验前台窗口、原生焦点和权限。
+        let automation = com.as_ref().and_then(|_| {
+            let uia =
+                CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                    .ok()?;
+            if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+                let _ = u2.SetConnectionTimeout(200);
+                let _ = u2.SetTransactionTimeout(200);
+            }
+            let field = uia.GetFocusedElement().ok()?;
+            Some((uia, field))
+        });
+        let same_field = || {
+            let (uia, field) = automation.as_ref()?;
+            if field.CurrentIsEnabled().is_ok_and(|b| !b.as_bool())
+                || field.CurrentHasKeyboardFocus().is_ok_and(|b| !b.as_bool())
+            {
+                return Some(false);
+            }
+            let now = uia.GetFocusedElement().ok()?;
+            uia.CompareElements(field, &now).ok().map(|b| b.as_bool())
+        };
+        let verified = |require_automation: bool| {
+            let matches = same_field();
+            (!require_automation || matches == Some(true))
+                && crate::manual_focus_matches(focus, native_focus(), matches)
                 && can_paste(Some(window)) == PasteBlock::None
-                && native_focus() == Some((focus, false))
                 && current_paste_window() == target
         };
+        // 只有确认不是密码框且能复核 UIA 元素时，才允许片段粘贴后的附加方向键。
+        let can_move = || {
+            !focus.1
+                && automation
+                    .as_ref()
+                    .is_some_and(|(_, field)| field.CurrentIsPassword().is_ok_and(|b| !b.as_bool()))
+        };
+        let move_cursor = cursor_back > 0 && can_move();
         crate::manual_paste_checked(
-            verified,
+            || verified(false),
             || {
                 let ctrl_down = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
                 crate::wait_until(
@@ -991,7 +1007,10 @@ pub fn paste_with_cursor(
             },
             &still_current,
             || {
-                if modifiers_down() || current_paste_window() != target {
+                if modifiers_down()
+                    || current_paste_window() != target
+                    || native_focus() != Some(focus)
+                {
                     return Err(unavailable());
                 }
                 let v = VIRTUAL_KEY(u16::from(b'V'));
@@ -999,9 +1018,9 @@ pub fn paste_with_cursor(
             },
         )?;
         // 粘贴已成功，光标定位失败不能提示用户重复粘贴。沿用同一 UIA 控件核验。
-        if cursor_back > 0 {
+        if move_cursor {
             thread::sleep(Duration::from_millis(50));
-            if verified() && !modifiers_down() && still_current() {
+            if can_move() && verified(true) && !modifiers_down() && still_current() {
                 let _ = send_left(cursor_back);
             }
         }

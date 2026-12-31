@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::task::Poll;
 use std::thread;
 use std::time::Duration;
 
@@ -560,22 +561,23 @@ fn on_screen_windows(keep: impl Fn(&NSDictionary<NSString, AnyObject>) -> bool) 
     with_windows(|list| {
         list.iter()
             .filter(|w| keep(w))
-            .filter_map(|w| {
-                let b = w.objectForKey(ns_string!("kCGWindowBounds"))?;
-                // SAFETY: kCGWindowBounds 的值是 CGRect 的字典表示（X、Y、Width、Height 为 NSNumber）
-                let b: Retained<NSDictionary<NSString, AnyObject>> =
-                    unsafe { Retained::cast_unchecked(b) };
-                let f = |k: &str| num(&b, k).map(|n| n.doubleValue());
-                let r = WinRect {
-                    x: f("X")?,
-                    y: f("Y")?,
-                    w: f("Width")?,
-                    h: f("Height")?,
-                };
-                (r.w > 0.0 && r.h > 0.0).then_some(r)
-            })
+            .filter_map(|w| window_frame(&w))
             .collect()
     })
+}
+
+fn window_frame(w: &NSDictionary<NSString, AnyObject>) -> Option<WinRect> {
+    let b = w.objectForKey(ns_string!("kCGWindowBounds"))?;
+    // SAFETY: kCGWindowBounds 的值是 CGRect 的字典表示（X、Y、Width、Height 为 NSNumber）
+    let b: Retained<NSDictionary<NSString, AnyObject>> = unsafe { Retained::cast_unchecked(b) };
+    let f = |k: &str| num(&b, k).map(|n| n.doubleValue());
+    let r = WinRect {
+        x: f("X")?,
+        y: f("Y")?,
+        w: f("Width")?,
+        h: f("Height")?,
+    };
+    (r.w > 0.0 && r.h > 0.0).then_some(r)
 }
 
 fn with_windows<T: Default>(
@@ -597,20 +599,86 @@ fn with_windows<T: Default>(
     })
 }
 
-/// 仅取前台外部应用最靠前的普通窗口编号，不读取窗口标题或内容。用于发键前核对，不激活窗口。
+/// 前台外部应用的粘贴目标，只供比较。浮动窗口与主窗口并存且焦点不明时同时跟踪两个编号。
+/// 不读取窗口标题或内容，不激活窗口。
 pub fn current_paste_window() -> Option<isize> {
     let pid = external_pid()?;
-    with_windows(|list| {
-        list.iter().find_map(|w| {
+    let target = with_windows(|list| {
+        let target = paste_window(list.iter().filter_map(|w| {
             if num(&w, "kCGWindowOwnerPID")?.intValue() != pid
-                || num(&w, "kCGWindowLayer")?.intValue() != 0
                 || num(&w, "kCGWindowAlpha")?.doubleValue() <= 0.0
             {
                 return None;
             }
-            Some(num(&w, "kCGWindowNumber")?.longLongValue() as isize)
+            Some((
+                num(&w, "kCGWindowNumber")?.unsignedIntValue() as isize,
+                num(&w, "kCGWindowLayer")?.intValue(),
+            ))
+        }))?;
+        if target >> 32 == 0 || !accessibility_trusted() {
+            return Some(target);
+        }
+        // 工具条和浮动输入框都在浮动层。只在有歧义时向 AX 问焦点窗口的位置。
+        let focused = focused_window_frame(pid);
+        Some(resolve_pair(target, focused, |id| {
+            list.iter().find_map(|w| {
+                (num(&w, "kCGWindowNumber")?.unsignedIntValue() == id).then(|| window_frame(&w))?
+            })
+        }))
+    })?;
+    (external_pid() == Some(pid)).then_some(target)
+}
+
+fn focused_window_frame(pid: i32) -> Option<WinRect> {
+    // SAFETY: Create 返回的引用由 CFRetained 接管。只读窗口外框，不访问输入内容。
+    let app = unsafe { CFRetained::from_raw(AXUIElementCreateApplication(pid)?) };
+    ax_timeout(&app);
+    let window = ax_attr(&app, "AXFocusedWindow")?;
+    ax_timeout(&window);
+    ax_frame(&window)
+}
+
+fn resolve_pair(
+    pair: isize,
+    focused: Option<WinRect>,
+    frame: impl Fn(u32) -> Option<WinRect>,
+) -> isize {
+    let Some(focus) = focused else { return pair };
+    let matches = |id| {
+        frame(id).is_some_and(|r| {
+            (r.x - focus.x).abs() <= 1.0
+                && (r.y - focus.y).abs() <= 1.0
+                && (r.w - focus.w).abs() <= 1.0
+                && (r.h - focus.h).abs() <= 1.0
         })
-    })
+    };
+    let (front, back) = (pair as u32, (pair >> 32) as u32);
+    match (matches(front), matches(back)) {
+        (true, false) => front as isize,
+        (false, true) => back as isize,
+        _ => pair,
+    }
+}
+
+fn paste_window(windows: impl Iterator<Item = (isize, i32)>) -> Option<isize> {
+    use objc2_core_graphics::{
+        kCGFloatingWindowLevel, kCGModalPanelWindowLevel, kCGNormalWindowLevel,
+    };
+    // macOS 的窗口编号是 32 位。低位记最前的浮动框，高位记其下的窗口。
+    // 浮动框消失或常驻工具条背后的主窗口切换，都必须让发键前的复核失败。
+    let mut floating = None;
+    for (id, layer) in windows {
+        if id == 0 {
+            continue;
+        }
+        if layer == kCGNormalWindowLevel || layer == kCGModalPanelWindowLevel {
+            return Some(floating.map_or(id, |front| (id << 32) | front));
+        }
+        if layer == kCGFloatingWindowLevel && floating.is_none() {
+            floating = Some(id);
+        }
+    }
+    floating
 }
 
 /// 是否已有屏幕录制权限（只查询，不弹窗）。
@@ -1781,17 +1849,61 @@ impl CursorFocus {
     }
 }
 
-/// 向当前前台应用发 ⌘V。须在主线程调用。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasteSource {
+    Manual,
+    Expansion,
+}
+
+fn check_paste_target(
+    source: PasteSource,
+    target: Option<isize>,
+    current: Option<isize>,
+    secure: bool,
+) -> Result<(), PlatformError> {
+    if target.is_none() || target != current {
+        return Err(PlatformError::Input("粘贴目标已变化".into()));
+    }
+    // 安全输入时禁止后台展开。用户主动选中的记录仍可向原窗口发送一次 ⌘V。
+    if source == PasteSource::Expansion && secure {
+        return Err(PlatformError::Input("安全输入期间不展开片段".into()));
+    }
+    Ok(())
+}
+
+/// 向当前前台应用发 ⌘V，不等待焦点。须在主线程调用。
 pub fn paste(
     target: Option<isize>,
+    still_current: impl FnOnce() -> bool,
+) -> Result<(), PlatformError> {
+    match try_paste(target, still_current)? {
+        Poll::Ready(()) => Ok(()),
+        Poll::Pending => Err(PlatformError::Input("粘贴焦点未恢复".into())),
+    }
+}
+
+/// 尚无外部窗口时才返回 Pending，保证此时一个按键也没发。
+pub fn try_paste(
+    target: Option<isize>,
+    still_current: impl FnOnce() -> bool,
+) -> Result<Poll<()>, PlatformError> {
+    let current = current_paste_window();
+    if target.is_some() && current.is_none() {
+        return Ok(Poll::Pending);
+    }
+    paste_from(PasteSource::Manual, target, current, still_current).map(Poll::Ready)
+}
+
+fn paste_from(
+    source: PasteSource,
+    target: Option<isize>,
+    current: Option<isize>,
     still_current: impl FnOnce() -> bool,
 ) -> Result<(), PlatformError> {
     if can_paste(target) != PasteBlock::None {
         return Err(PlatformError::NoAccessibility);
     }
-    if target.is_none() || target != current_paste_window() || secure_input_on() {
-        return Err(PlatformError::Input("粘贴目标已变化或正在安全输入".into()));
-    }
+    check_paste_target(source, target, current, secure_input_on())?;
     if !still_current() {
         return Err(PlatformError::ClipboardChanged);
     }
@@ -2113,19 +2225,23 @@ fn dock_list_frame() -> Option<WinRect> {
             let role = ax_attr(el, "AXRole")?.downcast::<CFString>().ok()?;
             (role.to_string() == "AXList").then(|| el.retain())
         })?;
-        let (pos, size) = (ax_attr(&list, "AXPosition")?, ax_attr(&list, "AXSize")?);
-        let (mut p, mut s) = (CGPoint::ZERO, CGSize::ZERO);
-        // SAFETY: 两个属性的值是对应类型的 AXValue，p、s 是本地变量
-        let ok = unsafe {
-            AXValueGetValue(&pos, AX_POINT, (&raw mut p).cast()) != 0
-                && AXValueGetValue(&size, AX_SIZE, (&raw mut s).cast()) != 0
-        };
-        ok.then_some(WinRect {
-            x: p.x,
-            y: p.y,
-            w: s.width,
-            h: s.height,
-        })
+        ax_frame(&list)
+    })
+}
+
+fn ax_frame(element: &CFType) -> Option<WinRect> {
+    let (pos, size) = (ax_attr(element, "AXPosition")?, ax_attr(element, "AXSize")?);
+    let (mut p, mut s) = (CGPoint::ZERO, CGSize::ZERO);
+    // SAFETY: 两个属性的值是对应类型的 AXValue，p、s 是本地变量
+    let ok = unsafe {
+        AXValueGetValue(&pos, AX_POINT, (&raw mut p).cast()) != 0
+            && AXValueGetValue(&size, AX_SIZE, (&raw mut s).cast()) != 0
+    };
+    ok.then_some(WinRect {
+        x: p.x,
+        y: p.y,
+        w: s.width,
+        h: s.height,
     })
 }
 
@@ -2570,7 +2686,12 @@ pub fn replace_keyword(
                 {
                     return Err(unavailable());
                 }
-                paste(Some(target), &valid)
+                paste_from(
+                    PasteSource::Expansion,
+                    Some(target),
+                    current_paste_window(),
+                    &valid,
+                )
             },
             || {
                 set(&original);
@@ -2784,6 +2905,59 @@ pub fn set_window_rect(_hwnd: isize, _x: i32, _y: i32, _cx: i32, _cy: i32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_paste_in_secure_input_requires_the_same_window() {
+        use PasteSource::{Expansion, Manual};
+        let window = Some(42);
+        assert!(check_paste_target(Manual, window, window, true).is_ok());
+        assert!(check_paste_target(Expansion, window, window, true).is_err());
+        assert!(check_paste_target(Expansion, window, window, false).is_ok());
+        for source in [Manual, Expansion] {
+            for secure in [true, false] {
+                assert!(check_paste_target(source, window, Some(43), secure).is_err());
+                assert!(check_paste_target(source, window, None, secure).is_err());
+                assert!(check_paste_target(source, None, None, secure).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn focus_switch_without_closing_floating_window_changes_target() {
+        let pair = paste_window([(23, 3), (22, 0)].into_iter()).unwrap();
+        let main = WinRect {
+            x: 0.,
+            y: 0.,
+            w: 800.,
+            h: 600.,
+        };
+        let floating = WinRect {
+            x: 20.,
+            y: 100.,
+            w: 300.,
+            h: 120.,
+        };
+        let frame = |id| Some(if id == 22 { main } else { floating });
+        assert_eq!(resolve_pair(pair, Some(floating), frame), 23);
+        assert_eq!(resolve_pair(pair, Some(main), frame), 22);
+        assert_eq!(resolve_pair(pair, None, frame), pair);
+    }
+
+    #[test]
+    fn paste_window_recognizes_authentication_panels() {
+        // 前台应用可见窗口，按从前到后的顺序。模态框关闭后不能把内容发给底下的窗口。
+        assert_eq!(paste_window([(21, 8), (22, 0)].into_iter()), Some(21));
+        assert_eq!(paste_window([(23, 3)].into_iter()), Some(23));
+        let pair = paste_window([(23, 3), (22, 0)].into_iter()).unwrap();
+        assert_eq!(pair as u32, 23, "浮动密码框在前，不能只记下面的主窗口");
+        assert_ne!(Some(pair), paste_window([(22, 0)].into_iter()));
+        assert_ne!(Some(pair), paste_window([(23, 3), (24, 0)].into_iter()));
+        assert_eq!(
+            paste_window([(24, 103), (25, 0), (26, 0)].into_iter()),
+            Some(25)
+        );
+        assert_eq!(paste_window([(27, 24), (28, 101)].into_iter()), None);
+    }
 
     /// 兜底决策（M22 规则 16）：本进程报引擎错误才交给子进程；子进程成功才认定本进程失效，之后只走子进程
     #[test]

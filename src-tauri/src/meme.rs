@@ -86,7 +86,7 @@ pub struct OpenPayload {
 pub enum Entry {
     /// 面板的笑脸、`Mod+E`、“接着改”、“＋ 做一个”、面板里的任务格
     Panel,
-    /// 托盘菜单：没有粘贴目标（同面板从托盘唤起）
+    /// 从托盘菜单直接打开制作窗口：没有粘贴目标
     Tray,
     /// 全局快捷键等其余入口
     Other,
@@ -525,7 +525,7 @@ pub(crate) fn paste_into(app: &AppHandle, back: Option<isize>, seq: u64, label: 
         label,
         || crate::commands::records::paste_sequence_current(seq),
         || {},
-        || paste_blocking(app, back, seq, 0),
+        || paste_blocking(app, back, seq, 0, None),
         || {},
     );
     let CopyResult::CopiedOnly { reason } = r else {

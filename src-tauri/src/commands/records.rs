@@ -807,6 +807,12 @@ pub(crate) async fn write_then_paste(
     write_with(app, state, flavors, ids, paste, true, 0).await
 }
 
+fn if_latest_paste(state: &AppState, generation: u64, action: impl FnOnce()) {
+    if state.paste_generation.load(Ordering::SeqCst) == generation {
+        action();
+    }
+}
+
 /// `marked` 为 false 时不标记自身写入，监听器会把内容当新记录入库（拼接、分割用）。
 async fn write_with(
     app: &AppHandle,
@@ -817,6 +823,12 @@ async fn write_with(
     marked: bool,
     cursor_back: usize,
 ) -> Result<CopyResult, AppError> {
+    let generation = paste.then(|| {
+        state
+            .paste_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
+    });
     let target = Some(state.previous_window.load(Ordering::Relaxed)).filter(|&h| h != 0);
     let bytes: usize = flavors.iter().map(|f| f.data.len()).sum();
     let label = if ids.len() == 1 {
@@ -855,9 +867,9 @@ async fn write_with(
         state.store().bump_use(id, move_to_top, used_at)?;
         emit_summary(app, RECORD_UPDATED, id);
     }
-    if !paste {
+    let Some(generation) = generation else {
         return Ok(CopyResult::Copied);
-    }
+    };
     let (a, label) = (app.clone(), format!("{label} bytes={bytes}"));
     tauri::async_runtime::spawn_blocking(move || {
         paste_or_degrade(
@@ -866,21 +878,29 @@ async fn write_with(
             &label,
             || paste_sequence_current(seq),
             || {
-                // Windows：面板还在前台时先把目标窗口切到前台（本进程是前台进程，系统允许），再隐藏面板。
-                // 先隐藏的话系统按上下顺序激活别的窗口、本进程不再是前台，切回目标可能被拒，粘贴超时、面板弹回来
-                #[cfg(windows)]
-                if let Some(h) = target
-                    && xpaste_platform::frontmost_is_self()
-                {
-                    xpaste_platform::activate_window(h);
-                }
-                crate::panel::hide(&a)
+                crate::panel::on_main(&a, move |app| {
+                    if_latest_paste(&app.state::<AppState>(), generation, || {
+                        // Windows：面板还在前台时先把目标窗口切到前台（本进程是前台进程，系统允许），再隐藏面板。
+                        // 先隐藏的话系统按上下顺序激活别的窗口、本进程不再是前台，切回目标可能被拒，粘贴超时、面板弹回来
+                        #[cfg(windows)]
+                        if let Some(h) = target
+                            && xpaste_platform::frontmost_is_self()
+                        {
+                            xpaste_platform::activate_window(h);
+                        }
+                        crate::panel::hide(app)
+                    });
+                })
             },
-            || paste_blocking(&a, target, seq, cursor_back),
+            || paste_blocking(&a, target, seq, cursor_back, Some(generation)),
             || {
-                if may_reshow_after_paste(target) {
-                    crate::panel::reshow(&a);
-                }
+                crate::panel::on_main(&a, move |app| {
+                    if_latest_paste(&app.state::<AppState>(), generation, || {
+                        if may_reshow_after_paste(target) {
+                            crate::panel::reshow(app);
+                        }
+                    });
+                })
             },
         )
     })
@@ -1033,10 +1053,27 @@ pub(crate) fn paste_sequence_current(seq: u64) -> bool {
 
 /// 用户已切到第三个窗口时，失败提示也不能把键盘焦点抢回面板。
 pub(crate) fn may_reshow_after_paste(target: Option<isize>) -> bool {
-    !cfg!(windows)
-        || target.is_none()
+    target.is_none()
         || xpaste_platform::frontmost_is_self()
         || xpaste_platform::current_paste_window() == target
+}
+
+/// 仅在焦点尚未交还时重查。按键已发、目标变化、剪切板变化或发送失败都不重试。
+/// 在阻塞线程等待，让 AppKit 主线程继续处理窗口事件。
+#[cfg(target_os = "macos")]
+fn with_paste_focus<T>(
+    mut attempt: impl FnMut() -> Result<std::task::Poll<T>, PlatformError>,
+) -> Result<T, PlatformError> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(200);
+    loop {
+        if let std::task::Poll::Ready(value) = attempt()? {
+            return Ok(value);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(PlatformError::Input("等待粘贴焦点恢复超时".into()));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Windows 的 UIA 与 SendInput 都在阻塞线程执行；macOS 的前台查询留在主线程。
@@ -1045,30 +1082,49 @@ pub(crate) fn paste_blocking(
     target: Option<isize>,
     seq: u64,
     cursor_back: usize,
+    generation: Option<u64>,
 ) -> Result<(), PlatformError> {
-    let current = move || paste_sequence_current(seq);
+    let owner = app.clone();
+    let current = move || {
+        generation.is_none_or(|g| {
+            owner
+                .state::<AppState>()
+                .paste_generation
+                .load(Ordering::SeqCst)
+                == g
+        }) && paste_sequence_current(seq)
+    };
     #[cfg(windows)]
     {
-        let _ = app;
         xpaste_platform::paste_with_cursor(target, cursor_back, current)
     }
     #[cfg(target_os = "macos")]
     {
-        std::thread::sleep(Duration::from_millis(50));
-        let (tx, rx) = mpsc::channel();
-        app.run_on_main_thread(move || {
-            // 取不到控件只跳过定位，普通粘贴保持不变。
-            let focus = if cursor_back > 0 {
-                xpaste_platform::CursorFocus::capture()
-            } else {
-                None
-            };
-            let _ = tx.send(xpaste_platform::paste(target, current).map(|()| focus));
-        })
-        .map_err(|e| PlatformError::Input(format!("切换到主线程失败：{e}")))?;
-        let focus = rx
-            .recv()
-            .map_err(|_| PlatformError::Input("主线程未返回结果".into()))??;
+        use std::task::Poll;
+        let focus = with_paste_focus(|| {
+            let (tx, rx) = mpsc::channel();
+            let a = app.clone();
+            let current = current.clone();
+            app.run_on_main_thread(move || {
+                let result = if !current() {
+                    Err(PlatformError::ClipboardChanged)
+                } else if crate::panel::holds_key(&a) || xpaste_platform::frontmost_is_self() {
+                    Ok(Poll::Pending)
+                } else {
+                    // 取不到控件只跳过定位。平台层在发键前再次核验窗口与剪切板。
+                    let focus = if cursor_back > 0 && !xpaste_platform::secure_input_on() {
+                        xpaste_platform::CursorFocus::capture()
+                    } else {
+                        None
+                    };
+                    xpaste_platform::try_paste(target, current).map(|sent| sent.map(|()| focus))
+                };
+                let _ = tx.send(result);
+            })
+            .map_err(|e| PlatformError::Input(format!("切换到主线程失败：{e}")))?;
+            rx.recv()
+                .map_err(|_| PlatformError::Input("主线程未返回结果".into()))?
+        })?;
         if let (Some(focus), Some(window)) = (focus, target) {
             move_cursor_back(app, cursor_back, window, seq, focus);
         }
@@ -1466,6 +1522,59 @@ mod tests {
             assert_eq!(seen[0].format, "public.utf8-plain-text");
             assert_eq!(seen[0].data, "图中文字".as_bytes());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn paste_waits_for_focus_but_never_retries_an_error() {
+        use std::task::Poll;
+        let mut attempts = 0;
+        let sent = with_paste_focus(|| {
+            attempts += 1;
+            Ok(if attempts < 3 {
+                Poll::Pending
+            } else {
+                Poll::Ready(42)
+            })
+        });
+        assert_eq!(sent.unwrap(), 42);
+        assert_eq!(attempts, 3);
+        let mut calls = 0;
+        let failure = with_paste_focus::<()>(|| {
+            calls += 1;
+            Err(PlatformError::ClipboardChanged)
+        });
+        assert!(matches!(failure, Err(PlatformError::ClipboardChanged)));
+        assert_eq!(calls, 1);
+        assert!(with_paste_focus::<()>(|| Ok(Poll::Pending)).is_err());
+    }
+
+    #[test]
+    fn older_failure_does_not_reopen_panel_over_next_paste() {
+        let state = AppState::for_test();
+        let generation = state.paste_generation.load(Ordering::SeqCst);
+        let mut reopened = false;
+        let r = paste_or_degrade(
+            PasteBlock::None,
+            Some(42),
+            "test",
+            || false,
+            || {},
+            || {
+                state.paste_generation.fetch_add(1, Ordering::SeqCst);
+                Err(PlatformError::ClipboardChanged)
+            },
+            || if_latest_paste(&state, generation, || reopened = true),
+        );
+        assert!(matches!(
+            r,
+            CopyResult::CopiedOnly {
+                reason: "clipboardChanged"
+            }
+        ));
+        assert!(!reopened);
+        if_latest_paste(&state, generation + 1, || reopened = true);
+        assert!(reopened);
     }
 
     #[test]
