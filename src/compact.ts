@@ -24,8 +24,8 @@ export const kwTag = (r: RecordSummary, q: string, bolt = true, style?: SearchSt
   return `<span class="kw${rank === 0 ? ' hit' : ''}" title="关键词${auto ? '，允许自动展开' : ''}">${inner}${auto ? boltSvg : ''}</span>`;
 };
 
-/** 行高、小标题高、置顶后细线占的高（M27 规则 4、6） */
-export const COMPACT = { row: 36, label: 24, rule: 9 } as const;
+/** 行高、小标题高（M27 规则 4、6） */
+export const COMPACT = { row: 36, label: 24 } as const;
 
 /** `title`、`extra`、`kw` 是已转义、已高亮的 HTML；`kw` 是片段的关键词标签，放在标题与补充之间。`ocr`：标题位置是图中文字的命中片段（调用方在前面加“图中文字”标签）；
  *  `rev`：没有页面标题的链接，标题（域名）不截断、补充（路径）截断。 */
@@ -57,18 +57,18 @@ export const rowParts = (r: RecordSummary, { q, mark, snippet, style }: { style?
   return { title, extra, ocr: false, rev, kw: kwTag(r, q, true, style) };
 };
 
-/** 不按日期分组（M27 规则 6）：片段、置顶、其余记录各一组；“常用”只有一组。`vis` 已按 `visible` 排好序。 */
+/** 不按日期分组（M27 规则 6）：片段、表情包、历史记录各一组；“常用”只有一组。`vis` 已按 `visible` 排好序。 */
 export const compactGroups = (vis: RecordSummary[], f: Filter): { name: string; rows: RecordSummary[] }[] => {
   if (f === 'fav') return vis.length ? [{ name: '按使用次数排序', rows: vis }] : [];
   const out: { name: string; rows: RecordSummary[] }[] = [];
   for (const r of vis) {
-    const name = isSnip(r) ? '片段' : isMeme(r) ? '表情包' : r.pinned ? '置顶' : '记录';
+    const name = isSnip(r) ? '片段' : isMeme(r) ? '表情包' : '记录';
     if (out[out.length - 1]?.name !== name) out.push({ name, rows: [] });
     out[out.length - 1].rows.push(r);
   }
   return out;
 };
 
-/** 第 `gi` 组标题的高：有片段组或表情包组时每组都有小标题；否则第一组没有，之后的是一条细线。 */
-export const compactHeadH = (gs: { name: string }[], gi: number): number =>
-  gs.some((g) => g.name === '片段' || g.name === '表情包') ? COMPACT.label : gi === 0 ? 0 : COMPACT.rule;
+/** 有片段或表情包时显示分组小标题。 */
+export const compactHeadH = (gs: { name: string }[]): number =>
+  gs.some((g) => g.name === '片段' || g.name === '表情包') ? COMPACT.label : 0;

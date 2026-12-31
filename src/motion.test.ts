@@ -114,13 +114,10 @@ test('M20-9 删除 180ms ease-out 左滑模糊 + 100ms 后 240ms move 收起；�
   assert.match(ts, /ring\.animate\(\[\{ strokeDashoffset: 0 \}, \{ strokeDashoffset: 44 \}\], \{ duration: UNDO_MS, fill: 'forwards' \}\)/);
 });
 
-test('M20-10 置顶（鼠标）300ms move FLIP，高亮框跟随；图钉旋转弹入；键盘直接到位', () => {
-  assert.match(ts, /el\.animate\(\[\{ transform: `translateY\(\$\{dy\}px\) scale\(1\.02\)` \}, \{ transform: 'translateY\(0\) scale\(1\)' \}\], \{ duration: 300, easing: EASE_MOVE \}\)/);
-  assert.match(ts, /ind\.style\.transition = `transform 300ms \$\{EASE_MOVE\}, opacity 160ms ease`;/);
-  // 图钉用 .swap（scale(.3) rotate(-35deg) → 320ms spring），鼠标触发才动画
-  assert.match(ts, /if \(id === S\.sel\) setPin\(pinned, !animate\);/);
-  assert.match(ts, /const r0 = animate && !reduced\.matches \? rowEl\(id\)\?\.getBoundingClientRect\(\) : undefined;/);
-  assert.match(ts, /case 'pin': return void \(sel !== null && togglePin\(sel, false\)\);/);
+test('切换常用只切换星标，不再移动整行', () => {
+  assert.match(ts, /setFavoriteButton\(on, !animate\);/);
+  assert.match(ts, /if \(sw\.dataset\.state !== st\) instantly\(sw, instant,/);
+  assert.doesNotMatch(ts, /classList\.add\('lift'\)/);
 });
 
 test('M20-11 右键菜单 260ms spring / 120ms ease-out，从指针所在角展开，菜单项间隔 24ms；键盘即时', () => {
@@ -194,21 +191,21 @@ test('M20-频谱开关 chevron 140ms enter：收起时旋转 180°，减少动�
   assert.doesNotMatch(rule('#spToggle .ic'), /!important/);
 });
 
-test('原则 2 键盘触发走 instant：方向键按住、分类、置顶、菜单、主题', () => {
+test('原则 2 键盘触发走 instant：方向键按住、分类、常用、菜单、主题', () => {
   assert.match(keymap, /instant: e\.repeat/);
   assert.match(ts, /case 'filter': return setFilter\(cycleFilter\(S\.filter, a\.d, memeTab\(\)\), true\);/);
-  assert.match(ts, /case 'pin': return void \(sel !== null && togglePin\(sel, false\)\);/);
+  assert.match(ts, /case 'favorite': return void \(sel !== null && toggleFavorite\(sel, false\)\);/);
   assert.match(ts, /if \(r && sel !== null\) openMenu\(sel, r\.left \+ 48, r\.bottom, true\);/);
-  assert.match(ts, /pinBtn\.addEventListener\('click', \(e\) => S\.sel !== null && togglePin\(S\.sel, e\.detail !== 0\)\)/);
+  assert.match(ts, /favBtn\.addEventListener\('click', \(e\) => S\.sel !== null && toggleFavorite\(S\.sel, e\.detail !== 0\)\)/);
 });
 
 test('原则 3 减少动态效果：CSS 全局规则 + fx() 与直接 WAAPI 调用都检查 matchMedia（倒计时圈除外：计时信息，不是过渡）', () => {
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\*, \*::before, \*::after, ::backdrop \{ transition-duration: 0s !important; transition-delay: 0s !important; animation: none !important; \}/);
   assert.match(ts, /const reduced = matchMedia\('\(prefers-reduced-motion: reduce\)'\);/);
   assert.match(ts, /const fx = \(el: Element \| null, kf: Keyframe\[\], opts: KeyframeAnimationOptions\) => \{\s*if \(el && !reduced\.matches\) el\.animate\(kf, opts\);/);
-  // 绕过 fx 的 .animate() 只有这几处：fx 自身、倒计时圈、置顶 FLIP（r0 已排除 reduced）
+  // 绕过 fx 的 .animate() 只有这几处：fx 自身、倒计时圈
   const direct = [...ts.matchAll(/(\w+)\.animate\(/g)].map((m) => m[1]);
-  assert.deepEqual(direct, ['el', 'ring', 'el']);
+  assert.deepEqual(direct, ['el', 'ring']);
   // 计时器驱动的收尾在 reduced 下也即时
   for (const ms of [150, 360]) assert.match(ts, new RegExp(`reduced\\.matches \\? 0 : ${ms}\\)`));
   // 隐藏的 160ms：reduced 时 animate 为 false，计时为 0，后端也不做原生淡出

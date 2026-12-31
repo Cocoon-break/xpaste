@@ -178,7 +178,8 @@ export interface RecordSummary {
   /** Unix 毫秒 */
   copiedAt: number;
   uses: number;
-  pinned: boolean;
+  /** 手动加入或移出常用。null 时按使用次数判断。 */
+  favoriteOverride: boolean | null;
   size: number;
   lang: string | null;
   thumb: string | null;

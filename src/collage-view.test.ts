@@ -4,7 +4,7 @@ import type { RecordSummary } from './api/types.ts';
 import { bulkVerb, collageMenuHTML, collageOptsHTML, collagePreviewHTML, DEFAULT_COLLAGE, mixedReason, parseCollageOpts } from './collage-view.ts';
 
 const mk = (id: number, kind: RecordSummary['kind']): RecordSummary => ({
-  id, kind, title: '', app: null, copiedAt: 0, uses: 0, pinned: false,
+  id, kind, title: '', app: null, copiedAt: 0, uses: 0, favoriteOverride: null,
   size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, snippetKeyword: null, snippetAuto: false, lines: null, url: null, fileCount: null, qrCount: 0, meme: null,
 });
 const img = mk(1, 'image'), txt = mk(2, 'text'), link = mk(3, 'link');

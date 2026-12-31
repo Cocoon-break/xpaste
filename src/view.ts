@@ -23,7 +23,7 @@ export const kwRank = (r: RecordSummary, q: string, style?: SearchStyle): 0 | 1 
 };
 
 /** 分类 ∩ 搜索结果（`null` 表示无搜索），常用按次数排，表情包按用过次数、上次使用排，其余片段、表情包在前，
- *  片段里关键词完全对上、前缀对上的依次在前（`q` 为搜索词），置顶优先，日期分组内按命中等级、原有次序排序。 */
+ *  片段里关键词完全对上、前缀对上的依次在前（`q` 为搜索词），日期分组内按命中等级、原有次序排序。 */
 export const visible = (
   records: Map<number, RecordSummary>,
   f: Filter,
@@ -42,7 +42,7 @@ export const visible = (
   const group = ranks && new Map(rows.map(r => [r.id, groupOf(r, f, now)]));
   return rows.sort((a, b) =>
     Number(isSnip(b)) - Number(isSnip(a)) || Number(isMeme(b)) - Number(isMeme(a))
-    || kwRank(a, q, style) - kwRank(b, q, style) || Number(b.pinned) - Number(a.pinned)
+    || kwRank(a, q, style) - kwRank(b, q, style)
     || (ranks && group && group.get(a.id) === group.get(b.id) ? (ranks.get(a.id) ?? 3) - (ranks.get(b.id) ?? 3) : 0)
     || (isMeme(a) && isMeme(b) ? memeOrder(a, b) : 0)
     || b.copiedAt - a.copiedAt || b.id - a.id,
@@ -55,7 +55,6 @@ export const groupOf = (r: RecordSummary, f: Filter, now = Date.now()): string =
   if (isSnip(r)) return '片段';
   if (isMeme(r)) return '表情包';
   if (f === 'fav') return '按使用次数排序';
-  if (r.pinned) return '置顶';
   const t = new Date(r.copiedAt), d = new Date(now);
   if (sameDay(t, d)) return '今天';
   d.setDate(d.getDate() - 1);

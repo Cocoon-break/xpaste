@@ -92,13 +92,13 @@ pub fn match_apps(state: State<'_, AppState>, q: String, names: Vec<String>) -> 
 }
 
 #[tauri::command(async)]
-pub fn set_pinned(
+pub fn set_favorite(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     on: bool,
 ) -> Result<(), AppError> {
-    state.store().set_pinned(id, on)?;
+    state.store().set_favorite(id, on)?;
     emit_summary(&app, RECORD_UPDATED, id);
     Ok(())
 }
@@ -228,17 +228,17 @@ pub fn update_snippet(
     Ok(())
 }
 
-/// 清空非置顶记录，返回删除条数。
+/// 清空可清理的历史记录，返回删除条数。
 #[tauri::command(async)]
 pub fn clear_history(app: AppHandle, state: State<'_, AppState>) -> Result<u32, AppError> {
-    let ids = state.store().clear_unpinned()?;
+    let ids = state.store().clear_history()?;
     emit_removed(&app, &ids);
     Ok(ids.len() as u32)
 }
 
 #[tauri::command(async)]
-pub fn count_unpinned(state: State<'_, AppState>) -> Result<u32, AppError> {
-    Ok(state.store().count_unpinned()?)
+pub fn count_clearable(state: State<'_, AppState>) -> Result<u32, AppError> {
+    Ok(state.store().count_clearable()?)
 }
 
 /// 有过结果的图片重新识别前不置回待识别，失败或未读到文字时保留原文、译文与索引。

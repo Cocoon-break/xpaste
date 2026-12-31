@@ -5,7 +5,7 @@ import type { RecordSummary } from './api/types';
 
 let n = 0;
 const r = (o: Partial<RecordSummary> = {}): RecordSummary => ({
-  id: ++n, kind: 'text', title: '标题', app: null, copiedAt: 1, uses: 0, pinned: false, size: 1, lang: null, thumb: null,
+  id: ++n, kind: 'text', title: '标题', app: null, copiedAt: 1, uses: 0, favoriteOverride: null, size: 1, lang: null, thumb: null,
   durationSec: null, ocrState: 0, snippetBody: null, snippetKeyword: null, snippetAuto: false, lines: null, url: null, fileCount: null, meme: null, qrCount: 0, ...o,
 });
 
@@ -68,33 +68,33 @@ test('标题命中照常高亮并转义', () => {
   assert.equal(rowParts(r({ title: '<b>会议</b>' }), { q: '会议' }).title, '&lt;b&gt;<mark>会议</mark>&lt;/b&gt;');
 });
 
-test('分组：置顶与其余之间一条细线', () => {
-  const gs = compactGroups([r({ pinned: true }), r(), r()], 'all');
-  assert.deepEqual(gs.map((g) => [g.name, g.rows.length]), [['置顶', 1], ['记录', 2]]);
-  assert.deepEqual(gs.map((_, i) => compactHeadH(gs, i)), [0, 9]);
+test('分组：常用记录不单独分组', () => {
+  const gs = compactGroups([r({ favoriteOverride: true }), r(), r()], 'all');
+  assert.deepEqual(gs.map((g) => [g.name, g.rows.length]), [['记录', 3]]);
+  assert.equal(compactHeadH(gs), 0);
 });
 
 test('分组：搜索命中片段时两组各有小标题', () => {
   const gs = compactGroups([r({ snippetBody: 'x' }), r()], 'all');
   assert.deepEqual(gs.map((g) => g.name), ['片段', '记录']);
-  assert.deepEqual(gs.map((_, i) => compactHeadH(gs, i)), [24, 24]);
+  assert.equal(compactHeadH(gs), 24);
 });
 
-test('分组：没有置顶与片段时只有一组、没有分隔', () => {
+test('分组：仅有历史记录时只有一组、没有分隔', () => {
   const gs = compactGroups([r({ copiedAt: Date.now() }), r({ copiedAt: 1 })], 'all');
   assert.deepEqual(gs.map((g) => g.name), ['记录']);
-  assert.equal(compactHeadH(gs, 0), 0);
-  const fav = compactGroups([r({ pinned: true, uses: 9 }), r({ uses: 5 })], 'fav');
+  assert.equal(compactHeadH(gs), 0);
+  const fav = compactGroups([r({ favoriteOverride: true, uses: 9 }), r({ uses: 5 })], 'fav');
   assert.deepEqual(fav.map((g) => g.name), ['按使用次数排序']);
-  assert.equal(compactHeadH(fav, 0), 0);
+  assert.equal(compactHeadH(fav), 0);
 });
 
 test('分组：搜索命中表情包时自成一组、排在片段后面，补充写来源', () => {
   const m = r({ kind: 'image', title: '无语', meme: { source: 'ai', name: '无语', style: '黏土', gif: false, set: null } });
   const gs = compactGroups([r({ snippetBody: 'x' }), m, r()], 'all');
   assert.deepEqual(gs.map((g) => g.name), ['片段', '表情包', '记录']);
-  assert.deepEqual(gs.map((_, i) => compactHeadH(gs, i)), [24, 24, 24]);
-  assert.equal(compactHeadH(compactGroups([m, r()], 'all'), 0), 24);
+  assert.equal(compactHeadH(gs), 24);
+  assert.equal(compactHeadH(compactGroups([m, r()], 'all')), 24);
   assert.equal(rowParts(m, { q: '' }).extra, 'AI 出的');
   assert.equal(rowParts({ ...m, meme: { source: 'final', name: '无语', style: null, gif: true, set: null } }, { q: '' }).extra, '做好的');
 });

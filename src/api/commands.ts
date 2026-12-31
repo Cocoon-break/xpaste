@@ -87,7 +87,7 @@ export const matchApps = (q: string, names: string[]) => invoke<string[]>('match
 
 export const getRecord = (id: number) => invoke<RecordDetail | null>('get_record', { id });
 export const search = (q: string) => invoke<SearchHit[]>('search', { q });
-export const setPinned = (id: number, on: boolean) => invoke<void>('set_pinned', { id, on });
+export const setFavorite = (id: number, on: boolean) => invoke<void>('set_favorite', { id, on });
 export const deleteRecords = (ids: number[]) => invoke<void>('delete', { ids });
 export const undoDelete = (ids: number[]) => invoke<number>('undo_delete', { ids });
 /** `keyword`：null 或空串表示不设；`autoExpand` 只在有关键词的文字类片段上生效（M25 规则 12、14） */
@@ -98,7 +98,7 @@ export const createSnippet = (name: string, text: string, keyword: string | null
 export const updateSnippet = (id: number, name: string, text: string | null, keyword: string | null, autoExpand: boolean) =>
   invoke<void>('update_snippet', { id, name, text, keyword, autoExpand });
 export const clearHistory = () => invoke<number>('clear_history');
-export const countUnpinned = () => invoke<number>('count_unpinned');
+export const countClearable = () => invoke<number>('count_clearable');
 /** 只对失败、跳过、本机不支持的记录生效。 */
 export const reocr = (id: number) => invoke<boolean>('reocr', { id });
 export const ocrProgress = () => invoke<OcrProgress>('ocr_progress');

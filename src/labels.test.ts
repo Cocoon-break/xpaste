@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { alfredNote, copyVerb, escHint, exportNote, fileTextHelp, importNote, keepHelp, keptNote, openLabel, snippetExportName } from './labels.ts';
 
 test('keptNote：开着表情包制作时说表情包也保留', () => {
-  assert.equal(keptNote(true), '置顶记录、片段和表情包会保留');
-  assert.equal(keptNote(false), '置顶记录与片段会保留');
+  assert.equal(keptNote(true), '手动添加到常用的记录、片段和表情包会保留');
+  assert.equal(keptNote(false), '手动添加到常用的记录与片段会保留');
 });
 
 test('keepHelp：保留时长与条数只管历史记录，开着表情包制作时也说表情包', () => {
-  assert.equal(keepHelp(false), '只管历史记录：置顶记录与片段不计入条数，也不会过期删除');
-  assert.equal(keepHelp(true), '只管历史记录：置顶记录、片段和表情包不计入条数，也不会过期删除');
+  assert.equal(keepHelp(false), '只管历史记录：手动添加到常用的记录与片段不计入条数，也不会过期删除');
+  assert.equal(keepHelp(true), '只管历史记录：手动添加到常用的记录、片段和表情包不计入条数，也不会过期删除');
 });
 
 test('copyVerb 按能否粘贴给出动词', () => {

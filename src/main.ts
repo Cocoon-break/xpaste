@@ -10,9 +10,9 @@ import { qrBlockHTML, qrBoxesHTML, qrIcon, qrOpenable, qrWifi } from './qr';
 import { attachConsole, info } from './api/log';
 import { pinsToggle } from './api/shot';
 import {
-  accessibilityGranted, alfredImport, alfredScan, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickAlfredFile, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countUnpinned, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps, keyboardLayout,
+  accessibilityGranted, alfredImport, alfredScan, bootstrap, clearHistory, exportLogs, exportSnippets, importSnippets, pickAlfredFile, pickJsonFile, pickSavePath, updateAvailable, updateOpen, matchApps, collagePaste, collagePlan, pinRecord, splitPaste, splitPlan, splitSave, copy, copyMerged, copyTextPlain, countClearable, createSnippet, deleteRecords, finishOnboarding, frontendReady, getRecord, hidePanel, hotkeyStatus, installedApps, keyboardLayout,
   ocrProgress, openUrl, overlayBegin, pickFolder, prunePreview, reocr, requestAccessibility, requestScreenCapture, revealFile, saveSettings, saveSnippet, screenCaptureGranted, search, trcardPress,
-  setDialogOpen, setSnipByHotkey, setPaused, setPinned, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
+  setDialogOpen, setSnipByHotkey, setPaused, setFavorite, translateEngines, translateDownload, translateRecord, translateStatus, translateTest, undoDelete, updateSnippet,
 } from './api/commands';
 import {
   onConfirmClear,
@@ -73,6 +73,7 @@ import {
 } from './view';
 import { layout, range, ROW_H, scrollTo, topOf, type Cell } from './virtual-list';
 
+const starPath = 'm10 3 2.1 4.4 4.8.6-3.5 3.3.9 4.7L10 13.8 5.7 16l.9-4.7L3.1 8l4.8-.6z';
 const I = {
   text: '<path d="M4 5.5h12M4 10h12M4 14.5h7"/>',
   link: '<path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-.9.9"/><path d="M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l.9-.9"/>',
@@ -80,12 +81,11 @@ const I = {
   image: '<rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.5"/><path d="m4 15 4.5-4.5L12 14l2-2 3 3"/>',
   video: '<rect x="2.5" y="5" width="11" height="10" rx="2"/><path d="m13.5 9 4-2.5v7l-4-2.5"/>',
   file: '<path d="M5 3h6.5L15 6.5V17H5z"/><path d="M11 3v4h4"/>',
-  star: '<path d="m10 3 2.1 4.4 4.8.6-3.5 3.3.9 4.7L10 13.8 5.7 16l.9-4.7L3.1 8l4.8-.6z"/>',
+  star: `<path d="${starPath}"/>`,
+  starFill: `<path d="${starPath}" fill="currentColor"/>`,
   play: '<path d="M7 5v10l8-5z" fill="currentColor"/>',
   search: '<circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.3 3.3"/>',
   sliders: '<path d="M4 6h8M15.5 6h.5M4 14h.5M8 14h8"/><circle cx="13.5" cy="6" r="1.8"/><circle cx="6.5" cy="14" r="1.8"/>',
-  pin: '<path d="M7.5 3h5l-.8 5 2.8 3H5.5l2.8-3z"/><path d="M10 11v6"/>',
-  pinFill: '<path d="M7.5 3h5l-.8 5 2.8 3H5.5l2.8-3z" fill="currentColor"/><path d="M10 11v6"/>',
   copy: '<rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M13 7V5a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 4 5v6.5A1.5 1.5 0 0 0 5.5 13H7"/>',
   check: '<path d="m4.5 10.5 3.5 3.5 7.5-8"/>',
   trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6"/>',
@@ -157,7 +157,7 @@ bindLocale(() => { hf = timeFormatter(); });
 const win = $('#win'), list = $('#list'), rowsEl = $('#rows'), ind = $('#ind'), q = $<HTMLInputElement>('#q'), clearQ = $('#clearQ');
 const tabs = $('#tabs'), tabsBase = $('#tabsBase'), tabsOver = $('#tabsOver');
 const ptype = $('#ptype'), pbody = $('#pbody'), pmeta = $('#pmeta'), countEl = $('#count');
-const pinBtn = $<HTMLButtonElement>('#pinBtn'), copyBtn = $<HTMLButtonElement>('#copyBtn'), pactEl = $('.pact');
+const favBtn = $<HTMLButtonElement>('#favBtn'), copyBtn = $<HTMLButtonElement>('#copyBtn'), pactEl = $('.pact');
 const trBtn = $<HTMLButtonElement>('#trBtn'), splitBtn = $<HTMLButtonElement>('#splitBtn'), pinScreenBtn = $<HTMLButtonElement>('#pinScreenBtn'), splitBack = $<HTMLButtonElement>('#splitBack');
 const delBtn = $<HTMLButtonElement>('#delBtn'), saveSnipBtn = $<HTMLButtonElement>('#saveSnipBtn'), editSnipBtn = $<HTMLButtonElement>('#editSnipBtn');
 const snipBar = $('#snipBar');
@@ -231,6 +231,8 @@ function paintVerbLabels() {
 
 // —— 数据视图 ——
 const favMin = () => S.settings.frequentMinUses;
+const favoriteLabel = (on: boolean) => on ? '从常用移除' : '添加到常用';
+const favoriteIcon = (r: RecordSummary) => r.favoriteOverride ? 'starFill' : 'star';
 // 关掉表情包制作时表情包整个不出现（搜索里也没有），数据保留；网格里再按“全部 / 做好的 / AI 出的”筛
 const memeShown = (r: RecordSummary) => !isMeme(r) || (memeOn() && (S.filter !== 'meme' || ofSource(r, S.memeSrc)));
 const listed = () => fromApp(visible(S.records, S.filter, S.matchIds, favMin(), S.q, S.settings), S.app).filter(memeShown);
@@ -286,7 +288,7 @@ const metaLine = (r: RecordSummary) => {
   if (r.meme) return r.meme.source === 'ai' ? 'AI 出的' : '做好的';
   const parts = r.snippetBody !== null ? [`<span class="snip-of">${hl(r.snippetBody, hlTerm(r), S.settings)}</span>`, formatCount('used', r.uses)]
     : [...(S.app === null ? [esc(source(r))] : []), rel(r.copiedAt), r.kind === 'video' && r.durationSec !== null ? fmtDur(r.durationSec) : fmtBytes(r.size)];
-  if (isFav(r, favMin())) parts.push(`<span class="uses">${formatCount('used', r.uses)}</span>`);
+  if (r.uses > 0 && isFav(r, favMin())) parts.push(`<span class="uses">${formatCount('used', r.uses)}</span>`);
   // 命中来自图中文字时片段放最前：它是这一行出现在结果里的原因，放末尾在常见宽度下关键词会被省略号截掉
   const snip = S.snippets.get(r.id);
   if (snip) parts.unshift(`<span class="snip">${snip.qr ? '二维码' : '识别文字'}中含“${snippetHTML(snip.text, S.marks.get(r.id) ?? S.q, S.settings)}”</span>`);
@@ -294,9 +296,12 @@ const metaLine = (r: RecordSummary) => {
   return parts.join(' · ');
 };
 
-const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id === S.newId, hung = lineOn() && S.line.hung.includes(r.id)) => `
+const favoriteSource = (r: RecordSummary) => r.favoriteOverride ? '手动添加到常用，清空历史时保留' : '自动加入常用，按历史记录清理';
+const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id === S.newId) => {
+  const hung = lineOn() && S.line.hung.includes(r.id), fav = isFav(r, favMin());
+  return `
     <div class="item${isNew ? ' is-new' : ''}${S.removing.has(r.id) ? ' is-removing' : ''}${S.multi.has(r.id) ? ' is-multi' : ''}${stagger && i < 12 ? ' stg' : ''}" data-id="${r.id}" style="--i:${i}">
-      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? `片段，${r.snippetKeyword ? `关键词 ${esc(r.snippetKeyword)}，` : ''}` : isMeme(r) ? '表情包，' : ''}${LABEL[r.kind]}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}${hung ? '，已挂在晾衣绳上' : ''}" data-type="${typeOf(r)}">
+      <div class="row" role="option" id="opt-${r.id}" aria-selected="false" aria-posinset="${i + 1}" aria-label="${esc(r.title)}，${isSnip(r) ? `片段，${r.snippetKeyword ? `关键词 ${esc(r.snippetKeyword)}，` : ''}` : isMeme(r) ? '表情包，' : ''}${LABEL[r.kind]}${fav ? '，' + favoriteSource(r) : ''}${S.snippets.has(r.id) ? `，${S.snippets.get(r.id)!.qr ? '二维码' : '识别文字'}中含“${esc(S.snippets.get(r.id)!.text)}”` : ''}${hung ? '，已挂在晾衣绳上' : ''}" data-type="${typeOf(r)}">
         <div class="row-in">
           ${thumb(r)}
           <div class="main">
@@ -304,10 +309,10 @@ const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id ===
             <div class="meta">${metaLine(r)}</div>
           </div>
           <div class="tail">
-            ${hung ? '<span class="hung" role="img" aria-label="已挂在晾衣绳上"></span>' : ''}${r.pinned ? `<span class="pin-mark">${svg('pinFill')}</span>` : ''}${i < 9 ? `<kbd class="idx">${idxLabel(i)}</kbd>` : ''}
+            ${hung ? '<span class="hung" role="img" aria-label="已挂在晾衣绳上"></span>' : ''}${fav ? `<span class="fav-mark" data-manual="${!!r.favoriteOverride}">${svg(favoriteIcon(r))}</span>` : ''}${i < 9 ? `<kbd class="idx">${idxLabel(i)}</kbd>` : ''}
             <span class="qa" aria-hidden="true">
               ${isSnip(r) ? `<button type="button" tabindex="-1" data-qa="edit" title="编辑片段">${svg('pencil')}</button>`
-                : isMeme(r) ? '' : `<button type="button" tabindex="-1" data-qa="pin" title="${r.pinned ? '取消置顶' : '置顶'}">${svg(r.pinned ? 'pinFill' : 'pin')}</button>`}
+                : isMeme(r) ? '' : `<button type="button" tabindex="-1" data-qa="favorite" aria-pressed="${fav}" title="${favoriteLabel(fav)}">${svg(favoriteIcon(r))}</button>`}
               ${lineOn() && !isMeme(r) ? `<button type="button" tabindex="-1" data-qa="hang" title="挂到晾衣绳">${svg('hang')}</button>` : ''}
               ${beltOn() && !isMeme(r) ? `<button type="button" tabindex="-1" data-qa="belt" title="放上传送带">${svg('belt')}</button>` : ''}
               ${mixerOn() && r.kind !== 'video' && !isMeme(r) ? `<button type="button" tabindex="-1" data-qa="mixer" data-tip="放进搅拌机">${svg('cup')}</button>` : ''}
@@ -319,6 +324,7 @@ const rowHTML = (r: RecordSummary, i: number, stagger: boolean, isNew = r.id ===
         </div>
       </div>
     </div>`;
+};
 
 /** 总数（M25 规则 2）：“片段”分类是片段数，“全部”搜索时是历史数加片段数，其余是历史数 */
 function setCount(n: number) {
@@ -344,7 +350,7 @@ function emptyHTML() {
       : `<div class="empty"><span class="ring">${svg('inbox')}</span><p>没有来自 ${esc(S.app)} 的${f === 'all' ? '' : FL[f]}记录</p><button class="btn sm" type="button" data-act="reset">清除搜索与筛选</button></div>`;
   }
   const msg = qq ? `没有匹配“${esc(qq)}”的${f === 'all' ? '' : FL[f]}记录`
-    : f === 'fav' ? `还没有常用记录。同一条内容复制 ${favMin()} 次以上就会出现在这里`
+    : f === 'fav' ? `点击星标添加到常用，或使用同一条记录 ${favMin()} 次自动加入`
     : f === 'snip' ? '还没有片段。在历史记录上右键“存为片段…”，或在设置里新建'
     : `还没有${f === 'all' ? '' : FL[f]}记录，复制一次就会出现在这里`;
   return `<div class="empty"><span class="ring">${svg(qq ? 'search' : f === 'fav' ? 'star' : 'inbox')}</span><p>${msg}</p>
@@ -464,10 +470,10 @@ function markSel() {
   q.setAttribute('aria-activedescendant', r ? r.id : '');
 }
 
-// 精简模式的组标题：有片段组时是小标题，否则是置顶后的一条细线（M27 规则 6）
+// 精简模式只显示片段、表情包和历史记录的分组小标题。
 function headHTML(c: Extract<Cell, { kind: 'head' }>) {
   if (!compact()) return `<div class="ghead" role="presentation" id="gh${c.gi}">${esc(c.name)}<span>${c.count}</span></div>`;
-  return c.h === COMPACT.label ? `<div class="glabel" role="presentation">${esc(c.name)}</div>` : '<div class="rule" role="presentation"></div>';
+  return `<div class="glabel" role="presentation">${esc(c.name)}</div>`;
 }
 
 let paintRaf = 0;
@@ -501,7 +507,7 @@ function renderList({ scroll = false, stagger = false, base = 0, glide = '' } = 
   }
   if (compact()) {
     const gs = compactGroups(v, S.filter);
-    ({ cells: S.cells, total: S.total } = layout(gs, !snip, COMPACT.row, (gi) => compactHeadH(gs, gi)));
+    ({ cells: S.cells, total: S.total } = layout(gs, !snip, COMPACT.row, () => compactHeadH(gs)));
   } else ({ cells: S.cells, total: S.total } = layout(groups(v, S.filter), !snip));
   rowsEl.querySelector('.empty')?.remove();
   rowsEl.style.height = S.total + 'px';
@@ -603,14 +609,13 @@ function move(d: 1 | -1, instant: boolean, extend = false) {
   select(v[n].id, { scroll: true, instant, pan: 'instant' });
 }
 
-function setPin(on: boolean, instant: boolean) {
-  const sw = pinBtn.querySelector<HTMLElement>('.swap')!, st = on ? 'b' : 'a';
-  if (sw.dataset.state === st) return;
-  instantly(sw, instant, () => {
+function setFavoriteButton(on: boolean, instant: boolean, manual = on) {
+  const sw = favBtn.querySelector<HTMLElement>('.swap')!, st = manual ? 'b' : 'a';
+  favBtn.dataset.tip = favBtn.ariaLabel = favoriteLabel(on);
+  favBtn.setAttribute('aria-pressed', String(on));
+  if (sw.dataset.state !== st) instantly(sw, instant, () => {
     sw.dataset.state = st;
   });
-  pinBtn.setAttribute('aria-pressed', String(on));
-  pinBtn.setAttribute('aria-label', on ? '取消置顶' : '置顶');
 }
 
 // 精简模式的预览盖在列表上（M27 规则 8）：内容就是右侧预览，选中变了它跟着变；没有选中时不开
@@ -1001,11 +1006,13 @@ function renderPreview(fade = false) {
     setSplitUi(false);
     bodyFor = null;
   }
-  // 头部按钮（M25 规则 4）：历史是置顶、存为片段、删除、复制；片段是编辑、删除、复制。多选时只剩删除（规则 6）
+  // 头部按钮（M25 规则 4）：历史是常用、存为片段、删除、复制；片段是编辑、删除、复制。多选时只剩删除（规则 6）
   const bulk = S.multi.size >= 2, snip = !!r && isSnip(r);
   const rs = bulk ? multiRecords() : [], canMerge = bulk && bulkVerb(rs) !== null;
-  [pinBtn, copyBtn, delBtn, saveSnipBtn, editSnipBtn].forEach((b) => (b.disabled = !r || (bulk && b !== delBtn && !(b === copyBtn && canMerge))));
-  pinBtn.hidden = saveSnipBtn.hidden = snip;
+  [favBtn, copyBtn, delBtn, saveSnipBtn, editSnipBtn].forEach((b) => (b.disabled = !r || (bulk && b !== delBtn && !(b === copyBtn && canMerge))));
+  favBtn.hidden = saveSnipBtn.hidden = snip;
+  $('#favHint').hidden = !r || bulk || isLib(r);
+  setFavoriteButton(!!r && !bulk && isFav(r, favMin()), true, !bulk && !!r?.favoriteOverride);
   // 表情包的按钮（接着改、删除、粘贴）在预览正文里，没有信息栏；网格里没选中时也不放历史的按钮
   pactEl.hidden = pmeta.hidden = memeGrid() || (!bulk && !!r && isMeme(r));
   // 翻译入口只对可翻译的单条记录出现（M26 规则 1）
@@ -1058,9 +1065,8 @@ function renderPreview(fade = false) {
   ptype.innerHTML = isMeme(r) ? `<span class="tchip" data-type="meme">${svg('smile')}表情包</span>`
     : (snip ? `<span class="tchip" data-type="snip">${svg('snip')}片段</span>` : '')
       + `<span class="tchip" data-type="${r.kind}">${svg(r.kind)}${LABEL[r.kind]}</span>`
-      + (isFav(r, favMin()) ? `<span class="tchip" data-type="fav">${svg('star')}常用</span>` : '')
+      + (isFav(r, favMin()) ? `<span class="tchip" data-type="fav" data-tip="${favoriteSource(r)}">${svg(favoriteIcon(r))}常用</span>` : '')
       + (r.lang ? `<span class="chip">${esc(r.lang)}</span>` : '');
-  setPin(r.pinned, true);
   pmeta.innerHTML = isMeme(r) ? '' : metaHTML(r, S.detail?.id === r.id ? S.detail : null);
   if (bodyFor === r.id && isMeme(r)) {
     // 搜索词、用过次数变了：只换名字与元信息，大图不重载（动图不从头播）
@@ -1683,6 +1689,12 @@ function acceptSettings(s: Settings) {
   invalidateTranslations(s);
   const old = S.settings;
   S.settings = s;
+  // 保存和设置变更事件的到达顺序不固定，只在接收到新值时刷新一次。
+  if (old.frequentMinUses !== s.frequentMinUses || old.memeEnabled !== s.memeEnabled || old.editEnabled !== s.editEnabled) {
+    renderTabs(true);
+    renderSpectrum();
+    renderList();
+  }
   if (old.searchMatchCase !== s.searchMatchCase || old.searchFoldAccents !== s.searchFoldAccents || old.pinyinMode !== s.pinyinMode) {
     sugKey = '';
     if (q.value || S.q) void runSearch(q.value);
@@ -1743,9 +1755,9 @@ function copyRecord(id: number, plain = false) {
   copy(id, true, plain).then(
     (res) => {
       const cur = S.records.get(id);
-      // 事件可能还没到；并发的置顶、补全更新也不会让次数变少
+      // 事件可能还没到；并发的常用、补全更新也不会让次数变少
       const uses = Math.max(cur?.uses ?? 0, before.uses + 1);
-      const fav = !isFav(before, favMin()) && isFav({ uses, snippetBody: before.snippetBody }, favMin());
+      const fav = !isFav(before, favMin()) && isFav({ ...before, uses }, favMin());
       const msg = copyToast(res, S.platform.os, fav ? uses : null);
       if (msg) {
         toast(msg, {
@@ -1772,56 +1784,32 @@ function copyRecord(id: number, plain = false) {
   );
 }
 
-// 乐观更新，失败回滚；鼠标操作时 FLIP 平移到新分组，起点或终点没渲染就直接到位
 /** 图片记录钉到屏幕上（M23 规则 9）：成功后面板已收起，不再提示；失败留在面板里提示。 */
 function pinScreen(id: number) {
   if (S.records.get(id)?.kind !== 'image' || S.multi.size >= 2) return;
-  pinRecord(id).catch((err: AppError) => toast(err.kind === 'fileMissing' ? '原文件已移动或删除，无法钉到屏幕上' : err.message, { icon: 'pin' }));
+  pinRecord(id).catch((err: AppError) => toast(err.kind === 'fileMissing' ? '原文件已移动或删除，无法钉到屏幕上' : err.message, { icon: 'pinscreen' }));
 }
 
-function togglePin(id: number, animate: boolean) {
+// 星标只改变常用归属，不移动历史记录。移出当前分类时选中相邻项。
+const pendingFavorites = new Set<number>();
+async function toggleFavorite(id: number, animate: boolean) {
   const r = S.records.get(id);
-  // 片段、表情包不能置顶（M25 规则 8）
-  if (!r || isLib(r) || S.removing.has(id)) return;
-  const on = !r.pinned;
-  const setLocal = (pinned: boolean) => {
+  if (!r || isLib(r) || S.multi.size >= 2 || S.removing.has(id) || pendingFavorites.has(id)) return;
+  const on = !isFav(r, favMin());
+  pendingFavorites.add(id);
+  try {
+    await setFavorite(id, on);
     const cur = S.records.get(id);
-    if (cur) S.records.set(id, { ...cur, pinned });
-    if (id === S.sel) setPin(pinned, !animate);
-  };
-  const r0 = animate && !reduced.matches ? rowEl(id)?.getBoundingClientRect() : undefined;
-  const indFrom = ind.style.transform;
-  setLocal(on);
-  renderList({ scroll: id === S.sel });
-  const el = rowEl(id), top = topOf(S.cells, id);
-  const dy = r0 && el ? r0.top - el.getBoundingClientRect().top : 0;
-  if (el && dy) {
-    // 抬起的行要压在它滑过的 .vrow 之上，层级给外层定位元素
-    const v = el.closest<HTMLElement>('.vrow')!;
-    el.classList.add('lift');
-    v.style.zIndex = '2';
-    el.animate([{ transform: `translateY(${dy}px) scale(1.02)` }, { transform: 'translateY(0) scale(1)' }], { duration: 300, easing: EASE_MOVE })
-      .finished.finally(() => {
-        el.classList.remove('lift');
-        v.style.zIndex = '';
-      }).catch(() => {});
-    if (id === S.sel && top !== undefined) {
-      // 选中光标用同样的时长和曲线跟随
-      ind.style.transition = 'none';
-      ind.style.transform = indFrom;
-      void ind.offsetWidth;
-      ind.style.transition = `transform 300ms ${EASE_MOVE}, opacity 160ms ease`;
-      ind.style.transform = `translateY(${top}px)`;
-    }
+    if (!cur) return;
+    if (id === S.sel && (on || S.filter !== 'fav')) setFavoriteButton(on, !animate);
+    // record-updated 也可能先于命令结果到达。
+    if (cur.favoriteOverride !== on) handlers.updated({ ...cur, favoriteOverride: on });
+    toast(on ? '已添加到常用' : '已从常用移除', { icon: on ? 'starFill' : 'star' });
+  } catch (err) {
+    toast((err as AppError).message);
+  } finally {
+    pendingFavorites.delete(id);
   }
-  setPinned(id, on).then(
-    () => toast(on ? '已置顶，会一直显示在列表最上方' : '已取消置顶', { icon: on ? 'pinFill' : 'pin' }),
-    (err: AppError) => {
-      setLocal(!on);
-      renderList();
-      toast(err.message);
-    },
-  );
 }
 
 // 先播放滑出，后端确认后再从列表移除；records-removed 对 S.removing 中的 id 不做处理。
@@ -1925,6 +1913,11 @@ function undo() {
 
 // —— 右键菜单 ——
 let menuReturn: HTMLElement | null = null;
+function paintFavoriteMenu(r: RecordSummary) {
+  const fav = isFav(r, favMin());
+  $('#mFavorite').textContent = favoriteLabel(fav);
+  $('[data-m="favorite"] [data-icon]').innerHTML = svg(favoriteIcon(r));
+}
 function openMenu(id: number, x: number, y: number, viaKb: boolean, detail = details.get(id)) {
   const r = S.records.get(id);
   if (!r) return;
@@ -1936,15 +1929,15 @@ function openMenu(id: number, x: number, y: number, viaKb: boolean, detail = det
     return;
   }
   S.menuFor = id;
-  $('#mPin').textContent = r.pinned ? '取消置顶' : '置顶';
+  paintFavoriteMenu(r);
   const open = openLabel(r.kind, !!detail?.files.length, S.platform.os);
   mOpen.hidden = !open || bulk;
   $('#mOpen').textContent = open ?? '';
-  // 历史：粘贴、置顶、按类型的动作、存为片段…；片段：粘贴、编辑片段…、按类型的动作（M25 规则 6）
+  // 历史：粘贴、常用、按类型的动作、存为片段…；片段：粘贴、编辑片段…、按类型的动作（M25 规则 6）
   $('[data-m="copy"]').hidden = bulk;
   $('[data-m="copyPlain"]').hidden = bulk || !plainable(r);
   $('[data-m="peek"]').hidden = bulk || !compact();
-  $('[data-m="pin"]').hidden = $('[data-m="saveSnippet"]').hidden = bulk || isLib(r);
+  $('[data-m="favorite"]').hidden = $('[data-m="saveSnippet"]').hidden = bulk || isLib(r);
   $('[data-m="editSnippet"]').hidden = bulk || !snip;
   $('[data-m="translate"]').hidden = bulk || !translatable(r);
   $('[data-m="editText"]').hidden = bulk || !editOn() || !textEditable(r);
@@ -2082,10 +2075,14 @@ const handlers = {
   },
   updated: (s: RecordSummary) => {
     const prev = S.records.get(s.id);
+    if (S.filter === 'fav' && S.sel === s.id && prev && isFav(prev, favMin()) && !isFav(s, favMin())) {
+      S.sel = nextSelection(vis(), s.id);
+    }
     details.delete(s.id);
     applyUpdated(S.records, s);
+    if (S.menuFor === s.id) paintFavoriteMenu(s);
     // 选中视频的补全到了（时长或封面变了）：正文重取以显示封面与标签；正在播放（已有 <video>）时不打断。
-    // 置顶、复制计数、图标等其他更新不重取，免得预览滚动位置与焦点丢失
+    // 常用、复制计数、图标等其他更新不重取，免得预览滚动位置与焦点丢失
     if (s.id === bodyFor && s.kind === 'video' && !pbody.querySelector('video')
       && (prev?.durationSec !== s.durationSec || prev?.thumb !== s.thumb)) bodyFor = null;
     if (s.id === bodyFor && (s.kind === 'image' || s.kind === 'file') && (prev?.ocrState !== s.ocrState || prev?.qrCount !== s.qrCount)) refreshOcr(s.id);
@@ -2095,7 +2092,7 @@ const handlers = {
     // 识别文字或片段内容变了，库里的译文已清掉（M26 规则 12）；旧请求和下载回调也一并作废
     const sourceChanged = snipEdited || (!!prev && prev.ocrState !== s.ocrState && s.ocrState === 1);
     if (invalidateRecordTranslation(s.id, sourceChanged, trReq, trs, packOwner)) ++packSeq;
-    // 文件重采会更新正文索引。置顶记录的 copiedAt 不变，但合并总会增加 uses。
+    // 文件重采会更新正文索引。合并总会增加 uses。
     const fileRecaptured = s.kind === 'file' && prev?.uses !== s.uses;
     // 去重命中会改 copiedAt，需要重新排序；选中项的头部与信息栏随 select 刷新，不重取详情
     scheduleUpdatedPaint(
@@ -2204,14 +2201,14 @@ cfDlg.addEventListener('click', (e) => {
   if (t.closest('#cfOk')) closeConfirm(true);
   else if (t.closest('#cfCancel') || (t === cfDlg && cfDownOnBackdrop)) closeConfirm(false);
 });
-// 托盘“清空历史…”：后端已先唤起面板。置顶记录保留；列表由 records-removed 更新，待撤销状态由 removed 处理清掉
+// 托盘“清空历史…”：后端已先唤起面板。手动加入常用的记录保留；列表由 records-removed 更新，待撤销状态由 removed 处理清掉
 // 返回提示文案（取消时为 null），设置对话框里的入口把它写进行内（提示条在对话框下面看不见）
 async function confirmClear(): Promise<string | null> {
   let msg: string, icon: keyof typeof I = 'check';
   try {
-    const n = await countUnpinned();
+    const n = await countClearable();
     if (n === 0) msg = '没有可删除的记录';
-    else if (!(await confirm({ title: '清空历史', body: formatCount('unpinned', n) + keptNote(memeOn()), ok: formatCount('delete', n), danger: true }))) return null;
+    else if (!(await confirm({ title: '清空历史', body: formatCount('clearHistory', n) + keptNote(memeOn()), ok: formatCount('delete', n), danger: true }))) return null;
     else [msg, icon] = [formatCount('deleted', await clearHistory()), 'trash'];
   } catch (e) {
     msg = (e as AppError).message;
@@ -3719,19 +3716,10 @@ async function submitSettings() {
       }
     }
     await saveSettings(s);
-    // 表情包制作的开关也改分类栏：关掉时“表情包”分类和搜索里的表情包都不出现；改字的开关改行上的按钮
-    const favChanged = s.frequentMinUses !== S.settings.frequentMinUses || s.memeEnabled !== S.settings.memeEnabled || s.editEnabled !== S.settings.editEnabled;
     const styleChanged = s.panelStyle !== S.settings.panelStyle;
     acceptSettings(s);
     refreshEngines();
     if (snipDlg.open) syncSnipKw();
-    // 常用阈值只在前端用：立即按新阈值重算分类计数、列表与预览标签
-    if (favChanged) {
-      renderTabs(true);
-      // 先重绘频谱（常用分类下的变暗随阈值变），再 renderList，同 setFilter
-      renderSpectrum();
-      renderList();
-    }
     // 片段快捷键是连按两下修饰键、却没有辅助功能权限：照样保存，提示授权后生效（M25 规则 13）
     const needPerm = isDoubleTap(s.snippetHotkey) && !(await accessibilityGranted().catch(() => true));
     closeSettings();
@@ -4392,7 +4380,7 @@ document.addEventListener('keydown', (e) => {
       }
       return;
     }
-    case 'pin': return void (sel !== null && togglePin(sel, false));
+    case 'favorite': return void (sel !== null && toggleFavorite(sel, false));
     case 'pinScreen': return void (sel !== null && pinScreen(sel));
     case 'filter': return setFilter(cycleFilter(S.filter, a.d, memeTab()), true);
     case 'undo': return undo();
@@ -4918,7 +4906,7 @@ list.addEventListener('click', (e) => {
   // 精简模式没有预览，单击直接粘贴；双击的第二下不再粘贴一次（M27 规则 13）
   if (compact() && e.detail < 2) copyRecord(id);
   if (qa === 'copy') copyRecord(id);
-  if (qa === 'pin') togglePin(id, true);
+  if (qa === 'favorite') toggleFavorite(id, true);
   if (qa === 'edit') void openSnippet('edit', id, 'row');
   if (qa === 'hang') hangRecord(id);
   if (qa === 'belt') putOnBelt(id, group);
@@ -5200,7 +5188,7 @@ void onPanelHidden(() => {
   if (d.hovered) void lineHide().catch((err: AppError) => void info(`收起晾衣绳失败 kind=${err.kind}`));
 });
 
-pinBtn.addEventListener('click', (e) => S.sel !== null && togglePin(S.sel, e.detail !== 0));
+favBtn.addEventListener('click', (e) => S.sel !== null && toggleFavorite(S.sel, e.detail !== 0));
 copyBtn.addEventListener('click', () => (S.multi.size >= 2 ? pasteSelection() : S.sel !== null && copyRecord(S.sel)));
 trBtn.addEventListener('click', () => S.sel !== null && doTranslate(S.sel));
 // 设置对话框留在确认框下面；列表与频谱由 records-removed 刷新
@@ -5223,7 +5211,7 @@ menu.addEventListener('click', (e) => {
   if (m === 'copy') copyRecord(id);
   if (m === 'copyPlain') copyRecord(id, true);
   if (m === 'peek') setPeek(true);
-  if (m === 'pin') togglePin(id, mouse);
+  if (m === 'favorite') toggleFavorite(id, mouse);
   if (m === 'open') openFromMenu(id);
   if (m === 'saveSnippet') void openSnippet('save', id, 'menu');
   if (m === 'editSnippet') void openSnippet('edit', id, 'menu');

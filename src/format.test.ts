@@ -61,6 +61,14 @@ test('fmtFps 去掉多余的小数', () => assert.equal(fmtFps(30), '30 fps'));
 test('FILTERS 顺序：片段在常用之后', () =>
   assert.deepEqual(FILTERS.map((f) => f[0]).slice(0, 3), ['all', 'fav', 'snip']));
 
+test('移出常用后，继续使用或调低阈值不会自动加回，手动添加仍然有效', () => {
+  const removed = { uses: 3, snippetBody: null, favoriteOverride: false };
+  assert.equal(isFav(removed, 3), false);
+  assert.equal(isFav({ ...removed, uses: 4 }, 2), false);
+  assert.equal(isFav({ ...removed, favoriteOverride: true }, 99), true);
+  assert.equal(isFav({ ...removed, favoriteOverride: true, meme: {} }, 3), false);
+});
+
 test('isFav 对片段恒为 false', () => {
   assert.equal(isFav({ uses: 99, snippetBody: 'x' }, 3), false);
   assert.equal(isFav({ uses: 3, snippetBody: null }, 3), true);

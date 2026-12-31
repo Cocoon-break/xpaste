@@ -1374,14 +1374,15 @@ pub struct RecordSummary {
     pub app: Option<AppSummary>,
     pub copied_at: i64,
     pub uses: u32,
-    pub pinned: bool,
+    /// 手动加入或移出“常用”。None 时按使用次数判断。
+    pub favorite_override: Option<bool>,
     pub size: u64,
     pub lang: Option<String>,
     pub thumb: Option<String>,
     pub duration_sec: Option<f64>,
     /// 见 [`ocr_state`]；非图片记录恒为 0，不被消费
     pub ocr_state: u8,
-    /// 不为 None 即片段，值是列表第二行的摘要（M25 规则 10）；前端按它判断，不看 pinned
+    /// 不为 None 即片段，值是列表第二行的摘要（M25 规则 10）；前端按它判断
     pub snippet_body: Option<String>,
     /// 片段的关键词（M25 规则 12）；非片段恒为 None
     pub snippet_keyword: Option<String>,
@@ -1395,7 +1396,7 @@ pub struct RecordSummary {
     pub file_count: Option<u32>,
     /// 图片里识别出的二维码个数，没有为 0（M22）
     pub qr_count: u32,
-    /// 不为 None 即表情包；前端按它判断，不看 pinned
+    /// 不为 None 即表情包；前端按它判断
     pub meme: Option<MemeInfo>,
 }
 
@@ -1442,7 +1443,7 @@ impl fmt::Debug for RecordSummary {
             .field("kind", &self.kind)
             .field("size", &self.size)
             .field("uses", &self.uses)
-            .field("pinned", &self.pinned)
+            .field("favorite_override", &self.favorite_override)
             .field("copied_at", &self.copied_at)
             .finish()
     }
@@ -2912,7 +2913,7 @@ mod tests {
             }),
             copied_at: 0,
             uses: 0,
-            pinned: false,
+            favorite_override: None,
             size: 3,
             lang: None,
             thumb: None,

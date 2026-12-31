@@ -49,7 +49,7 @@
       ],
       [
         "p",
-        "在菜单栏暂停记录或退出应用即可停止记录。可在 macOS 系统设置的隐私与安全性中撤销权限。普通历史默认保留 30 天，最多 500 条，可在设置中调整。清空历史会保留置顶记录和片段，请单独删除。其他保存的作品、导出文件与备份也请分别删除。删除本机记录不会删除 Apple 保存的交易。"
+        "在菜单栏暂停记录或退出应用即可停止记录。可在 macOS 系统设置的隐私与安全性中撤销权限。普通历史默认保留 30 天，最多 500 条，可在设置中调整。清空历史会保留手动添加到常用的记录和片段，请单独删除。其他保存的作品、导出文件与备份也请分别删除。删除本机记录不会删除 Apple 保存的交易。"
       ],
       [
         "p",
@@ -119,7 +119,7 @@
       ],
       [
         "p",
-        "Pause recording in the menu bar or quit xPaste to stop recording. Revoke permissions in System Settings under Privacy & Security. Ordinary history defaults to 30 days and up to 500 items. You can change both limits. Clearing history keeps pinned items and snippets. Delete them separately, along with other saved work, exports and backups. Clearing local data leaves Apple’s transaction records intact."
+        "Pause recording in the menu bar or quit xPaste to stop recording. Revoke permissions in System Settings under Privacy & Security. Ordinary history defaults to 30 days and up to 500 items. You can change both limits. Clearing history keeps manually starred items and snippets. Delete them separately, along with other saved work, exports and backups. Clearing local data leaves Apple’s transaction records intact."
       ],
       [
         "p",

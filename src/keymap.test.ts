@@ -28,10 +28,13 @@ test('Mod+Backspace 搜索框有字时不删记录', () =>
 test('Delete 搜索框为空时删除', () =>
   assert.deepEqual(keyAction(ev({ key: 'Delete' }), ctx()), { t: 'delete' }));
 
-test('Mod+Shift+P 钉在屏幕上，Mod+P 仍是置顶', () => {
+test('Mod+Shift+P 钉在屏幕上，Mod+P 切换常用', () => {
   assert.deepEqual(keyAction(ev({ key: 'P', mod: true, shift: true }), ctx()), { t: 'pinScreen' });
   assert.equal(keyAction(ev({ key: 'P', mod: true, shift: true, repeat: true }), ctx()), null);
-  assert.deepEqual(keyAction(ev({ key: 'p', mod: true }), ctx()), { t: 'pin' });
+  assert.deepEqual(keyAction(ev({ key: 'p', mod: true }), ctx()), { t: 'favorite' });
+  for (const state of [{ hasSel: false }, { selIsSnip: true }, { selIsMeme: true }, { multi: 2 }]) {
+    assert.equal(keyAction(ev({ key: 'p', mod: true }), ctx(state)), null);
+  }
 });
 
 test('Esc 先清搜索再隐藏', () => {
@@ -62,7 +65,7 @@ test('Shift+F10 打开菜单；焦点在按钮上时字符不转搜索', () => {
 test('Mod+→ 切换分类', () =>
   assert.deepEqual(keyAction(ev({ key: 'ArrowRight', mod: true }), ctx()), { t: 'filter', d: 1 }));
 
-test('按住不重复触发删除、复制、置顶', () => {
+test('按住不重复触发删除、复制、切换常用', () => {
   assert.equal(keyAction(ev({ key: 'Backspace', mod: true, repeat: true }), ctx()), null);
   assert.equal(keyAction(ev({ key: 'Delete', repeat: true }), ctx()), null);
   assert.equal(keyAction(ev({ key: 'Enter', repeat: true }), ctx()), null);
@@ -229,7 +232,7 @@ test('“表情包”分类的键位', () => {
   // Mod+←/→ 照常切换分类；↑/↓ 照常移动（由面板按行换算）；Shift+↑/↓ 不连选
   assert.deepEqual(k({ key: 'ArrowRight', mod: true }), { t: 'filter', d: 1 });
   assert.deepEqual(k({ key: 'ArrowDown', shift: true }), { t: 'move', d: 1, instant: false });
-  // 置顶、存为片段不适用；删除、直接贴照常
+  // 切换常用、存为片段不适用；删除、直接贴照常
   assert.equal(k({ key: 'p', mod: true }), null);
   assert.equal(k({ key: 's', mod: true }), null);
   assert.deepEqual(k({ key: 'Delete' }), { t: 'delete' });
@@ -237,7 +240,7 @@ test('“表情包”分类的键位', () => {
   assert.deepEqual(k({ code: 'Digit2', mod: true }), { t: 'copyIndex', i: 1 });
 });
 
-test('“全部”搜索结果里选中表情包：Mod+E 也是接着改，不能置顶', () => {
+test('“全部”搜索结果里选中表情包：Mod+E 也是接着改，不能切换常用', () => {
   const k = (o: Partial<KeyEv>) => keyAction(ev(o), ctx({ meme: true, selIsMeme: true }));
   assert.deepEqual(k({ key: 'e', mod: true }), { t: 'editMeme' });
   assert.equal(k({ key: 'p', mod: true }), null);

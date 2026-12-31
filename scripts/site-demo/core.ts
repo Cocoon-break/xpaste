@@ -62,6 +62,8 @@ export const settings: Settings = {
 };
 
 const byId = (id: number) => RECORDS.find((r) => r.id === id);
+const isHistory = (r: Demo) => r.snippetBody === null && !r.meme;
+const clearable = (r: Demo) => isHistory(r) && !r.favoriteOverride;
 const removed: Demo[] = [];
 
 const haystack = (r: Demo) =>
@@ -138,7 +140,7 @@ const APP_PY: Record<string, string[]> = {
 
 const handlers: Record<string, (a: any) => unknown> = {
   bootstrap: (): Bootstrap => ({
-    settings,
+    settings: { ...settings },
     platform: { os: q.get('os') === 'windows' ? 'windows' : 'macos', material: 'glass', macosMajor: 26, ocrLanguages: [] },
     records: RECORDS.map(summary),
     firstRun: false,
@@ -207,9 +209,11 @@ const handlers: Record<string, (a: any) => unknown> = {
   split_save: ({ cuts }) => Array.from({ length: (cuts as number[]).length + 1 }, (_, i) => `演示-${i + 1}.png`),
   export_snippets: () => fail('internal', '演示页面不导出片段'),
   import_snippets: () => fail('internal', '演示页面不导入片段'),
-  set_pinned: ({ id, on }) => {
+  set_favorite: ({ id, on }) => {
     const r = byId(id);
-    if (r) { r.pinned = on; void emit('record-updated', summary(r)); }
+    if (!r || !isHistory(r)) return fail('invalid', '只能对历史记录设置常用');
+    r.favoriteOverride = on;
+    void emit('record-updated', summary(r));
   },
   delete: ({ ids }: { ids: number[] }) => {
     for (const id of ids) {
@@ -252,18 +256,18 @@ const handlers: Record<string, (a: any) => unknown> = {
     void emit('record-updated', summary(r));
   },
   clear_history: () => {
-    const ids = RECORDS.filter((r) => !r.pinned && r.snippetBody === null).map((r) => r.id);
+    const ids = RECORDS.filter(clearable).map((r) => r.id);
     handlers.delete({ ids });
     return ids.length;
   },
-  count_unpinned: () => RECORDS.filter((r) => !r.pinned && r.snippetBody === null).length,
+  count_clearable: () => RECORDS.filter(clearable).length,
   prune_preview: () => 0,
   // 设置里 Pro 页底部的库统计（个数、字节）：演示里没有库
   meme_library_stats: () => [0, 0],
   te_recent_stats: () => [0, 0],
   save_settings: ({ settings: s }: { settings: Settings }) => {
     Object.assign(settings, s);
-    void emit('settings-changed', settings);
+    void emit('settings-changed', { ...settings });
   },
   set_paused: ({ on }) => void emit('paused-changed', on),
   accessibility_granted: () => true,

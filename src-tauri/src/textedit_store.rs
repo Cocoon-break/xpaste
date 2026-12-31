@@ -1171,7 +1171,7 @@ mod tests {
         let d = t.te();
         let (job, base) = one(&d);
         let mut store = xpaste_core::Store::open(&t.0).unwrap();
-        store.clear_unpinned().unwrap();
+        store.clear_history().unwrap();
         store.prune_retention(Some(1), i64::MAX).unwrap();
         store.prune_capacity(0).unwrap();
         store.purge_all_soft_deleted().unwrap();

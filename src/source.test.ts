@@ -4,7 +4,7 @@ import type { RecordSummary } from './api/types.ts';
 import { appCounts, bestApp, freshSug, fromApp } from './source.ts';
 
 const mk = (id: number, app: string | null, over: Partial<RecordSummary> = {}): RecordSummary => ({
-  id, kind: 'text', title: '', app: app === null ? null : { name: app, icon: null }, copiedAt: 0, uses: 0, pinned: false,
+  id, kind: 'text', title: '', app: app === null ? null : { name: app, icon: null }, copiedAt: 0, uses: 0, favoriteOverride: null,
   size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, snippetKeyword: null, snippetAuto: false, lines: null, url: null, fileCount: null, meme: null, qrCount: 0, ...over,
 });
 

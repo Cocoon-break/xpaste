@@ -26,7 +26,11 @@ On first launch, review the clipboard notice before enabling history. On macOS, 
 
 Type a word, part of a URL or an app name. Press Tab to accept a source app suggestion. With an empty search box, press Backspace to remove that filter. Pinyin search can match Chinese titles. When English abbreviations produce unwanted results, turn off pinyin in builds that offer the option. Case and accent preferences affect search independently of snippet expansion.
 
-Select a category to narrow the list. Frequently Used groups items by use count. Pin an item to keep it above recent history. The timeline shows activity over the last 24 hours. Zoom in to separate nearby copies. Right-click an item for available actions. Undo a deletion within five seconds with Command Z.
+Select a category to narrow the list. Frequently Used sorts clips by use count. Click the star or press Command P to add or remove the selected clip without changing its place in history. Removed clips stay out until you add them again.
+
+A filled star in the list marks a manually added clip, including clips pinned in earlier versions. These clips survive history cleanup. An outlined star marks an automatic entry after three uses by default. Normal retention limits still apply to these entries. To keep an automatic entry, remove it from Frequently Used, then star it again in All.
+
+The timeline shows activity over the last 24 hours. Zoom in to separate nearby copies. Right-click an item for available actions. Undo a deletion within five seconds with Command Z.
 
 ### Images and files
 
@@ -99,7 +103,7 @@ On Windows substitute Ctrl for Command and Alt for Option. The shortcuts shown i
 | Select a clip and paste | Up or Down, then Return |
 | Paste a numbered clip | Command 1–9 |
 | Change category | Command Left or Right |
-| Pin a clip | Command P |
+| Add to or remove from Frequently Used | Command P |
 | Translate a clip or selected text | Command T or Option Shift T |
 | New, save or edit snippet | Command N, Command S or Command E |
 | Screenshot or record screen | Option Shift A or Option Shift R |
@@ -111,7 +115,7 @@ On Windows substitute Ctrl for Command and Alt for Option. The shortcuts shown i
 
 ## Data and privacy
 
-History is stored in a local SQLite database without separate database encryption. The store edition uses its own sandbox. Direct builds use `~/Library/Application Support/xPaste/` on Mac or `%APPDATA%\xPaste\` on Windows. When automatic expansion is active, recent typing is matched in memory. Pause history before copying sensitive material. Clearing history preserves pinned items, snippets and separately saved work.
+History is stored in a local SQLite database without separate database encryption. The store edition uses its own sandbox. Direct builds use `~/Library/Application Support/xPaste/` on Mac or `%APPDATA%\xPaste\` on Windows. When automatic expansion is active, recent typing is matched in memory. Pause history before copying sensitive material. Clearing history preserves manually starred clips, snippets and separately saved work.
 
 The store edition uses on-device translation and recognition. App Store purchases and language downloads can require a connection. Direct builds can contact update and license services or send content to a configured translation or AI service when you use those features.
 

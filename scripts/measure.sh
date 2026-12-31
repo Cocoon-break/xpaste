@@ -398,7 +398,7 @@ run_crash() {
   [[ -z $TOUCHED ]] || ok=不判定
   echo "结果 强杀恢复 bootstrap=$(log_count 'bootstrap 返回 3 条记录') integrity_check=$integrity 达标=$ok"
 
-  # 置顶第一条并复制，正常退出后再启动，两次导出应一致
+  # 把第一条添加到常用并复制，正常退出后再启动，两次导出应一致
   open_doc
   front_ok
   key "$HOTKEY"
@@ -412,11 +412,11 @@ run_crash() {
     key "$HOTKEY"
   fi
   sleep 0.6
-  a=$(q 'select id, pinned, uses, copied_at from records order by id')
+  a=$(q 'select id, pinned, favorite_excluded, uses, copied_at from records order by id')
   stop_app TERM
   launch
   wait_log 'bootstrap 返回 3 条记录' 30 2 || true
-  b=$(q 'select id, pinned, uses, copied_at from records order by id')
+  b=$(q 'select id, pinned, favorite_excluded, uses, copied_at from records order by id')
   stop_app
   ok=是
   [[ $a == "$b" ]] || ok=否

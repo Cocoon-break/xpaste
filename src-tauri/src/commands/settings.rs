@@ -676,7 +676,7 @@ pub fn save_settings(
     Ok(())
 }
 
-/// 按给定规则会清理掉的非置顶记录数（设置页确认用）。
+/// 按给定规则会清理掉的可清理的历史记录数（设置页确认用）。
 #[tauri::command(async)]
 pub fn prune_preview(
     state: State<'_, AppState>,
@@ -1362,7 +1362,7 @@ mod tests {
                 prune_preview,
                 crate::commands::panel::screen_capture_granted,
                 crate::commands::records::search,
-                crate::commands::records::count_unpinned,
+                crate::commands::records::count_clearable,
                 crate::commands::records::ocr_progress,
                 crate::commands::records::copy_text_plain,
             ])
