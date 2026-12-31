@@ -51,9 +51,14 @@ export function arrowPolygon(x0: number, y0: number, x1: number, y1: number, s: 
 /** 下一个序号：已有序号标注的个数 + 1。 */
 export const nextStep = (objs: Obj[]) => objs.filter((o) => o.t === 'step').length + 1;
 
-/** 画一个标注。`pix` 是马赛克底图（与 canvas 同为物理像素尺寸），马赛克笔迹用它做图案描边。 */
-export function drawObj(c: CanvasRenderingContext2D, o: Obj, pix: CanvasImageSource) {
+/** 画一个标注。马赛克图案按选区预先对齐，同一次重画共用。 */
+export function drawObj(c: CanvasRenderingContext2D, o: Obj, pat: CanvasPattern | null) {
   c.save();
+  try { paintObj(c, o, pat); }
+  finally { c.restore(); }
+}
+
+function paintObj(c: CanvasRenderingContext2D, o: Obj, pat: CanvasPattern | null) {
   c.strokeStyle = c.fillStyle = o.color;
   c.lineCap = c.lineJoin = 'round';
   const s = STROKE[o.size];
@@ -78,18 +83,14 @@ export function drawObj(c: CanvasRenderingContext2D, o: Obj, pix: CanvasImageSou
     if (p.length > 1) c.lineTo(p[p.length - 1][0], p[p.length - 1][1]);
     c.stroke();
   } else if (o.t === 'mosaic') {
-    // 底图按物理像素对齐：图案变换抵消当前的缩放
-    const pat = c.createPattern(pix, 'no-repeat');
-    if (pat) {
-      pat.setTransform(c.getTransform().invertSelf());
-      c.strokeStyle = pat;
-      c.lineWidth = MOSAIC[o.size];
-      const p = o.pts;
-      c.beginPath(); c.moveTo(p[0][0], p[0][1]);
-      c.lineTo(p.length === 1 ? p[0][0] + 0.1 : p[1][0], p.length === 1 ? p[0][1] : p[1][1]);
-      for (let i = 2; i < p.length; i++) c.lineTo(p[i][0], p[i][1]);
-      c.stroke();
-    }
+    // 缩略图还没到时先遮住笔迹。导出必须等到真实图案绘制完成。
+    c.strokeStyle = pat ?? '#333';
+    c.lineWidth = MOSAIC[o.size];
+    const p = o.pts;
+    c.beginPath(); c.moveTo(p[0][0], p[0][1]);
+    c.lineTo(p.length === 1 ? p[0][0] + 0.1 : p[1][0], p.length === 1 ? p[0][1] : p[1][1]);
+    for (let i = 2; i < p.length; i++) c.lineTo(p[i][0], p[i][1]);
+    c.stroke();
   } else if (o.t === 'text') {
     const fs = FONT[o.size];
     c.font = `600 ${fs}px ${UI}`; c.textBaseline = 'top';
@@ -104,5 +105,4 @@ export function drawObj(c: CanvasRenderingContext2D, o: Obj, pix: CanvasImageSou
     c.font = `700 ${Math.round(rad * 1.15)}px ${UI}`; c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillText(String(o.n), o.x, o.y + 1);
   }
-  c.restore();
 }

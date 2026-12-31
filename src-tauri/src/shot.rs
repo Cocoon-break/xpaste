@@ -1,9 +1,11 @@
 //! 截图会话与每屏遮罩窗口（M23 规则 1、4）。
 //!
 //! 流程：快捷键 → `begin` 在后台线程冻结所有显示器 → 给每块屏的遮罩 `shot-<i>` 发 `shot-begin`
-//! → 遮罩用 `shot_frame` 取冻结图、画好后 `shot_ready` 上屏 → 全部就绪后光标所在屏拿键盘焦点
+//! → 原生底图安装完成或网页画好冻结图后用 `shot_ready` 上屏 → 全部就绪后光标所在屏拿键盘焦点
 //! → 遮罩合成 PNG 交给 `shot_finish` 做复制 / 保存 / 识别文字 / 贴图（M23 规则 7）→ 提示条 → `shot_cancel`。
 
+mod pixels;
+use pixels::Pixels;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{MutexGuard, PoisonError, mpsc};
@@ -71,30 +73,24 @@ pub fn cursor_on(frames: &[Frame], c: (f64, f64), points: bool) -> Option<(usize
     })
 }
 
-/// 一块屏的冻结结果：位置与缩放留到动作完成，像素由遮罩取走一次。
+/// 一块屏的冻结结果：原生底图保留像素到动作完成，网页底图只取走一次。
 pub struct Screen {
     /// 显示器 id（macOS 为 `CGDirectDisplayID`），录屏用
     id: u32,
     origin: (f64, f64),
     size: (f64, f64),
     scale: f64,
-    /// `shot_frame` 的响应体：小端 `u32` 宽、高，接着是 RGBA。冻结时就拼好（在锁外），
-    /// 遮罩取走时原样交出、不再拷贝几十 MB；取走后为空
-    bytes: Vec<u8>,
+    pixels: Option<Pixels>,
 }
 
 impl From<Frame> for Screen {
     fn from(f: Frame) -> Self {
-        let mut bytes = Vec::with_capacity(8 + f.rgba.len());
-        bytes.extend_from_slice(&f.px.0.to_le_bytes());
-        bytes.extend_from_slice(&f.px.1.to_le_bytes());
-        bytes.extend_from_slice(&f.rgba);
         Self {
             id: f.id,
             origin: f.origin,
             size: f.size,
             scale: f.scale,
-            bytes,
+            pixels: Some(Pixels::new(f.px, f.rgba)),
         }
     }
 }
@@ -105,6 +101,8 @@ pub struct Session {
     frames: Vec<Screen>,
     payloads: Vec<BeginPayload>,
     active: bool,
+    /// 提示条仍占用本代，不能再接收迟到的底图、就绪或输出。
+    toast: bool,
     /// 每次开始加一，后台冻结线程据此认出自己是否已过期
     generation: u64,
     started: Option<Instant>,
@@ -184,6 +182,21 @@ impl Session {
         self.active && self.generation == generation
     }
 
+    fn capturing(&self, generation: u64) -> bool {
+        self.is_current(generation) && !self.toast
+    }
+
+    fn showing_toast(&self, generation: u64) -> bool {
+        self.is_current(generation) && self.toast
+    }
+
+    fn toast_expired(&self, now: Instant) -> bool {
+        self.toast
+            && self
+                .started
+                .is_some_and(|t| now.saturating_duration_since(t) > STALE)
+    }
+
     pub fn set_frames(&mut self, f: Vec<Screen>) {
         self.ready = vec![false; f.len()];
         self.frames = f;
@@ -204,10 +217,20 @@ impl Session {
         self.frames.get(i).map(|f| (f.origin, f.size))
     }
 
-    /// 取走第 `i` 块屏的 `shot_frame` 响应体（只移动、不拷贝）；已取走或冻结图已释放时为 `None`。
-    pub fn take_frame(&mut self, i: usize) -> Option<Vec<u8>> {
-        let bytes = std::mem::take(&mut self.frames.get_mut(i)?.bytes);
-        (!bytes.is_empty()).then_some(bytes)
+    /// 原生底图和局部读取共享同一份只读像素。旧请求不能读取下一次截图。
+    fn pixels(&self, generation: u64, i: usize) -> Option<Pixels> {
+        if !self.is_current(generation) || !self.payloads.get(i)?.native {
+            return None;
+        }
+        self.frames.get(i)?.pixels.clone()
+    }
+
+    /// 网页底图直接移交原始缓冲区，尺寸由启动载荷携带。
+    pub fn take_frame(&mut self, generation: u64, i: usize) -> Option<Vec<u8>> {
+        if !self.is_current(generation) || self.payloads.get(i).is_some_and(|p| p.native) {
+            return None;
+        }
+        Some(self.frames.get_mut(i)?.pixels.take()?.into_bytes())
     }
 
     /// 已全部上屏的遮罩个数；没有全部上屏时为 0（`begin` 据此检查遮罩是否还在）。
@@ -261,11 +284,11 @@ impl Session {
         }
     }
 
-    /// 看门狗：`generation` 这次截图已全部上屏（不在提示条模式）、距最后一次心跳超过 `STALE`，
+    /// 看门狗：`generation` 这次截图已有屏上屏（不在提示条模式）、距最后一次心跳超过 `STALE`，
     /// 视为遮罩页卡死或崩溃（M23 规则 1）。提示条模式已释放就绪状态，不判。
     pub fn unresponsive_at(&self, generation: u64, now: Instant) -> bool {
         self.is_current(generation)
-            && self.all_ready()
+            && self.ready.iter().any(|r| *r)
             && self
                 .alive
                 .is_some_and(|t| now.saturating_duration_since(t) > STALE)
@@ -275,19 +298,13 @@ impl Session {
         !self.ready.is_empty() && self.ready.iter().all(|r| *r)
     }
 
-    /// 记第 `i` 块屏已上屏；恰好让全部就绪的那一次返回 `Some(true)`，重复或越界的序号不算。
-    /// `generation` 不是当前这次截图（上次的遮罩迟到的就绪）时返回 `None`，什么也不记。
+    /// 只接受当前截图中每块屏第一次就绪。返回是否刚好全部就绪。
     pub fn mark_ready(&mut self, generation: u64, i: usize) -> Option<bool> {
-        if !self.is_current(generation) {
+        if !self.capturing(generation) || *self.ready.get(i)? {
             return None;
         }
-        Some(match self.ready.get_mut(i) {
-            Some(r) if !*r => {
-                *r = true;
-                self.ready.iter().all(|r| *r)
-            }
-            _ => false,
-        })
+        self.ready[i] = true;
+        Some(self.all_ready())
     }
 
     /// 认领本次截图的输出；已有动作在执行或已完成时返回 false。
@@ -304,6 +321,7 @@ impl Session {
     /// 计时从现在重新算：前端没调 `shot_cancel` 时，`STALE` 之后的快捷键照常开始新的一次。
     /// 返回截图前的前台窗口并清掉它：键盘只还一次，之后 `shot_cancel` 不会把用户已切去的应用又切回来。
     pub fn finish(&mut self, now: Instant) -> Option<isize> {
+        self.toast = true;
         self.frames.clear();
         self.payloads.clear();
         self.ready.clear();
@@ -322,6 +340,9 @@ pub struct BeginPayload {
     index: usize,
     /// 本次截图的代数，前端调 `shot_ready` 时带回
     generation: u64,
+    /// 取帧前就能校准选区坐标。
+    pixels: (u32, u32),
+    native: bool,
     /// 与该屏相交的窗口，由前到后，供吸附
     rects: Vec<LRect>,
     /// 只有光标所在那块屏有值
@@ -470,10 +491,11 @@ pub fn begin(app: &AppHandle, mode: Mode) {
         }
         // 没有屏幕录制权限：不显示遮罩，改由面板提示授权（M23 规则 2）。刚开始的会话撤掉，卡住的旧遮罩一并撤下
         if !granted {
+            let generation = s.generation();
             s.end();
             drop(s);
             if was_active {
-                hide_overlays(app);
+                hide_overlays(app, generation);
             }
             // 改字还能拖图、粘贴、挑最近的图：直接开空白窗口
             if mode == Mode::Edit {
@@ -515,7 +537,7 @@ pub fn begin(app: &AppHandle, mode: Mode) {
             "shot 上次截图卡住（遮罩丢失或 {}s 内未全部上屏），重新开始",
             STALE.as_secs()
         );
-        hide_overlays(app);
+        hide_overlays(app, generation);
     }
     // 面板不能被截进去
     if hide_panel {
@@ -523,10 +545,6 @@ pub fn begin(app: &AppHandle, mode: Mode) {
     }
     // 菜单开着时按的快捷键：菜单留着一起截进去，冻结完再关（M17 规则 7）
     xpaste_platform::hold_menus();
-    // 录屏用不到识别，不在开始采集时抢 CPU 加载模型
-    if mode != Mode::Rec {
-        warm_ocr();
-    }
     // 晾衣绳、传送带、搅拌机照常截进去：屏幕上看到什么就截到什么（同系统截图）
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -534,7 +552,7 @@ pub fn begin(app: &AppHandle, mode: Mode) {
     });
 }
 
-/// 每个进程第一次截图时在后台预加载系统识别模型（首次加载要几秒），之后第一次按 O 不再等（M23 规则 7、12）。
+/// 每个进程首次上屏后在后台预加载系统识别模型（首次加载要几秒），之后第一次按 O 不再等。
 /// 只识别一张内存里生成的白图，不碰屏幕像素；不在启动时做，不截图的人不付这个开销。
 fn warm_ocr() {
     static WARMED: std::sync::Once = std::sync::Once::new();
@@ -624,6 +642,8 @@ fn freeze(app: &AppHandle, generation: u64, settle: bool, mode: Mode) {
         .map(|(i, f)| BeginPayload {
             index: i,
             generation,
+            pixels: f.px,
+            native: false,
             rects: rects
                 .iter()
                 .filter_map(|r| to_local(r, f, points))
@@ -646,30 +666,65 @@ fn freeze(app: &AppHandle, generation: u64, settle: bool, mode: Mode) {
     for rx in ensure_overlays(app, frames.len()) {
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
-    // 先摆好位置再放出载荷：前端拿到载荷就可能上屏
-    for (i, f) in frames.iter().enumerate() {
-        if let Some(w) = app.get_webview_window(&label(i))
-            && let Err(e) = place(&w, f.origin, f.size)
-        {
-            log::warn!("摆放遮罩 {i} 失败：{e}");
-        }
-    }
-    // 拼响应体要拷贝几十 MB，放在锁外
-    let screens = frames.into_iter().map(Screen::from).collect();
-    {
-        let mut s = session(app);
-        // 冻结期间被取消，或已被新的一次截图取代
-        if !s.is_current(generation) {
+    // 摆位、安装底图和发布载荷在主线程按顺序完成，避免旧任务重排新的窗口。
+    on_main(app, move |app| {
+        if !session(app).is_current(generation) {
             return;
         }
-        s.cursor = cursor.map(|(i, _)| i);
-        s.set_frames(screens);
-        s.set_payloads(payloads.clone());
-    }
-    log::info!("shot 推送载荷 {} 屏 代 {generation}", payloads.len());
-    for p in payloads {
-        events::emit_to(app, &label(p.index), events::SHOT_BEGIN, p);
-    }
+        let screens: Vec<Screen> = frames.into_iter().map(Screen::from).collect();
+        let mut payloads = payloads;
+        let setup = Instant::now();
+        for (p, f) in payloads.iter_mut().zip(&screens) {
+            let Some(w) = app.get_webview_window(&label(p.index)) else {
+                return end_if_current(app, generation);
+            };
+            if let Err(e) = place(&w, f.origin, f.size) {
+                log::warn!("摆放遮罩失败：{e}");
+                return end_if_current(app, generation);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                p.native = f
+                    .pixels
+                    .as_ref()
+                    .is_some_and(|pixels| pixels::native::install(&w, pixels));
+                if !p.native {
+                    log::warn!("shot 原生底图不可用，使用网页画布");
+                }
+            }
+        }
+        {
+            let mut s = session(app);
+            if !s.is_current(generation) {
+                return;
+            }
+            s.cursor = cursor.map(|(i, _)| i);
+            s.set_frames(screens);
+            s.set_payloads(payloads.clone());
+        }
+        log::info!(
+            "shot 推送载荷 {} 屏 代 {generation} 原生 {} 屏 摆位及底图 {}ms",
+            payloads.len(),
+            payloads.iter().filter(|p| p.native).count(),
+            setup.elapsed().as_millis()
+        );
+        for p in payloads {
+            events::emit_to(app, &label(p.index), events::SHOT_BEGIN, p);
+        }
+    });
+}
+
+/// 在锁外读选区。耗时的缩小期间如果用户已退出，丢弃结果。
+pub fn read_pixels(
+    app: &AppHandle,
+    generation: u64,
+    i: usize,
+    rect: [u32; 4],
+    size: [u32; 2],
+) -> Option<Vec<u8>> {
+    let pixels = session(app).pixels(generation, i)?;
+    let bytes = pixels.read(rect, size)?;
+    session(app).capturing(generation).then_some(bytes)
 }
 
 /// 框选改字的“用刚复制的图”卡片，遮罩上屏后才来取（读文件头可能慢）；顺便在会话里记下是哪条记录。
@@ -867,8 +922,7 @@ fn build_overlay(app: &AppHandle, i: usize, loaded: mpsc::Sender<()>) -> tauri::
         .always_on_top(true)
         // 非键盘焦点屏上的第一下点击也要生效
         .accept_first_mouse(true)
-        // 同面板（M04 规则 8）：遮罩画好冻结帧才上屏，画帧时页面还隐藏着。WebKit 一取完帧就把隐藏页面降到后台，
-        // 偶尔重建画布、画帧要卡 3–4 s 才就绪（2026-12-11 系统日志实测），按键后迟迟不出遮罩（M23 规则 12）
+        // 页面在隐藏时接收启动事件，保持响应直到窗口上屏。
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .on_page_load(move |_, p| {
             if p.event() == PageLoadEvent::Finished {
@@ -911,34 +965,56 @@ pub(crate) fn to_overlay_panel(w: &WebviewWindow, level: i32) -> tauri::Result<(
 
 /// 启动时为每块显示器建好隐藏的遮罩，免得截图时现建 webview。
 pub fn prewarm(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = pixels::native::pressure();
     let n = app.available_monitors().map_or(1, |m| m.len().max(1));
     let made = ensure_overlays(app, n).len();
     log::info!("shot 预建遮罩 {made} 个");
 }
 
-/// 遮罩画好冻结图（`shot_ready`）：上屏；全部就绪后光标所在屏拿键盘焦点，并起看门狗。
-pub fn ready(app: &AppHandle, generation: u64, i: usize) {
-    let (all, key, started) = {
+/// 遮罩可以框选（`shot_ready`）：上屏；第一屏启动看门狗，全部就绪后光标所在屏拿键盘焦点。
+pub fn ready(app: &AppHandle, generation: u64, i: usize) -> bool {
+    let (first, all, key, started, preload) = {
         let mut s = session(app);
+        let first = !s.ready.iter().any(|r| *r);
         let Some(all) = s.mark_ready(generation, i) else {
             log::info!("shot 遮罩 {i} 就绪但不是当前这次（代 {generation}），忽略");
-            return;
+            return false;
         };
         s.alive(generation, Instant::now());
-        (all, s.cursor.unwrap_or(0), s.started)
+        (
+            first,
+            all,
+            s.cursor.unwrap_or(0),
+            s.started,
+            s.payloads.first().is_some_and(|p| p.mode != "rec"),
+        )
     };
-    if all {
+    if first {
         watch(app, generation);
     }
     on_main(app, move |app| {
+        if !session(app).capturing(generation) {
+            return;
+        }
         show_overlay(app, i, false);
         if all {
             show_overlay(app, key, true);
             if let Some(t) = started {
                 log::info!("shot 上屏 {}ms", t.elapsed().as_millis());
             }
+            #[cfg(target_os = "macos")]
+            let preload = {
+                let pressure = pixels::native::pressure();
+                log::info!("shot 内存压力 {pressure}");
+                preload && !matches!(pressure, "warning" | "critical")
+            };
+            if preload {
+                warm_ocr();
+            }
         }
     });
+    true
 }
 
 /// `shot_alive`：遮罩页心跳。返回本次截图是否仍在进行；已结束（再按快捷键、看门狗）时前端放掉像素、停止心跳。
@@ -948,8 +1024,7 @@ pub fn alive(app: &AppHandle, generation: u64) -> bool {
     s.is_current(generation)
 }
 
-/// 遮罩全部上屏后每秒检查一次心跳：遮罩页卡死或崩溃时遮罩仍在最上层截走全部输入，
-/// 3 s 收不到心跳就撤下遮罩、交还焦点、释放冻结图（M23 规则 1）。会话结束、换代或进入提示条模式即退出。
+/// 第一屏就绪后开始计时。部分或全部上屏后心跳停止、提示条未关闭时回收窗口。
 fn watch(app: &AppHandle, generation: u64) {
     let app = app.clone();
     let spawned = std::thread::Builder::new()
@@ -959,10 +1034,16 @@ fn watch(app: &AppHandle, generation: u64) {
                 std::thread::sleep(Duration::from_secs(1));
                 let previous = {
                     let mut s = session(&app);
-                    if !s.is_current(generation) || s.shown_overlays() == 0 {
+                    if !s.is_current(generation) {
                         return;
                     }
-                    if !s.unresponsive_at(generation, Instant::now()) {
+                    let now = Instant::now();
+                    if s.toast_expired(now) {
+                        let previous = s.end();
+                        drop(s);
+                        return after_end(&app, generation, previous);
+                    }
+                    if !s.unresponsive_at(generation, now) {
                         continue;
                     }
                     s.end()
@@ -971,7 +1052,10 @@ fn watch(app: &AppHandle, generation: u64) {
                 after_end(&app, generation, previous);
                 // 卡死的页面不会再回应 shot-begin，还拿着冻结帧（M23 规则 11）：重新加载，下次截图照常。
                 // 窗口与标签不变，NSPanel 不重建（同 overlay_crashed）
-                return on_main(&app, |app| {
+                return on_main(&app, move |app| {
+                    if session(app).generation() != generation {
+                        return;
+                    }
                     for (l, w) in app.webview_windows() {
                         if let Some(i) = overlay_index(&l)
                             && let Err(e) = w.reload()
@@ -1076,13 +1160,17 @@ static PANEL_HAD_KEY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 /// `generation`：刚结束的那一次截图，在结束它的同一次加锁里取，不会误报给之后开始的新一次。
 fn after_end(app: &AppHandle, generation: u64, previous: Option<isize>) {
-    hide_overlays(app);
+    hide_overlays(app, generation);
     if panel_takes_key(app) {
         // 截图时没隐藏的面板：键盘回到面板（开着对话框就回到对话框），不还给原来的应用
         crate::panel::refocus(app);
     } else if let Some(h) = previous {
         // 排在 hide_overlays 之后：遮罩还拿着前台，本进程此刻是前台进程，系统允许切
-        on_main(app, move |_| xpaste_platform::activate_window(h));
+        on_main(app, move |app| {
+            if session(app).generation() == generation {
+                xpaste_platform::activate_window(h);
+            }
+        });
     }
     // 后端结束的截图（再按快捷键、看门狗、Alt+F4）页面不知道：通知遮罩立即放掉冻结帧，
     // 不然马上再按快捷键时旧画面可能闪一下（M23 规则 11）。页面自己退出的（Esc）已放掉，收到后忽略
@@ -1124,8 +1212,15 @@ fn keeps_panel(app: &AppHandle) -> bool {
 }
 
 /// 隐藏全部遮罩，并撤销提示条模式的鼠标穿透，下次截图能点。
-fn hide_overlays(app: &AppHandle) {
-    on_main(app, |app| {
+fn hide_overlays(app: &AppHandle, generation: u64) {
+    on_main(app, move |app| {
+        {
+            let s = session(app);
+            // 新会话仍在抓屏时也要撤掉旧窗口；已安装新底图则不能再清理。
+            if s.generation() != generation && (s.toast || !s.frames.is_empty()) {
+                return;
+            }
+        }
         for (l, w) in app.webview_windows() {
             if overlay_index(&l).is_none() {
                 continue;
@@ -1133,6 +1228,8 @@ fn hide_overlays(app: &AppHandle) {
             if let Err(e) = w.hide() {
                 log::warn!("隐藏遮罩失败：{e}");
             }
+            #[cfg(target_os = "macos")]
+            pixels::native::clear(&w);
             if let Err(e) = w.set_ignore_cursor_events(false) {
                 log::warn!("撤销遮罩鼠标穿透失败：{e}");
             }
@@ -1470,6 +1567,7 @@ pub fn pin_bounds(
 pub fn finish(
     app: &AppHandle,
     action: Action,
+    expected: u64,
     i: usize,
     label: &str,
     rect: Option<LRect>,
@@ -1478,7 +1576,7 @@ pub fn finish(
     let (generation, origin, scale) = {
         let mut s = session(app);
         // 取到帧并认领输出要在同一次加锁里：识别文字要几秒，连按 O / 回车不能跑出两个动作
-        match s.screen(i).filter(|_| s.is_active()) {
+        match s.screen(i).filter(|_| s.is_current(expected)) {
             Some((origin, scale)) if s.claim_finish() => (s.generation(), origin, scale),
             _ => return Err(AppError::Invalid("截图已结束".into())),
         }
@@ -1806,18 +1904,33 @@ pub fn copy_text(app: &AppHandle, generation: u64, text: &str) -> Result<(), App
     Ok(())
 }
 
+/// 各屏网页完成淡出后再移除对应底图，迟到的回调不能清除下一代底图。
+#[cfg(target_os = "macos")]
+pub fn dismiss(app: &AppHandle, generation: u64, i: usize) {
+    on_main(app, move |app| {
+        if session(app).showing_toast(generation)
+            && let Some(w) = app.get_webview_window(&label(i))
+        {
+            pixels::native::clear(&w);
+        }
+    });
+}
+
 /// 提示条模式：遮罩鼠标穿透、交出键盘焦点，提示条照常显示；`shot_cancel` 时撤销。
 /// 截图时开着、拿着键盘的面板（M23 规则 1）：键盘直接回到面板，不先还给原应用再被 `after_end` 抢回来
 fn enter_toast(app: &AppHandle, generation: u64) {
     let previous = {
         let mut s = session(app);
-        if !s.is_current(generation) {
+        if !s.capturing(generation) {
             return;
         }
         s.finish(Instant::now())
     };
     if panel_takes_key(app) {
-        on_main(app, |app| {
+        on_main(app, move |app| {
+            if !session(app).showing_toast(generation) {
+                return;
+            }
             for (l, w) in app.webview_windows() {
                 if overlay_index(&l).is_some()
                     && let Err(e) = w.set_ignore_cursor_events(true)
@@ -1829,6 +1942,9 @@ fn enter_toast(app: &AppHandle, generation: u64) {
         return crate::panel::refocus(app);
     }
     on_main(app, move |app| {
+        if !session(app).showing_toast(generation) {
+            return;
+        }
         for (l, w) in app.webview_windows() {
             if overlay_index(&l).is_none() {
                 continue;
@@ -2376,6 +2492,8 @@ mod tests {
         let p = BeginPayload {
             index: 0,
             generation: 1,
+            pixels: (20, 20),
+            native: false,
             rects: vec![],
             cursor: None,
             scale: 2.0,
@@ -2584,10 +2702,10 @@ mod tests {
         ]));
         let g = s.generation();
         assert_eq!(s.mark_ready(g, 1), Some(false));
-        assert_eq!(s.mark_ready(g, 1), Some(false), "重复就绪不算数");
-        assert_eq!(s.mark_ready(g, 5), Some(false), "越界序号忽略");
+        assert_eq!(s.mark_ready(g, 1), None, "重复就绪不算数");
+        assert_eq!(s.mark_ready(g, 5), None, "越界序号忽略");
         assert_eq!(s.mark_ready(g, 0), Some(true));
-        assert_eq!(s.mark_ready(g, 0), Some(false));
+        assert_eq!(s.mark_ready(g, 0), None);
     }
 
     #[test]
@@ -2670,7 +2788,12 @@ mod tests {
         s.mark_ready(g, 0);
         s.alive(g, t0);
         let late = t0 + Duration::from_secs(10);
-        assert!(!s.unresponsive_at(g, late), "未全部上屏不判");
+        assert!(
+            s.unresponsive_at(g, late),
+            "部分屏上屏后也要在失去心跳时回收"
+        );
+        s.alive(g, late);
+        assert!(!s.unresponsive_at(g, late), "慢屏不能打断仍有心跳的屏");
         s.mark_ready(g, 1);
         let t1 = t0 + Duration::from_secs(1);
         s.alive(g, t1);
@@ -2735,6 +2858,8 @@ mod tests {
         let p = |index, scale| BeginPayload {
             index,
             generation,
+            pixels: (20, 20),
+            native: false,
             rects: vec![],
             cursor: None,
             scale,
@@ -2747,7 +2872,13 @@ mod tests {
             edit: false,
             edit_key: String::new(),
         };
-        s.set_payloads(vec![p(0, 1.0), p(1, 2.0)]);
+        let mut native = p(0, 1.0);
+        native.native = true;
+        s.set_payloads(vec![native.clone(), p(1, 2.0)]);
+        assert!(s.pixels(generation, 0).is_some());
+        assert!(s.pixels(generation - 1, 0).is_none());
+        assert!(s.pixels(generation, 1).is_none());
+        assert!(s.take_frame(generation, 0).is_none());
         assert_eq!(s.payload(1), Some(p(1, 2.0)));
         let json = serde_json::to_value(p(1, 2.0)).unwrap();
         assert_eq!(json["mode"], "rec");
@@ -2759,24 +2890,38 @@ mod tests {
         );
         s.mark_ready(generation, 1);
         assert_eq!(s.payload(1), None, "已上屏不再给");
-        assert_eq!(s.payload(0), Some(p(0, 1.0)));
+        assert_eq!(s.payload(0), Some(native));
         s.end();
+        assert!(s.pixels(generation, 0).is_none());
         assert_eq!(s.payload(0), None);
     }
 
     #[test]
-    fn frame_bytes_prefix_le_size_and_are_taken_once() {
+    fn late_request_cannot_consume_next_frame() {
+        let mut s = Session::default();
+        s.try_begin();
+        let old = s.generation();
+        s.end();
+        s.try_begin();
+        s.set_frames(screens(vec![frame((0.0, 0.0), (1.0, 1.0), 1.0)]));
+        assert!(s.take_frame(old, 0).is_none());
+        assert!(s.take_frame(s.generation(), 0).is_some());
+    }
+
+    #[test]
+    fn fallback_moves_original_bytes_once() {
         let mut f = frame((5.0, 0.0), (1.0, 1.0), 2.0);
         f.px = (258, 1);
         f.rgba = vec![9; 258 * 4];
+        let ptr = f.rgba.as_ptr();
         let mut s = Session::default();
         s.try_begin();
         s.set_frames(vec![f.into()]);
-        let b = s.take_frame(0).unwrap();
-        assert_eq!(&b[..8], &[2, 1, 0, 0, 1, 0, 0, 0]);
-        assert_eq!(b.len(), 8 + 258 * 4);
-        assert_eq!(s.take_frame(0), None, "每屏只取一次");
-        assert_eq!(s.take_frame(1), None);
+        let b = s.take_frame(s.generation(), 0).unwrap();
+        assert_eq!(b.as_ptr(), ptr);
+        assert_eq!(b.len(), 258 * 4);
+        assert_eq!(s.take_frame(s.generation(), 0), None, "每屏只取一次");
+        assert_eq!(s.take_frame(s.generation(), 1), None);
         assert_eq!(
             s.screen(0),
             Some(((5.0, 0.0), 2.0)),
@@ -2987,6 +3132,11 @@ mod tests {
         s.finish(t1);
         assert!(s.screen(0).is_none(), "动作完成即释放冻结图");
         assert!(s.is_current(g), "提示条期间会话仍在");
+        assert_eq!(s.mark_ready(g, 0), None, "提示条期间不能再上屏");
+        assert!(!s.capturing(g));
+        assert!(s.showing_toast(g));
+        assert!(!s.toast_expired(t1 + STALE));
+        assert!(s.toast_expired(t1 + STALE + Duration::from_millis(1)));
         assert_eq!(
             s.try_begin_at(t1 + Duration::from_secs(1), false),
             Press::Ignore,

@@ -172,28 +172,6 @@ impl LicenseError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejection_codes_round_trip() {
-        for (r, c) in Rejection::ALL {
-            assert_eq!(Rejection::from_code(c), Some(r));
-            assert_eq!(r.code(), c);
-        }
-        for other in [
-            "rate_limited",
-            "unavailable",
-            "device_limit",
-            "not_found",
-            "",
-        ] {
-            assert_eq!(Rejection::from_code(other), None);
-        }
-    }
-}
-
 /// 传送带上最多放这么多件
 pub const BELT_MAX: usize = 100;
 
@@ -454,6 +432,28 @@ impl TeBlock {
             TeBlock::Stamped => "盖章文件",
             TeBlock::Medical => "病历",
             TeBlock::Approved => "已签批的单据",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejection_codes_round_trip() {
+        for (r, c) in Rejection::ALL {
+            assert_eq!(Rejection::from_code(c), Some(r));
+            assert_eq!(r.code(), c);
+        }
+        for other in [
+            "rate_limited",
+            "unavailable",
+            "device_limit",
+            "not_found",
+            "",
+        ] {
+            assert_eq!(Rejection::from_code(other), None);
         }
     }
 }
