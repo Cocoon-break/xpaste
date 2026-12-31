@@ -26,8 +26,10 @@ pub struct AppState {
     pub own_writing: AtomicBool,
     /// 本应用正在写剪切板（序号尚未存入 `last_write_seq`），监听期间到来的变化一律视为自身写入
     pub writing: AtomicBool,
-    /// 唤起面板前的前台窗口。Windows 切回 HWND，macOS 只核对窗口编号，0 表示无
+    /// 唤起面板前的粘贴目标。Windows 切回 HWND，macOS 只比较窗口标识，0 表示无
     pub previous_window: AtomicIsize,
+    /// 每次唤起和面板粘贴都更新。旧请求不能再收起或弹回新面板。
+    pub paste_generation: AtomicU64,
     /// 首次启动引导进行中：快捷键不隐藏面板，改发 `hotkey-pressed`
     pub onboarding: AtomicBool,
     /// 面板上设置或确认框打开（引导不算）：失焦与快捷键都不隐藏面板（快捷键改发 `hotkey-pressed`）；面板隐藏时复位
@@ -83,6 +85,7 @@ impl AppState {
             own_writing: AtomicBool::new(false),
             writing: AtomicBool::new(false),
             previous_window: AtomicIsize::new(0),
+            paste_generation: AtomicU64::new(0),
             onboarding: AtomicBool::new(false),
             dialog_open: AtomicBool::new(false),
             blur_keeps: AtomicBool::new(false),

@@ -927,6 +927,16 @@ fn paste_release_timeout_ms(ctrl_down: bool) -> u64 {
     if ctrl_down { 2_000 } else { 500 }
 }
 
+/// 手动粘贴必须仍在同一原生控件，密码样式也不能变化。UIA 明确报告失焦时不能退回 HWND。
+#[cfg(any(windows, test))]
+fn manual_focus_matches<T: Eq>(
+    initial: (T, bool),
+    current: Option<(T, bool)>,
+    automation: Option<bool>,
+) -> bool {
+    current == Some(initial) && automation != Some(false)
+}
+
 #[cfg(any(windows, test))]
 fn manual_paste_checked(
     verified: impl Fn() -> bool,
@@ -996,6 +1006,39 @@ mod tests {
     fn manual_paste_allows_slow_ctrl_release_for_number_shortcuts() {
         assert_eq!(super::paste_release_timeout_ms(true), 2_000);
         assert_eq!(super::paste_release_timeout_ms(false), 500);
+    }
+
+    #[test]
+    fn manual_paste_accepts_a_stable_password_field() {
+        assert!(super::manual_focus_matches(
+            (7, true),
+            Some((7, true)),
+            Some(true)
+        ));
+        assert!(!super::manual_focus_matches(
+            (7, true),
+            Some((7, false)),
+            Some(true)
+        ));
+    }
+
+    #[test]
+    fn missing_automation_requires_stable_native_focus() {
+        for password in [true, false] {
+            let focus = (7, password);
+            assert!(super::manual_focus_matches(focus, Some(focus), None));
+            assert!(!super::manual_focus_matches(focus, None, None));
+            assert!(!super::manual_focus_matches(
+                focus,
+                Some((8, password)),
+                None
+            ));
+            assert!(!super::manual_focus_matches(
+                focus,
+                Some(focus),
+                Some(false)
+            ));
+        }
     }
 
     #[test]

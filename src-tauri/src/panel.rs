@@ -395,11 +395,10 @@ pub fn show(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
     show_panel(app, t0, trigger);
 }
 
-/// 唤起时记下的粘贴目标（0 为没有）：从托盘图标或托盘菜单打开时没有目标，Enter 只复制（M09 规则 3）。
-/// Windows 上托盘菜单弹出前 tray-icon 会把前台切到本进程的隐藏窗口，`foreground_window` 此时退回
-/// 最后一个外部前台窗口，不能当目标。
+/// macOS 菜单栏可保留当前外部窗口，发键前还会复核。Windows 托盘可能返回缓存的上一个
+/// 外部窗口，不能作为本次目标。0 表示没有可核验的窗口。
 pub fn paste_target(trigger: Trigger, foreground: Option<isize>) -> isize {
-    if trigger == Trigger::Tray {
+    if cfg!(windows) && trigger == Trigger::Tray {
         0
     } else {
         foreground.unwrap_or(0)
@@ -419,6 +418,9 @@ pub fn reshow(app: &AppHandle) {
 }
 
 pub(crate) fn show_panel(app: &AppHandle, t0: Option<u64>, trigger: Trigger) {
+    app.state::<AppState>()
+        .paste_generation
+        .fetch_add(1, Ordering::SeqCst);
     HIDE_REQ.store(0, Ordering::Relaxed);
     FADING.store(0, Ordering::Relaxed);
     on_main(app, move |app| {
@@ -1014,13 +1016,13 @@ fn same_size(a: (f64, f64), b: (f64, f64)) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tray_open_has_no_paste_target() {
+    fn tray_open_keeps_only_a_real_macos_target() {
         use super::{Trigger, paste_target};
         assert_eq!(
             paste_target(Trigger::Tray, Some(7)),
-            0,
-            "托盘图标、托盘菜单只复制"
+            if cfg!(target_os = "macos") { 7 } else { 0 }
         );
+        assert_eq!(paste_target(Trigger::Tray, None), 0);
         assert_eq!(paste_target(Trigger::Hotkey, Some(7)), 7);
         assert_eq!(paste_target(Trigger::Relaunch, Some(7)), 7);
         assert_eq!(paste_target(Trigger::Hotkey, None), 0);
