@@ -300,10 +300,11 @@ kbd {
   box-shadow: 0 0 0 1px rgb(0 0 0 / .2);
 }
 .tail { position: relative; min-width: 62px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; color: var(--tc); }
-.idx, .pin-mark, .hung { transition: opacity 120ms ease-out; display: inline-flex; }
+.idx, .fav-mark, .hung { transition: opacity 120ms ease-out; display: inline-flex; }
 .idx { background: transparent; color: var(--faint); }
 .idx kbd, .tail kbd { border-color: transparent; background: none; }
-.pin-mark { color: var(--faint); }
+.fav-mark { color: var(--muted); }
+.fav-mark[data-manual="true"], #favBtn[aria-pressed="true"], .qa [data-qa="favorite"][aria-pressed="true"] { color: var(--c-fav); }
 /* 已挂在晾衣绳上：一根类型色刻线（片段没有图形色，用片段色） */
 .hung { width: 3px; height: 12px; background: var(--tg, var(--tc)); border-radius: 1px; }
 .row[aria-selected="true"] .idx { color: var(--fg); }
@@ -321,12 +322,12 @@ kbd {
 }
 .qa button:hover { background: var(--hover); color: var(--fg); }
 .qa button:active { transform: scale(.9); }
-/* 多选时复制、编辑不可用（M25 规则 6）：快捷按钮不出现，悬停时序号与图钉照常显示 */
+/* 多选时复制、编辑不可用（M25 规则 6）：快捷按钮不出现，悬停时序号与星标照常显示 */
 .list.multi .qa { display: none; }
-.list.multi .row:hover .idx, .list.multi .row:hover .pin-mark, .list.multi .row:hover .hung { opacity: 1; }
+.list.multi .row:hover .idx, .list.multi .row:hover .fav-mark, .list.multi .row:hover .hung { opacity: 1; }
 @media (hover: hover) and (pointer: fine) {
   .row:hover .qa { opacity: 1; transform: translate(0, -50%); pointer-events: auto; }
-  .row:hover .idx, .row:hover .pin-mark, .row:hover .hung { opacity: 0; }
+  .row:hover .idx, .row:hover .fav-mark, .row:hover .hung { opacity: 0; }
 }
 mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; padding: 0 1px; box-shadow: 0 0 0 1px var(--mark-ring); }
 
@@ -352,7 +353,6 @@ mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; pa
   transform: translateX(-100%); animation: beam 760ms var(--ease-move) var(--beam-at, 0ms) forwards; /* 整行重绘后接着扫 */
 }
 @keyframes beam { to { transform: translateX(100%); } }
-.row.lift { z-index: 2; }
 
 .trunc { margin: 12px 0 0; font-size: 12px; color: var(--faint); }
 .empty { display: grid; justify-items: center; gap: 12px; padding: 56px 16px; text-align: center; color: var(--muted); }
@@ -963,12 +963,11 @@ dialog > form { display: contents; }
 :root[data-style="compact"] .tail { min-width: 0; gap: 4px; color: var(--faint); }
 :root[data-style="compact"] .tail .ic { width: 13px; height: 13px; }
 :root[data-style="compact"] .idx { padding: 0 2px; font-variant-numeric: tabular-nums; }
-/* 没有悬停按钮，序号与图钉悬停时也留着 */
-:root[data-style="compact"] .row:hover .idx, :root[data-style="compact"] .row:hover .pin-mark, :root[data-style="compact"] .row:hover .hung { opacity: 1; }
-/* 分组：片段组时的小标题，置顶之后的细线（M27 规则 6） */
+/* 没有悬停按钮，序号与星标悬停时也留着 */
+:root[data-style="compact"] .row:hover .idx, :root[data-style="compact"] .row:hover .fav-mark, :root[data-style="compact"] .row:hover .hung { opacity: 1; }
+/* 分组：片段或表情包的小标题（M27 规则 6） */
 :root[data-style="compact"] .glabel { height: 24px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 4px 12px 0; font-size: 11px; color: var(--faint); }
-:root[data-style="compact"] .glabel::after, :root[data-style="compact"] .rule::before { content: ""; flex: 1; height: 1px; background: var(--line); }
-:root[data-style="compact"] .rule { height: 9px; display: flex; align-items: center; padding: 0 12px; }
+:root[data-style="compact"] .glabel::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 
 /* 预览：盖在列表上，只有类型标签与按键提示（M27 规则 8） */
 :root[data-style="compact"] .preview { display: none; }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { layout, ROW_H, range, scrollTo, topOf } from './virtual-list.ts';
 
 test('layout 累加标题与行高', () => {
-  const { cells, total } = layout([{ name: '置顶', rows: [{ id: 1 }] }, { name: '今天', rows: [{ id: 2 }, { id: 3 }] }]);
+  const { cells, total } = layout([{ name: '片段', rows: [{ id: 1 }] }, { name: '今天', rows: [{ id: 2 }, { id: 3 }] }]);
   assert.deepEqual(cells.map((c) => c.top), [0, 34, 90, 124, 180]);
   assert.equal(total, 236);
   assert.deepEqual(cells.map((c) => (c.kind === 'row' ? c.index : -1)), [-1, 0, -1, 1, 2]);
@@ -32,9 +32,9 @@ test('layout(groups, false) 不产生 head cell', () => {
   assert.equal(total, 2 * ROW_H);
 });
 
-test('layout 带行高与按组的标题高：精简模式 36 行高、9 px 细线、0 不出标题（M27 规则 6）', () => {
+test('layout 带行高与按组的标题高：36 行高、9 px 自定义标题、0 不出标题', () => {
   const { cells, total } = layout(
-    [{ name: '置顶', rows: [{ id: 1 }, { id: 2 }] }, { name: '记录', rows: [{ id: 3 }, { id: 4 }] }],
+    [{ name: '片段', rows: [{ id: 1 }, { id: 2 }] }, { name: '记录', rows: [{ id: 3 }, { id: 4 }] }],
     true, 36, (gi) => [0, 9][gi],
   );
   assert.deepEqual(cells.map((c) => c.kind), ['row', 'row', 'head', 'row', 'row']);

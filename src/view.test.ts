@@ -7,13 +7,13 @@ import {
 } from './view.ts';
 
 const mk = (id: number, over: Partial<RecordSummary>): RecordSummary => ({
-  id, kind: 'text', title: '', app: null, copiedAt: 0, uses: 0, pinned: false,
+  id, kind: 'text', title: '', app: null, copiedAt: 0, uses: 0, favoriteOverride: null,
   size: 0, lang: null, thumb: null, durationSec: null, ocrState: 0, snippetBody: null, snippetKeyword: null, snippetAuto: false, lines: null, url: null, fileCount: null, meme: null, qrCount: 0, ...over,
 });
 
-test('visible：分类 ∩ 搜索 → 置顶优先、时间倒序', () => {
-  const m = new Map([mk(1, { copiedAt: 10 }), mk(2, { copiedAt: 20, pinned: true }), mk(3, { copiedAt: 30, kind: 'code' })].map((r) => [r.id, r]));
-  assert.deepEqual(visible(m, 'all', null, 3).map((r) => r.id), [2, 3, 1]);
+test('visible：分类 ∩ 搜索 → 常用和普通记录一起按时间倒序', () => {
+  const m = new Map([mk(1, { copiedAt: 10 }), mk(2, { copiedAt: 20, favoriteOverride: true }), mk(3, { copiedAt: 30, kind: 'code' })].map((r) => [r.id, r]));
+  assert.deepEqual(visible(m, 'all', null, 3).map((r) => r.id), [3, 2, 1]);
   assert.deepEqual(visible(m, 'code', null, 3).map((r) => r.id), [3]);
   assert.deepEqual(visible(m, 'all', new Set([1]), 3).map((r) => r.id), [1]);
 });
@@ -21,6 +21,20 @@ test('visible：分类 ∩ 搜索 → 置顶优先、时间倒序', () => {
 test('常用视图按次数降序', () => {
   const m = new Map([mk(1, { uses: 3, copiedAt: 1 }), mk(2, { uses: 5 }), mk(3, { uses: 2 })].map((r) => [r.id, r]));
   assert.deepEqual(visible(m, 'fav', null, 3).map((r) => r.id), [2, 1]);
+});
+
+test('手动加入和移出优先于使用次数，分类计数、搜索和排序保持一致', () => {
+  const items = [
+    mk(1, { favoriteOverride: true }), mk(2, { uses: 3 }),
+    mk(3, { uses: 99, favoriteOverride: false }), mk(4, { uses: 8, favoriteOverride: true }),
+    mk(5, { snippetBody: 'x', favoriteOverride: true }),
+  ];
+  const m = new Map(items.map(r => [r.id, r]));
+  assert.deepEqual(visible(m, 'fav', null, 3).map(r => r.id), [4, 2, 1]);
+  assert.deepEqual(visible(m, 'fav', new Set([1, 3]), 3).map(r => r.id), [1]);
+  assert.equal(counts(m, 3).fav, 3);
+  assert.equal(counts(m, 99).fav, 2);
+  assert.deepEqual(visible(m, 'fav', null, 99).map(r => r.id), [4, 1]);
 });
 
 test('常用阈值可配置：阈值 2 时 uses = 2 进入常用，阈值 3 时不进入', () => {
@@ -31,12 +45,12 @@ test('常用阈值可配置：阈值 2 时 uses = 2 进入常用，阈值 3 时�
   assert.equal(counts(m, 3).fav, 0);
 });
 
-test('groupOf 今天/昨天/更早/置顶', () => {
+test('groupOf 今天/昨天/更早，常用也按日期分组', () => {
   const now = new Date(2026, 9, 19, 12).getTime();
   assert.equal(groupOf(mk(1, { copiedAt: now - 3_600_000 }), 'all', now), '今天');
   assert.equal(groupOf(mk(1, { copiedAt: new Date(2026, 9, 18, 23).getTime() }), 'all', now), '昨天');
   assert.equal(groupOf(mk(1, { copiedAt: now - 3 * 86_400_000 }), 'all', now), '更早');
-  assert.equal(groupOf(mk(1, { pinned: true, copiedAt: 0 }), 'all', now), '置顶');
+  assert.equal(groupOf(mk(1, { favoriteOverride: true, copiedAt: 0 }), 'all', now), '更早');
   assert.equal(groupOf(mk(1, {}), 'fav', now), '按使用次数排序');
 });
 
@@ -52,8 +66,8 @@ test('rel 与 groupOf 对同一条记录不矛盾', () => {
 
 test('groups 按 groupOf 切成连续分组', () => {
   const now = new Date(2026, 9, 19, 12).getTime();
-  const vis = [mk(1, { pinned: true }), mk(2, { copiedAt: now }), mk(3, { copiedAt: now - 1 })];
-  assert.deepEqual(groups(vis, 'all', now).map((g) => [g.name, g.rows.map((r) => r.id)]), [['置顶', [1]], ['今天', [2, 3]]]);
+  const vis = [mk(1, { favoriteOverride: true, copiedAt: now }), mk(2, { copiedAt: now }), mk(3, { copiedAt: now - 1 })];
+  assert.deepEqual(groups(vis, 'all', now).map((g) => [g.name, g.rows.map((r) => r.id)]), [['今天', [1, 2, 3]]]);
 });
 
 test('counts 不受搜索影响且常用按阈值', () => {
@@ -117,7 +131,7 @@ test('片段只在“片段”分类、或“全部”且在搜索时可见', ()
   assert.equal(inFilter(h, 'snip', 3, true), false);
 });
 test('搜索结果里片段排在最前、分组名为“片段”', () => {
-  const m = new Map([mk(1, { snippetBody: 'x', copiedAt: 1 }), mk(2, { copiedAt: 9, pinned: true })].map((r) => [r.id, r]));
+  const m = new Map([mk(1, { snippetBody: 'x', copiedAt: 1 }), mk(2, { copiedAt: 9, favoriteOverride: true })].map((r) => [r.id, r]));
   const v = visible(m, 'all', new Set([1, 2]), 3);
   assert.equal(v[0].id, 1);
   assert.equal(groups(v, 'all', 10)[0].name, '片段');
@@ -249,11 +263,11 @@ test('夏令时开始和结束均按日历分组', () => {
 
 test('搜索只在同组按匹配等级排序，清空后恢复时间顺序', () => {
   const now = Date.now();
-  const rows = ['js', 'JS Guide', 'node.js', '技术', '置顶', '更早'].map((title, i) =>
-    mk(i, { title, copiedAt: i === 5 ? 0 : now + i, pinned: i === 4 }));
+  const rows = ['js', 'JS Guide', 'node.js', '技术', '星标', '更早'].map((title, i) =>
+    mk(i, { title, copiedAt: i === 5 ? 0 : now + i, favoriteOverride: i === 4 ? true : null }));
   const m = new Map(rows.map(r => [r.id, r]));
   const ranks = new Map([0, 1, 2, 3, 3, 0].map((v, i) => [i, v]));
-  assert.deepEqual(visible(m, 'all', ranks, 3, 'js').map(r => r.id), [4, 0, 1, 2, 3, 5]);
+  assert.deepEqual(visible(m, 'all', ranks, 3, 'js').map(r => r.id), [0, 1, 2, 4, 3, 5]);
   assert.deepEqual(visible(m, 'all', null, 3).map(r => r.id), [4, 3, 2, 1, 0, 5]);
 });
 

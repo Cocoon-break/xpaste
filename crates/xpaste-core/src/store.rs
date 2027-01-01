@@ -89,6 +89,9 @@ INSERT INTO fts_py(fts_py) VALUES ('rebuild');
     // 只为新采集的文件内容和表情包保存无法从普通字段还原的原文，不回读历史文件。
     "ALTER TABLE records ADD COLUMN search_original TEXT;",
     "ALTER TABLE records ADD COLUMN translation_source TEXT;",
+    // 沿用 pinned 标记手动加入常用的历史，保留旧记录和降级时的清理保护。
+    // 手动移出后不再自动收录，也不修改真实使用次数。
+    "ALTER TABLE records ADD COLUMN favorite_excluded INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const SUBDIRS: [&str; 5] = ["blobs", "images", "thumbs", "icons", "memes"];
@@ -102,7 +105,7 @@ const DAY_MS: i64 = 86_400_000;
 /// 片段在两层上豁免所有清理（M25 规则 10）：库里按置顶存（`pinned = 1`），
 /// 这里再显式排除 `snippet_body IS NOT NULL`。后者是纵深防御：用户降级后在旧版本里
 /// 取消“置顶历史行”，再升级回来，片段也绝不能被清掉。表情包同理（`meme IS NULL`）。
-const LIVE_UNPINNED: &str =
+const CLEARABLE_HISTORY: &str =
     "pinned = 0 AND snippet_body IS NULL AND meme IS NULL AND deleted_at IS NULL";
 
 /// `save_snippet` 的结果：后两项告诉调用方要不要给新 id 补投后台任务。
@@ -114,7 +117,8 @@ pub struct SavedSnippet {
 }
 
 const SUMMARY_SQL: &str = "SELECT r.id, r.kind, r.title, a.name, a.icon_path, r.copied_at, r.uses,
-  r.pinned, r.size, r.lang, r.meta, r.ocr_state, r.snippet_body,
+  CASE WHEN r.pinned = 1 THEN 1 WHEN r.favorite_excluded = 1 THEN 0 END,
+  r.size, r.lang, r.meta, r.ocr_state, r.snippet_body,
   CASE WHEN r.kind IN ('text', 'code') THEN length(rtrim(r.text, char(9, 10, 13, 32)))
     - length(replace(rtrim(r.text, char(9, 10, 13, 32)), char(10), '')) + 1 END,
   CASE WHEN r.kind = 'link' THEN substr(r.text, 1, 2048) END,
@@ -255,7 +259,7 @@ impl Store {
         self.kv_set("settings", &serde_json::to_string(s)?)
     }
 
-    /// 按 hash 去重入库；新增时按 `max_records` 删最旧的非置顶记录，返回被删 id。
+    /// 按 hash 去重入库；新增时按 `max_records` 从可清理的历史中删去最旧记录，返回被删 id。
     pub fn insert_or_merge(
         &mut self,
         r: &NewRecord,
@@ -273,7 +277,7 @@ impl Store {
         if let Some(id) = hit {
             tx.execute(
                 "UPDATE records SET uses = uses + 1, deleted_at = NULL,
-                   copied_at = CASE WHEN pinned = 1 THEN copied_at ELSE ?1 END WHERE id = ?2",
+                   copied_at = ?1 WHERE id = ?2",
                 params![now_ms, id],
             )?;
             // 只使用本次授权采集到的正文。保留历史记录的来源、标题、识别文字和二维码。
@@ -346,7 +350,7 @@ impl Store {
         let removed = ids_in(
             &tx,
             &format!(
-                "SELECT id FROM records WHERE {LIVE_UNPINNED}
+                "SELECT id FROM records WHERE {CLEARABLE_HISTORY}
                  ORDER BY copied_at DESC, id DESC LIMIT -1 OFFSET ?1"
             ),
             &[&max_records],
@@ -1246,22 +1250,23 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_pinned(&self, id: i64, on: bool) -> Result<(), CoreError> {
-        if self.is_snippet(id)? {
-            return Err(CoreError::InvalidSettings("片段不能置顶".into()));
-        }
-        self.conn.execute(
-            "UPDATE records SET pinned = ?1 WHERE id = ?2",
+    pub fn set_favorite(&self, id: i64, on: bool) -> Result<(), CoreError> {
+        let changed = self.conn.execute(
+            "UPDATE records SET pinned = ?1, favorite_excluded = NOT ?1
+             WHERE id = ?2 AND snippet_body IS NULL AND meme IS NULL AND deleted_at IS NULL",
             params![on, id],
         )?;
+        if changed == 0 {
+            return Err(CoreError::InvalidSettings("只能对历史记录设置常用".into()));
+        }
         Ok(())
     }
 
-    /// 粘贴后计数；`move_to_top` 时非置顶记录移到最前；片段和表情包总是更新 `copied_at`（“上次使用”，M25 规则 10）。
+    /// 粘贴后计数；`move_to_top` 时历史记录移到最前；片段和表情包总是更新 `copied_at`（“上次使用”，M25 规则 10）。
     pub fn bump_use(&self, id: i64, move_to_top: bool, now_ms: i64) -> Result<(), CoreError> {
         self.conn.execute(
             "UPDATE records SET uses = uses + 1,
-               copied_at = CASE WHEN snippet_body IS NOT NULL OR meme IS NOT NULL OR (?1 AND pinned = 0) THEN ?2 ELSE copied_at END WHERE id = ?3",
+               copied_at = CASE WHEN snippet_body IS NOT NULL OR meme IS NOT NULL OR ?1 THEN ?2 ELSE copied_at END WHERE id = ?3",
             params![move_to_top, now_ms, id],
         )?;
         Ok(())
@@ -1328,19 +1333,19 @@ impl Store {
         self.delete_where("deleted_at IS NOT NULL", &[])
     }
 
-    pub fn clear_unpinned(&mut self) -> Result<Vec<i64>, CoreError> {
-        self.delete_where(LIVE_UNPINNED, &[])
+    pub fn clear_history(&mut self) -> Result<Vec<i64>, CoreError> {
+        self.delete_where(CLEARABLE_HISTORY, &[])
     }
 
-    pub fn count_unpinned(&self) -> Result<u32, CoreError> {
+    pub fn count_clearable(&self) -> Result<u32, CoreError> {
         Ok(self.conn.query_row(
-            &format!("SELECT COUNT(*) FROM records WHERE {LIVE_UNPINNED}"),
+            &format!("SELECT COUNT(*) FROM records WHERE {CLEARABLE_HISTORY}"),
             [],
             |r| r.get(0),
         )?)
     }
 
-    /// 删除早于保留时长的非置顶记录；`None`（永久）不删。
+    /// 删除超过保留时长的普通历史记录；`None`（永久）不删。
     pub fn prune_retention(
         &mut self,
         retention_days: Option<u32>,
@@ -1349,10 +1354,13 @@ impl Store {
         let Some(cutoff) = retention_cutoff(retention_days, now_ms) else {
             return Ok(Vec::new());
         };
-        self.delete_where(&format!("{LIVE_UNPINNED} AND copied_at < ?1"), &[&cutoff])
+        self.delete_where(
+            &format!("{CLEARABLE_HISTORY} AND copied_at < ?1"),
+            &[&cutoff],
+        )
     }
 
-    /// 两条规则（保留时长、最多条数）会删除的非置顶记录数，取并集。
+    /// 两条规则（保留时长、最多条数）将删除的历史记录数，取并集。
     pub fn prune_preview(
         &self,
         retention_days: Option<u32>,
@@ -1363,9 +1371,9 @@ impl Store {
         Ok(self.conn.query_row(
             &format!(
                 "SELECT COUNT(*) FROM (
-                   SELECT id FROM records WHERE {LIVE_UNPINNED} AND copied_at < ?1
+                   SELECT id FROM records WHERE {CLEARABLE_HISTORY} AND copied_at < ?1
                    UNION
-                   SELECT id FROM (SELECT id FROM records WHERE {LIVE_UNPINNED}
+                   SELECT id FROM (SELECT id FROM records WHERE {CLEARABLE_HISTORY}
                      ORDER BY copied_at DESC, id DESC LIMIT -1 OFFSET ?2))"
             ),
             params![cutoff, max_records],
@@ -1398,11 +1406,11 @@ impl Store {
         )
     }
 
-    /// 按最多条数删最旧的非置顶记录（设置里调小上限时）。
+    /// 按最多条数从可清理的历史中删去最旧记录（设置里调小上限时）。
     pub fn prune_capacity(&mut self, max_records: u32) -> Result<Vec<i64>, CoreError> {
         self.delete_where(
             &format!(
-                "id IN (SELECT id FROM records WHERE {LIVE_UNPINNED}
+                "id IN (SELECT id FROM records WHERE {CLEARABLE_HISTORY}
                  ORDER BY copied_at DESC, id DESC LIMIT -1 OFFSET ?1)"
             ),
             &[&max_records],
@@ -1439,8 +1447,11 @@ impl Store {
             app,
             copied_at: row.get(5)?,
             uses: row.get(6)?,
-            // 片段库里按置顶存，对外不报置顶（M25 规则 10）
-            pinned: row.get::<_, bool>(7)? && snippet_body.is_none() && !is_meme,
+            favorite_override: if snippet_body.is_some() || is_meme {
+                None
+            } else {
+                row.get(7)?
+            },
             size: row.get::<_, i64>(8)? as u64,
             lang: row.get(9)?,
             thumb: existing(self.dir.join("thumbs").join(format!("{id}.png"))),
@@ -2056,7 +2067,7 @@ pub(crate) mod tests {
     fn open_creates_schema_and_dirs() {
         let dir = tmp();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         for sub in ["blobs", "images", "thumbs", "icons"] {
             assert!(dir.join(sub).is_dir());
         }
@@ -2098,7 +2109,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let row: (String, String) = s
             .conn
             .query_row("SELECT kind, title FROM records", [], |r| {
@@ -2123,7 +2134,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let l = s.list_summaries().unwrap();
         assert_eq!(
             (l[0].kind, l[0].ocr_state),
@@ -2158,7 +2169,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let l = s.list_summaries().unwrap();
         assert_eq!(l[0].qr_count, 0);
         assert!(s.detail(l[0].id).unwrap().unwrap().qr.is_empty());
@@ -2181,7 +2192,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let r = &s.list_summaries().unwrap()[0];
         assert_eq!(r.snippet_keyword, None);
         assert!(!r.snippet_auto);
@@ -2209,7 +2220,7 @@ pub(crate) mod tests {
         }
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let state = |hash: &[u8]| {
             let id: i64 = s
                 .conn
@@ -2465,7 +2476,7 @@ pub(crate) mod tests {
         let dir = tmp();
         drop(Store::open(&dir).unwrap());
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
     }
 
     #[test]
@@ -2574,7 +2585,7 @@ pub(crate) mod tests {
     fn backfill_is_part_of_migration() {
         let dir = v5_db_with_old_record();
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let nulls: i64 = s
             .conn
             .query_row(
@@ -2951,15 +2962,67 @@ pub(crate) mod tests {
         assert_eq!(l[0].copied_at, 2);
     }
     #[test]
-    fn pinned_duplicate_keeps_position() {
+    fn legacy_pins_become_manual_favorites_and_removal_persists() {
+        let dir = tmp();
+        make_dirs(&dir).unwrap();
+        let old = Connection::open(dir.join("xpaste.db")).unwrap();
+        for sql in &MIGRATIONS[..15] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.pragma_update(None, "user_version", 15).unwrap();
+        old.execute(
+            "INSERT INTO records(hash, kind, title, size, search_text, copied_at, uses, pinned)
+             VALUES (X'01', 'text', 'a', 1, 'a', 10, 5, 1), (X'02', 'text', 'b', 1, 'b', 20, 3, 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let mut s = Store::open(&dir).unwrap();
+        let rows = s.list_summaries().unwrap();
+        assert_eq!(rows[0].favorite_override, None);
+        assert_eq!(rows[1].favorite_override, Some(true));
+        assert_eq!(s.clear_history().unwrap(), [2]);
+        s.set_favorite(1, false).unwrap();
+        drop(s);
+        let s = Store::open(&dir).unwrap();
+        let r = s.summary(1).unwrap().unwrap();
+        assert_eq!(r.favorite_override, Some(false));
+        assert_eq!((r.uses, r.copied_at), (5, 10));
+        assert_eq!(s.count_clearable().unwrap(), 1);
+        s.set_favorite(1, true).unwrap();
+        let r = s.summary(1).unwrap().unwrap();
+        assert_eq!(r.favorite_override, Some(true));
+        assert_eq!((r.uses, r.copied_at), (5, 10));
+    }
+
+    #[test]
+    fn removed_favorite_stays_excluded_after_reuse_and_can_be_cleared() {
+        let mut s = mem();
+        let id = added(&mut s, &rec("example"), 1);
+        for now in 2..=4 {
+            s.bump_use(id, true, now).unwrap();
+        }
+        s.set_favorite(id, false).unwrap();
+        s.bump_use(id, false, 5).unwrap();
+        s.insert_or_merge(&rec("example"), 6, 500).unwrap();
+        let r = s.summary(id).unwrap().unwrap();
+        assert_eq!((r.uses, r.copied_at), (5, 6));
+        assert_eq!(r.favorite_override, Some(false));
+        assert_eq!(s.count_clearable().unwrap(), 1);
+        assert_eq!(s.clear_history().unwrap(), [id]);
+    }
+
+    #[test]
+    fn favorite_duplicate_updates_time() {
         let mut s = mem();
         let (Upsert::Added(id), _) = s.insert_or_merge(&rec("a"), 1, 500).unwrap() else {
             panic!()
         };
-        s.set_pinned(id, true).unwrap();
+        s.set_favorite(id, true).unwrap();
         s.insert_or_merge(&rec("a"), 9, 500).unwrap();
         let l = s.list_summaries().unwrap();
-        assert_eq!(l[0].copied_at, 1);
+        assert_eq!(l[0].copied_at, 9);
+        assert_eq!(l[0].favorite_override, Some(true));
         assert_eq!(l[0].uses, 1);
     }
     #[test]
@@ -2974,14 +3037,14 @@ pub(crate) mod tests {
         assert_eq!(s.list_summaries().unwrap().len(), 1);
     }
     #[test]
-    fn max_records_drops_oldest_unpinned() {
+    fn max_records_drops_oldest_clearable() {
         let mut s = mem();
         for i in 0..3 {
             s.insert_or_merge(&rec(&format!("t{i}")), i, 500).unwrap();
         }
         let first = s.list_summaries().unwrap().last().unwrap().id;
-        s.set_pinned(first, true).unwrap();
-        // 上限只数非置顶：1 置顶 + 2 非置顶，再插入 new 后 limit 2 → 删最早的非置顶 1 条
+        s.set_favorite(first, true).unwrap();
+        // 手动加入常用的记录不占上限，插入后只删最早的一条普通记录
         let (_, removed) = s.insert_or_merge(&rec("new"), 10, 2).unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(s.list_summaries().unwrap().len(), 3);
@@ -3016,7 +3079,7 @@ pub(crate) mod tests {
         assert!(s.summary(id).unwrap().is_some());
     }
     #[test]
-    fn prune_capacity_removes_oldest_unpinned() {
+    fn prune_capacity_removes_oldest_clearable() {
         let mut s = mem();
         for i in 0..5 {
             s.insert_or_merge(&rec(&format!("t{i}")), i, 500).unwrap();
@@ -3122,10 +3185,10 @@ pub(crate) mod tests {
         let (Upsert::Added(id), _) = s.insert_or_merge(&rec("a"), 1, 500).unwrap() else {
             panic!()
         };
-        s.set_pinned(id, true).unwrap();
+        s.set_favorite(id, true).unwrap();
         s.soft_delete(&[id], 100).unwrap();
         assert_eq!(s.undo_delete(&[id]).unwrap(), vec![id]);
-        assert!(s.list_summaries().unwrap()[0].pinned);
+        assert_eq!(s.list_summaries().unwrap()[0].favorite_override, Some(true));
         s.soft_delete(&[id], 200).unwrap();
         assert!(!s.purge_if_deleted_at(id, 199).unwrap());
         assert!(s.purge_if_deleted_at(id, 200).unwrap());
@@ -3141,43 +3204,43 @@ pub(crate) mod tests {
         assert_eq!(s.purge_all_soft_deleted().unwrap(), vec![id]);
     }
     #[test]
-    fn retention_prune_spares_pinned() {
+    fn retention_prune_spares_manual_favorites() {
         let mut s = mem();
         let day = 86_400_000;
         let now = 40 * day;
         let (Upsert::Added(old), _) = s.insert_or_merge(&rec("old"), 1, 500).unwrap() else {
             panic!()
         };
-        let (Upsert::Added(old_pinned), _) = s.insert_or_merge(&rec("oldp"), 2, 500).unwrap()
+        let (Upsert::Added(old_favorite), _) = s.insert_or_merge(&rec("oldp"), 2, 500).unwrap()
         else {
             panic!()
         };
-        s.set_pinned(old_pinned, true).unwrap();
+        s.set_favorite(old_favorite, true).unwrap();
         s.insert_or_merge(&rec("fresh"), now - day, 500).unwrap();
         assert_eq!(s.prune_preview(Some(30), 500, now).unwrap(), 1);
         assert_eq!(s.prune_retention(Some(30), now).unwrap(), vec![old]);
         assert_eq!(s.prune_retention(None, now).unwrap(), Vec::<i64>::new());
     }
     #[test]
-    fn prune_preview_counts_only_unpinned_overflow() {
+    fn prune_preview_counts_only_clearable_overflow() {
         let mut s = mem();
         for i in 0..5 {
             s.insert_or_merge(&rec(&format!("t{i}")), i, 500).unwrap();
         }
         let l = s.list_summaries().unwrap();
-        s.set_pinned(l[4].id, true).unwrap();
+        s.set_favorite(l[4].id, true).unwrap();
         assert_eq!(s.prune_preview(None, 3, 100).unwrap(), 1);
     }
     #[test]
-    fn clear_unpinned_keeps_pinned() {
+    fn clear_history_keeps_manual_favorites() {
         let mut s = mem();
         for i in 0..3 {
             s.insert_or_merge(&rec(&format!("t{i}")), i, 500).unwrap();
         }
         let id = s.list_summaries().unwrap()[0].id;
-        s.set_pinned(id, true).unwrap();
-        assert_eq!(s.count_unpinned().unwrap(), 2);
-        assert_eq!(s.clear_unpinned().unwrap().len(), 2);
+        s.set_favorite(id, true).unwrap();
+        assert_eq!(s.count_clearable().unwrap(), 2);
+        assert_eq!(s.clear_history().unwrap().len(), 2);
         assert_eq!(s.list_summaries().unwrap().len(), 1);
     }
     #[test]
@@ -3327,7 +3390,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn bump_use_moves_only_unpinned_when_enabled() {
+    fn bump_use_moves_history_including_favorites_when_enabled() {
         let mut s = mem();
         let (Upsert::Added(a), _) = s.insert_or_merge(&rec("a"), 1, 500).unwrap() else {
             panic!()
@@ -3341,11 +3404,11 @@ pub(crate) mod tests {
         s.bump_use(a, true, 10).unwrap();
         let l = s.list_summaries().unwrap();
         assert_eq!((l[0].id, l[0].uses, l[0].copied_at), (a, 2, 10));
-        // 置顶记录位置不变
-        s.set_pinned(a, true).unwrap();
+        // 加入常用不影响复制后的排序
+        s.set_favorite(a, true).unwrap();
         s.bump_use(a, true, 20).unwrap();
         let l = s.list_summaries().unwrap();
-        assert_eq!((l[0].id, l[0].uses, l[0].copied_at), (a, 3, 10));
+        assert_eq!((l[0].id, l[0].uses, l[0].copied_at), (a, 3, 20));
     }
 
     #[test]
@@ -3505,7 +3568,7 @@ pub(crate) mod tests {
         let id = old.last_insert_rowid();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!(d.translation.as_deref(), Some("旧译文"));
         assert_eq!(d.translation_source, None);
@@ -3636,7 +3699,7 @@ pub(crate) mod tests {
         let id = old.last_insert_rowid();
         drop(old);
         let mut s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let opts = SearchOptions {
             match_case: true,
             ..Default::default()
@@ -3947,7 +4010,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let id = s.list_summaries().unwrap()[0].id;
         let nulls: i64 = s
             .conn
@@ -3978,7 +4041,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let id = s.list_summaries().unwrap()[0].id;
         let d = s.detail(id).unwrap().unwrap();
         assert_eq!((d.translation, d.translation_lang), (None, None));
@@ -4019,7 +4082,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.summary(id).unwrap().unwrap().meme, None);
         assert_eq!(s.meme_scene(id).unwrap(), None);
@@ -4031,7 +4094,7 @@ pub(crate) mod tests {
         let a = s.add_meme(new_meme("甲", "甲"), 0).unwrap();
         let b = s.add_meme(new_meme("乙", "乙"), 0).unwrap();
         added(&mut s, &rec("h"), 1);
-        assert_eq!(s.count_unpinned().unwrap(), 1);
+        assert_eq!(s.count_clearable().unwrap(), 1);
         assert_eq!(s.prune_preview(Some(1), 1, 10 * DAY_MS).unwrap(), 1);
         assert!(
             s.prune_retention(Some(1), 10 * DAY_MS)
@@ -4045,7 +4108,7 @@ pub(crate) mod tests {
                 .iter()
                 .all(|&i| i != a && i != b)
         );
-        s.clear_unpinned().unwrap();
+        s.clear_history().unwrap();
         assert!(s.live_summary(a).unwrap().is_some() && s.live_summary(b).unwrap().is_some());
         assert_eq!(s.meme_bytes().unwrap(), (2, 14));
     }
@@ -4139,7 +4202,8 @@ pub(crate) mod tests {
                 set: None
             })
         );
-        assert!(!sum.pinned);
+        assert_eq!(sum.favorite_override, None);
+        assert!(s.set_favorite(id, true).is_err());
         assert_eq!(s.meme_scene(id).unwrap().as_deref(), Some(r#"{"k":1}"#));
     }
 
@@ -4190,7 +4254,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(old);
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 15);
+        assert_eq!(s.schema_version().unwrap(), 16);
         let id = s.list_summaries().unwrap()[0].id;
         assert_eq!(s.detail(id).unwrap().unwrap().translation_engine, None);
     }
@@ -4463,7 +4527,7 @@ pub(crate) mod tests {
         for i in 0..3 {
             added(&mut s, &rec(&format!("h{i}")), 1 + i);
         }
-        assert_eq!(s.count_unpinned().unwrap(), 3);
+        assert_eq!(s.count_clearable().unwrap(), 3);
         assert_eq!(s.prune_preview(Some(7), 1, 30 * DAY_MS).unwrap(), 3);
         assert!(
             s.prune_retention(Some(7), 30 * DAY_MS)
@@ -4476,7 +4540,7 @@ pub(crate) mod tests {
             s.insert_or_merge(&r, 40 * DAY_MS, 1).unwrap();
         }
         assert!(s.prune_capacity(1).unwrap().iter().all(|&i| i != sid));
-        assert!(s.clear_unpinned().unwrap().iter().all(|&i| i != sid));
+        assert!(s.clear_history().unwrap().iter().all(|&i| i != sid));
         assert!(s.live_summary(sid).unwrap().is_some());
     }
     #[test]
@@ -4499,14 +4563,14 @@ pub(crate) mod tests {
         s.conn
             .execute("UPDATE records SET pinned = 0 WHERE id = ?1", [sid])
             .unwrap();
-        assert_eq!(s.count_unpinned().unwrap(), 0);
+        assert_eq!(s.count_clearable().unwrap(), 0);
         assert_eq!(s.prune_preview(Some(7), 0, 30 * DAY_MS).unwrap(), 0);
         assert!(s.prune_retention(Some(7), 30 * DAY_MS).unwrap().is_empty());
         assert!(s.prune_capacity(0).unwrap().is_empty());
         let r = rec("h");
         let (_, removed) = s.insert_or_merge(&r, 40 * DAY_MS, 0).unwrap();
         assert!(removed.iter().all(|&i| i != sid));
-        assert!(s.clear_unpinned().unwrap().iter().all(|&i| i != sid));
+        assert!(s.clear_history().unwrap().iter().all(|&i| i != sid));
         assert!(s.live_summary(sid).unwrap().is_some());
     }
     #[test]
@@ -4521,7 +4585,7 @@ pub(crate) mod tests {
         assert_eq!(sum.snippet_body.as_deref(), Some(text));
         // 类型按内容识别
         assert_eq!(sum.kind, detect::kind(&text_snap(text)));
-        assert!(!sum.pinned); // 库里是 1，对外报 false
+        assert_eq!(sum.favorite_override, None);
         for q in ["fmctl", "batch exec", "plzx", "piliang"] {
             assert_eq!(ids(&s, q), vec![id], "{q}");
         }
@@ -4610,7 +4674,7 @@ pub(crate) mod tests {
             .create_snippet("b", "c", &SnippetMeta::default(), 3)
             .unwrap();
         assert!(s.is_snippet(sid).unwrap());
-        assert!(s.set_pinned(sid, true).is_err());
+        assert!(s.set_favorite(sid, true).is_err());
     }
 
     #[test]

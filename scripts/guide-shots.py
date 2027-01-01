@@ -101,9 +101,13 @@ def _(pg, t):
 @shot('multi')
 def _(pg, t):
     panel(pg, t, '&spectrum=0')
-    row(pg, '上海市徐汇区').click()
-    row(pg, '周四下午').click(modifiers=['Meta'])
+    # 只选按时间排序时首屏就能看到的记录，避免在虚拟列表里等待尚未渲染的行。
+    pg.click('#tabsBase button[data-f="text"]')
+    pg.wait_for_timeout(500)
+    row(pg, '周四下午').click()
     row(pg, '好的，我晚点').click(modifiers=['Meta'])
+    row(pg, '腾讯会议号').click(modifiers=['Meta'])
+    assert pg.locator('#rows .item.is-multi').count() == 3
     pg.wait_for_timeout(500)
 
 

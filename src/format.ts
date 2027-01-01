@@ -48,7 +48,7 @@ export const hl = (str: string, q: string, style?: SearchStyle): string => {
 };
 
 const counts = {
-  unpinned: ['将删除 # 条未置顶的记录，', 'Delete # unpinned clip? ', 'Delete # unpinned clips? '],
+  clearHistory: ['将删除 # 条历史记录，', 'Delete # clip? ', 'Delete # clips? '],
   imported: ['已导入 # 个片段', 'Imported # snippet', 'Imported # snippets'],
   exported: ['已导出 # 个片段到 ', 'Exported # snippet to ', 'Exported # snippets to '],
   skipped: ['；# 个图片、文件片段没有导出', '. Skipped # image or file snippet', '. Skipped # image or file snippets'],
@@ -141,12 +141,12 @@ function labels() {
 export let { LABEL, FILTERS, FL } = labels();
 bindLocale(() => { ({ LABEL, FILTERS, FL } = labels()); });
 
-// “常用”不是内容类型，而是按使用次数聚合的视图；阈值 `min` 来自设置 frequentMinUses
 export const isSnip = (r: { snippetBody: string | null }): boolean => r.snippetBody !== null;
 /** 表情包库里的一个：同片段，是用户自己的东西，不算历史 */
 export const isMeme = (r: { meme?: unknown }): boolean => r.meme != null;
-// 片段、表情包不进“常用”（M25 规则 8）
-export const isFav = (r: { uses: number; snippetBody: string | null; meme?: unknown }, min: number): boolean => !isSnip(r) && !isMeme(r) && r.uses >= min;
+// 仅历史记录进入“常用”。优先采用用户的选择，否则按设置中的使用次数判断。
+export const isFav = (r: { uses: number; snippetBody: string | null; meme?: unknown; favoriteOverride?: boolean | null }, min: number): boolean =>
+  !isSnip(r) && !isMeme(r) && (r.favoriteOverride ?? r.uses >= min);
 
 export const truncate = (s: string, n: number): string => {
   const cs = [...s];

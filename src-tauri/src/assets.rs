@@ -96,7 +96,7 @@ mod tests {
                 app: None,
                 copied_at: 0,
                 uses: 0,
-                pinned: false,
+                favorite_override: None,
                 size: 0,
                 lang: None,
                 thumb: None,

@@ -395,7 +395,7 @@ kbd {
 .meta { font-size: 11.5px; color: var(--faint); margin-top: 1px; }
 .meta .uses { color: var(--c-fav); }
 .tail { position: relative; min-width: 62px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; color: var(--tc); }
-.idx, .pin-mark { transition: opacity 120ms ease-out; display: inline-flex; }
+.idx, .fav-mark { transition: opacity 120ms ease-out; display: inline-flex; }
 .idx { background: transparent; color: var(--faint); }
 .row[aria-selected="true"] .idx { color: var(--tc); border-color: color-mix(in srgb, var(--tc) 45%, transparent); }
 .qa {
@@ -412,7 +412,7 @@ kbd {
 .qa button:active { transform: scale(.9); }
 @media (hover: hover) and (pointer: fine) {
   .row:hover .qa { opacity: 1; transform: translate(0, -50%); pointer-events: auto; }
-  .row:hover .idx, .row:hover .pin-mark { opacity: 0; }
+  .row:hover .idx, .row:hover .fav-mark { opacity: 0; }
 }
 mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; padding: 0 1px; box-shadow: 0 0 0 1px var(--mark-ring); }
 
@@ -438,7 +438,7 @@ mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; pa
   transform: translateX(-100%); animation: beam 760ms var(--ease-move) forwards;
 }
 @keyframes beam { to { transform: translateX(100%); } }
-.row.lift { z-index: 2; }
+#favBtn[aria-pressed="true"], .fav-mark { color: var(--c-fav); }
 
 .empty { display: grid; justify-items: center; gap: 12px; padding: 56px 16px; text-align: center; color: var(--muted); }
 .empty .ring { width: 56px; height: 56px; border-radius: 16px; display: grid; place-items: center; color: var(--faint); border: 1px dashed var(--line-2); }
@@ -662,7 +662,7 @@ td:first-child { white-space: nowrap; }
       </div>
     </div>
   </header>
-  <p class="hint">点击窗口外的空白处后按 <kbd class="mod"></kbd> <kbd>V</kbd>，你剪贴板里的文字、图片或视频文件会作为新记录加入列表。同一条内容复制 3 次以上会出现在“常用”里。示例数据仅用于演示。</p>
+  <p class="hint">点击窗口外的空白处后按 <kbd class="mod"></kbd> <kbd>V</kbd>，你剪贴板里的文字、图片或视频文件会作为新记录加入列表。点星标即可添加到常用，使用 3 次也会自动加入。示例数据仅用于演示。</p>
 
   <div class="stage">
     <div class="desk-note" id="deskNote" hidden>
@@ -722,8 +722,8 @@ td:first-child { white-space: nowrap; }
           <header class="phead">
             <div class="ptype" id="ptype"></div>
             <div class="pact">
-              <button class="btn icon" type="button" id="pinBtn" aria-label="置顶" aria-pressed="false">
-                <span class="swap" data-state="a"><span data-s="a" data-icon="pin"></span><span data-s="b" data-icon="pinFill"></span></span>
+              <button class="btn icon" type="button" id="favBtn" aria-label="添加到常用" aria-pressed="false">
+                <span class="swap" data-state="a"><span data-s="a" data-icon="star"></span><span data-s="b" data-icon="starFill"></span></span>
               </button>
               <button class="btn icon" type="button" id="delBtn" aria-label="删除"><span data-icon="trash"></span></button>
               <button class="btn icon" type="button" id="moreBtn" aria-label="更多操作" aria-haspopup="menu"><span data-icon="more"></span></button>
@@ -741,7 +741,7 @@ td:first-child { white-space: nowrap; }
         <span class="k" id="selHint"></span>
         <span class="k"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span class="k"><kbd class="mod"></kbd><kbd>1–9</kbd> 快速复制</span>
-        <span class="k"><kbd class="mod"></kbd><kbd>P</kbd> 置顶</span>
+        <span class="k"><kbd class="mod"></kbd><kbd>P</kbd> 常用</span>
         <span class="k"><kbd class="mod"></kbd><kbd>←→</kbd> 切换分类</span>
         <span class="k"><kbd>Del</kbd> 删除</span>
         <span class="k"><kbd>Esc</kbd> 隐藏</span>
@@ -749,7 +749,7 @@ td:first-child { white-space: nowrap; }
 
       <div class="menu" id="menu" role="menu" aria-label="条目操作" data-open="false">
         <button type="button" role="menuitem" data-m="copy" style="--i:0"><span data-icon="copy"></span>复制<kbd>Enter</kbd></button>
-        <button type="button" role="menuitem" data-m="pin" style="--i:1"><span data-icon="pin"></span><span id="mPin">置顶</span><kbd class="modp"></kbd></button>
+        <button type="button" role="menuitem" data-m="favorite" style="--i:1"><span data-icon="star"></span><span id="mFavorite">添加到常用</span><kbd class="modp"></kbd></button>
         <div class="sep" role="separator"></div>
         <button type="button" role="menuitem" data-m="del" class="danger" style="--i:2"><span data-icon="trash"></span>删除<kbd>Del</kbd></button>
       </div>
@@ -782,7 +782,7 @@ td:first-child { white-space: nowrap; }
           <tr><td>新记录</td><td class="num">300 / 520ms</td><td class="curve">enter / spring</td><td>行高展开推开邻居 → 卡片弹性落位 → 类型色闪光；频谱长出新光柱并发出脉冲</td></tr>
           <tr><td>复制成功</td><td class="num">760ms</td><td class="curve">move</td><td>一道类型色光扫过该行；按钮图标弹性切换为对勾；使用次数 +1</td></tr>
           <tr><td>删除</td><td class="num">180 + 240ms</td><td class="curve">ease-out / move</td><td>先向左滑出并模糊，100ms 后收起行高；撤销按钮带 5 秒倒计时环</td></tr>
-          <tr><td>置顶</td><td class="num">300ms</td><td class="curve">move</td><td>FLIP 位移到“置顶”分组，选中光标同步跟随；图钉旋转弹入</td></tr>
+          <tr><td>常用</td><td class="num">320ms</td><td class="curve">spring</td><td>切换星标，不移动历史记录</td></tr>
           <tr><td>右键菜单</td><td class="num">260 / 120ms</td><td class="curve">spring / ease-out</td><td>从指针所在角展开，菜单项以 24ms 间隔依次落位</td></tr>
           <tr><td>设置对话框</td><td class="num">420 / 150ms</td><td class="curve">spring / ease-out</td><td>居中弹入，表单分组以 45ms 间隔浮现；开关滑块带回弹</td></tr>
           <tr><td>悬停</td><td class="num">0 / 140ms</td><td class="curve">ease-out</td><td>行背景即时出现、缓慢消失；快捷按钮从右侧滑入；面板描边跟随指针发光；视频封面播放钮放大</td></tr>
@@ -861,11 +861,10 @@ td:first-child { white-space: nowrap; }
     video: '<rect x="2.5" y="5" width="11" height="10" rx="2"/><path d="m13.5 9 4-2.5v7l-4-2.5"/>',
     file: '<path d="M5 3h6.5L15 6.5V17H5z"/><path d="M11 3v4h4"/>',
     star: '<path d="m10 3 2.1 4.4 4.8.6-3.5 3.3.9 4.7L10 13.8 5.7 16l.9-4.7L3.1 8l4.8-.6z"/>',
+    starFill: '<path d="m10 3 2.1 4.4 4.8.6-3.5 3.3.9 4.7L10 13.8 5.7 16l.9-4.7L3.1 8l4.8-.6z" fill="currentColor"/>',
     play: '<path d="M7 5v10l8-5z" fill="currentColor"/>',
     search: '<circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.3 3.3"/>',
     sliders: '<path d="M4 6h8M15.5 6h.5M4 14h.5M8 14h8"/><circle cx="13.5" cy="6" r="1.8"/><circle cx="6.5" cy="14" r="1.8"/>',
-    pin: '<path d="M7.5 3h5l-.8 5 2.8 3H5.5l2.8-3z"/><path d="M10 11v6"/>',
-    pinFill: '<path d="M7.5 3h5l-.8 5 2.8 3H5.5l2.8-3z" fill="currentColor"/><path d="M10 11v6"/>',
     copy: '<rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M13 7V5a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 4 5v6.5A1.5 1.5 0 0 0 5.5 13H7"/>',
     check: '<path d="m4.5 10.5 3.5 3.5 7.5-8"/>',
     trash: '<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6"/>',
@@ -902,9 +901,11 @@ td:first-child { white-space: nowrap; }
   const bytes = it => it.bytes ?? enc.encode(it.content).length;
   const fmtBytes = n => n < 1024 ? `${n} B` : n < 1048576 ? `${nf1.format(n / 1024)} KB` : `${nf1.format(n / 1048576)} MB`;
   const LABEL = { text: '文本', link: '链接', code: '代码', color: '颜色', image: '图片', video: '视频', file: '文件' };
-  // “常用”不是内容类型，而是按使用次数聚合的视图
+  // 手动添加和移除优先于使用次数。
   const FAV_MIN = 3;
-  const isFav = it => (it.uses || 0) >= FAV_MIN;
+  const isFav = it => it.favoriteOverride ?? it.uses >= FAV_MIN;
+  const favoriteLabel = on => on ? '从常用移除' : '添加到常用';
+  const favoriteIcon = it => it.favoriteOverride ? 'starFill' : 'star';
   const FILTERS = [['all', '全部'], ['fav', '常用'], ...Object.entries(LABEL)];
   const FL = Object.fromEntries(FILTERS);
 
@@ -913,7 +914,7 @@ td:first-child { white-space: nowrap; }
   const today0 = new Date(); today0.setHours(0, 0, 0, 0);
   const yAgo = h => (now - (today0.getTime() - h * 3600e3)) / MIN;
   let uid = 0;
-  const mk = (type, content, source, ago, extra = {}) => ({ id: 'c' + (++uid), type, content, source, at: now - ago * MIN, pinned: false, uses: 0, ...extra });
+  const mk = (type, content, source, ago, extra = {}) => ({ id: 'c' + (++uid), type, content, source, at: now - ago * MIN, favoriteOverride: null, uses: 0, ...extra });
   const shot = (bg, ac) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><defs><linearGradient id="g" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="${bg}"/><stop offset="1" stop-color="#0d1124"/></linearGradient></defs><rect width="320" height="180" fill="url(#g)"/><rect x="24" y="22" width="272" height="136" rx="10" fill="#141a30" stroke="#2a3358"/><circle cx="38" cy="34" r="3" fill="#ff8070"/><circle cx="48" cy="34" r="3" fill="#ffb84d"/><circle cx="58" cy="34" r="3" fill="#4fe3c1"/><rect x="40" y="58" width="120" height="8" rx="4" fill="${ac}"/><rect x="40" y="74" width="180" height="6" rx="3" fill="#2a3358"/><rect x="40" y="88" width="150" height="6" rx="3" fill="#2a3358"/><rect x="200" y="104" width="80" height="38" rx="8" fill="${ac}" opacity=".85"/></svg>`);
   const poster = (bg, ac) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><defs><linearGradient id="v" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${bg}"/><stop offset="1" stop-color="#0a0d1c"/></linearGradient></defs><rect width="320" height="180" fill="url(#v)"/><circle cx="250" cy="44" r="64" fill="${ac}" opacity=".35"/><circle cx="70" cy="150" r="80" fill="${ac}" opacity=".12"/><rect x="28" y="118" width="140" height="10" rx="5" fill="#fff" opacity=".85"/><rect x="28" y="136" width="90" height="8" rx="4" fill="#fff" opacity=".45"/><rect x="0" y="172" width="320" height="8" fill="#000" opacity=".4"/><rect x="0" y="172" width="110" height="8" fill="${ac}"/></svg>`);
 
@@ -937,15 +938,15 @@ td:first-child { white-space: nowrap; }
       mk('video', 'D:\\设计\\动效演示-删除撤销.mov', '剪映', yAgo(6), { name: '动效演示-删除撤销.mov', poster: poster('#0b3a5a', '#4FE3C1'), w: 1280, h: 720, duration: 12, fps: 30, codec: 'HEVC', bytes: 10066329, uses: 1 }),
       mk('image', '设计稿-搜索态.png', 'Figma', yAgo(8), { name: '设计稿-搜索态.png', src: shot('#5a3010', '#FFB84D'), w: 1440, h: 900, bytes: 1204331 }),
       mk('text', 'Wi-Fi：xpaste-studio-5G', '备忘录', 60 * 24 * 3, { uses: 7 }),
-      mk('text', '此致\n设计组 · xPaste 团队\n工作日 10:00–19:00', 'Outlook', 60 * 24 * 6, { pinned: true, uses: 15 }),
-      mk('text', '上海市徐汇区漕溪北路 88 号 12 楼', '备忘录', 60 * 24 * 12, { pinned: true, uses: 23 }),
+      mk('text', '此致\n设计组 · xPaste 团队\n工作日 10:00–19:00', 'Outlook', 60 * 24 * 6, { favoriteOverride: true, uses: 15 }),
+      mk('text', '上海市徐汇区漕溪北路 88 号 12 楼', '备忘录', 60 * 24 * 12, { favoriteOverride: true, uses: 23 }),
     ],
     filter: 'all', q: '', sel: null, newId: null, undo: null, removing: new Set(), menuFor: null,
     moveTop: true, hotkey: { mod: true, alt: false, shift: true, key: 'V' },
   };
   const SAMPLES = [
     ['text', '会议结论：常规动效控制在 300ms 以内，内容永远不等动画。', '飞书'],
-    ['video', 'D:\\录屏\\xpaste-演示-置顶动效.mp4', 'OBS', { name: 'xpaste-演示-置顶动效.mp4', poster: poster('#0e2a4a', '#8FE3FF'), w: 2560, h: 1440, duration: 27, fps: 60, codec: 'H.264', bytes: 18874368 }],
+    ['video', 'D:\\录屏\\xpaste-演示-星标动效.mp4', 'OBS', { name: 'xpaste-演示-星标动效.mp4', poster: poster('#0e2a4a', '#8FE3FF'), w: 2560, h: 1440, duration: 27, fps: 60, codec: 'H.264', bytes: 18874368 }],
     ['link', 'https://easing.dev/', 'Chrome', { title: 'easing.dev — 缓动曲线工具' }],
     ['color', '#4FE3C1', 'Figma'],
     ['code', 'SELECT id, content\nFROM clips\nWHERE uses >= 3\nORDER BY uses DESC\nLIMIT 50;', 'DataGrip', { lang: 'SQL' }],
@@ -957,7 +958,7 @@ td:first-child { white-space: nowrap; }
   const win = $('#win'), list = $('#list'), rowsEl = $('#rows'), ind = $('#ind'), search = $('#q'), clearQ = $('#clearQ');
   const tabs = $('#tabs'), tabsBase = $('#tabsBase'), tabsOver = $('#tabsOver');
   const ptype = $('#ptype'), pbody = $('#pbody'), pmeta = $('#pmeta'), countEl = $('#count');
-  const pinBtn = $('#pinBtn'), copyBtn = $('#copyBtn'), moreBtn = $('#moreBtn'), delBtn = $('#delBtn');
+  const favBtn = $('#favBtn'), copyBtn = $('#copyBtn'), moreBtn = $('#moreBtn'), delBtn = $('#delBtn');
   const menu = $('#menu'), toastEl = $('#toast'), toastMsg = $('#toastMsg'), undoBtn = $('#undoBtn');
   const spBars = $('#spBars'), spTrack = $('#spTrack'), spCursor = $('#spCursor'), spTip = $('#spTip');
   const dlg = $('#settings'), form = $('#settingsForm'), hotkeyIn = $('#hotkey');
@@ -1032,10 +1033,10 @@ td:first-child { white-space: nowrap; }
   const matches = i => inFilter(i) && (!S.q.trim() || hay(i).includes(S.q.trim().toLowerCase()));
   const visible = () => S.items.filter(matches).sort(S.filter === 'fav'
     ? (a, b) => (b.uses - a.uses) || (b.at - a.at)
-    : (a, b) => (b.pinned - a.pinned) || (b.at - a.at));
+    : (a, b) => (b.at - a.at));
   const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
   const groupOf = it => S.filter === 'fav' ? '按使用次数排序'
-    : it.pinned ? '置顶' : sameDay(it.at, Date.now()) ? '今天' : sameDay(it.at, Date.now() - DAY) ? '昨天' : '更早';
+    : sameDay(it.at, Date.now()) ? '今天' : sameDay(it.at, Date.now() - DAY) ? '昨天' : '更早';
   const hl = str => {
     const q = S.q.trim();
     if (!q) return esc(str);
@@ -1052,7 +1053,7 @@ td:first-child { white-space: nowrap; }
 
   const metaLine = it => {
     const parts = [esc(it.source), rel(it.at), it.type === 'video' ? fmtDur(it.duration) : fmtBytes(bytes(it))];
-    if (isFav(it)) parts.push(`<span class="uses">用过 ${nf.format(it.uses)} 次</span>`);
+    if (it.uses && isFav(it)) parts.push(`<span class="uses">用过 ${nf.format(it.uses)} 次</span>`);
     return parts.join(' · ');
   };
 
@@ -1066,9 +1067,9 @@ td:first-child { white-space: nowrap; }
             <div class="meta">${metaLine(it)}</div>
           </div>
           <div class="tail">
-            ${it.pinned ? `<span class="pin-mark">${svg('pinFill')}</span>` : ''}${i < 9 ? `<kbd class="idx">${i + 1}</kbd>` : ''}
+            ${isFav(it) ? `<span class="fav-mark">${svg(favoriteIcon(it))}</span>` : ''}${i < 9 ? `<kbd class="idx">${i + 1}</kbd>` : ''}
             <span class="qa" aria-hidden="true">
-              <button type="button" tabindex="-1" data-qa="pin" title="${it.pinned ? '取消置顶' : '置顶'}">${svg(it.pinned ? 'pinFill' : 'pin')}</button>
+              <button type="button" tabindex="-1" data-qa="favorite" title="${favoriteLabel(isFav(it))}">${svg(favoriteIcon(it))}</button>
               <button type="button" tabindex="-1" data-qa="copy" title="复制">${svg('copy')}</button>
             </span>
           </div>
@@ -1086,7 +1087,7 @@ td:first-child { white-space: nowrap; }
   function emptyHTML() {
     const q = S.q.trim(), f = S.filter;
     const msg = q ? `没有匹配“${esc(q)}”的${f === 'all' ? '' : FL[f]}记录`
-      : f === 'fav' ? `还没有常用记录。同一条内容复制 ${FAV_MIN} 次以上就会出现在这里`
+      : f === 'fav' ? `点击星标添加到常用，或使用同一条记录 ${FAV_MIN} 次自动加入`
       : `还没有${f === 'all' ? '' : FL[f]}记录，复制一次就会出现在这里`;
     return `<div class="empty"><span class="ring">${svg(q ? 'search' : f === 'fav' ? 'star' : 'inbox')}</span><p>${msg}</p>
       ${q || f !== 'all' ? '<button class="btn sm" type="button" data-act="reset">清除搜索与筛选</button>' : ''}</div>`;
@@ -1136,12 +1137,12 @@ td:first-child { white-space: nowrap; }
     if (changed && fade && !instant) fx(pbody, [{ opacity: .35, transform: 'translateY(4px)', filter: 'blur(2px)' }, { opacity: 1, transform: 'none', filter: 'blur(0)' }], { duration: 180, easing: EASE_ENTER });
   }
 
-  function setPin(on, instant) {
-    const sw = pinBtn.querySelector('.swap'), st = on ? 'b' : 'a';
-    if (sw.dataset.state === st) return;
-    instantly(sw, instant, () => { sw.dataset.state = st; });
-    pinBtn.setAttribute('aria-pressed', String(on));
-    pinBtn.setAttribute('aria-label', on ? '取消置顶' : '置顶');
+  function setFavoriteButton(it, instant) {
+    const sw = favBtn.querySelector('.swap'), st = it?.favoriteOverride ? 'b' : 'a';
+    const on = !!it && isFav(it);
+    if (sw.dataset.state !== st) instantly(sw, instant, () => { sw.dataset.state = st; });
+    favBtn.setAttribute('aria-pressed', String(on));
+    favBtn.title = favBtn.ariaLabel = favoriteLabel(on);
   }
 
   // —— 预览 ——
@@ -1204,14 +1205,14 @@ td:first-child { white-space: nowrap; }
 
   function renderPreview() {
     const it = find(S.sel);
-    [pinBtn, copyBtn, moreBtn, delBtn].forEach(b => b.disabled = !it);
+    setFavoriteButton(it, true);
+    [favBtn, copyBtn, moreBtn, delBtn].forEach(b => b.disabled = !it);
     const t = it ? titleOf(it) : '';
     $('#selHint').textContent = it ? `已选中：${t.length > 18 ? t.slice(0, 18) + '…' : t}` : '没有选中的记录';
     if (!it) { ptype.innerHTML = ''; pmeta.innerHTML = ''; pbody.innerHTML = '<div class="p-empty">在左侧选择一条记录查看完整内容</div>'; return; }
     ptype.innerHTML = `<span class="tchip" data-type="${it.type}">${svg(it.type)}${LABEL[it.type]}</span>`
-      + (isFav(it) ? `<span class="tchip" data-type="fav">${svg('star')}常用</span>` : '')
+      + (isFav(it) ? `<span class="tchip" data-type="fav">${svg(favoriteIcon(it))}常用</span>` : '')
       + (it.lang ? `<span class="chip">${esc(it.lang)}</span>` : '');
-    setPin(it.pinned, true);
     pbody.innerHTML = bodyHTML(it);
     pbody.scrollTop = 0;
     const meta = [['来源', esc(it.source)], ['复制于', dtf.format(it.at)], ['大小', fmtBytes(bytes(it))], ['使用', `${nf.format(it.uses)} 次`]];
@@ -1341,41 +1342,29 @@ td:first-child { white-space: nowrap; }
       copyTimer = setTimeout(() => { sw.dataset.state = 'a'; }, 1300);
       toast(!wasFav && isFav(it) ? `已复制，这条已经用了 ${it.uses} 次，加入“常用”` : `已复制，在目标应用中按 ${MOD} + V 粘贴`, { icon: !wasFav && isFav(it) ? 'star' : 'check' });
     }, () => toast(it.type === 'image' ? '图片写入剪贴板需要桌面端支持，原型中仅演示' : '浏览器未允许写入剪贴板，桌面端会直接粘贴到上一个应用', { icon: 'copy' }));
-    if (S.moveTop && !it.pinned) it.at = Date.now();
+    if (S.moveTop) it.at = Date.now();
     renderTabs(true);
     renderList({ scroll: true });
-    if (S.moveTop && !it.pinned) renderSpectrum(it.id);
+    if (S.moveTop) renderSpectrum(it.id);
     const r = rowEl(id);
     if (r && !reduced.matches) { r.classList.remove('beam'); r.offsetWidth; r.classList.add('beam'); setTimeout(() => r.classList.remove('beam'), 800); }
   }
 
-  function togglePin(id, animate) {
+  function toggleFavorite(id, animate) {
     const it = find(id);
-    if (!it) return;
-    const r0 = animate && !reduced.matches ? rowEl(id)?.getBoundingClientRect() : null;
-    const indFrom = ind.style.transform;
-    it.pinned = !it.pinned;
-    if (id === S.sel) setPin(it.pinned, !animate);
-    renderList();
-    const el = rowEl(id);
-    if (el) el.scrollIntoView({ block: 'nearest' });
-    if (r0 && el) {
-      // FLIP：从旧位置平移到新分组；选中光标用同样的时长和曲线跟随
-      const dy = r0.top - el.getBoundingClientRect().top;
-      if (dy) {
-        el.classList.add('lift');
-        el.animate([{ transform: `translateY(${dy}px) scale(1.02)` }, { transform: 'translateY(0) scale(1)' }], { duration: 300, easing: EASE_MOVE })
-          .finished.then(() => el.classList.remove('lift'), () => {});
-        if (id === S.sel) {
-          ind.style.transition = 'none';
-          ind.style.transform = indFrom;
-          ind.offsetWidth;
-          ind.style.transition = `transform 300ms ${EASE_MOVE}, opacity 160ms ease`;
-          ind.style.transform = `translateY(${el.offsetTop}px)`;
-        }
-      }
+    if (!it || S.removing.has(id)) return;
+    const on = !isFav(it);
+    if (!on && S.filter === 'fav' && id === S.sel) {
+      const rows = visible().filter(r => !S.removing.has(r.id));
+      const i = rows.indexOf(it);
+      S.sel = rows[i + 1]?.id ?? rows[i - 1]?.id ?? null;
     }
-    toast(it.pinned ? '已置顶，会一直显示在列表最上方' : '已取消置顶', { icon: it.pinned ? 'pinFill' : 'pin' });
+    it.favoriteOverride = on;
+    if (id === S.sel) setFavoriteButton(it, !animate);
+    renderTabs(true);
+    renderList();
+    renderSpectrum();
+    toast(on ? '已添加到常用' : '已从常用移除', { icon: on ? 'starFill' : 'star' });
   }
 
   function remove(id) {
@@ -1448,7 +1437,8 @@ td:first-child { white-space: nowrap; }
     const it = find(id);
     if (!it) return;
     S.menuFor = id;
-    $('#mPin').textContent = it.pinned ? '取消置顶' : '置顶';
+    $('#mFavorite').textContent = favoriteLabel(isFav(it));
+    $('[data-m="favorite"] [data-icon]').innerHTML = svg(favoriteIcon(it));
     menuReturn = document.activeElement;
     const wr = win.getBoundingClientRect(), mw = menu.offsetWidth, mh = menu.offsetHeight;
     let left = x - wr.left, top = y - wr.top, ox = 'left', oy = 'top';
@@ -1581,7 +1571,7 @@ td:first-child { white-space: nowrap; }
     const qa = e.target.closest('[data-qa]');
     select(r.dataset.id, { indDur: 180 });
     if (qa?.dataset.qa === 'copy') copy(r.dataset.id);
-    if (qa?.dataset.qa === 'pin') togglePin(r.dataset.id, true);
+    if (qa?.dataset.qa === 'favorite') toggleFavorite(r.dataset.id, true);
   });
   list.addEventListener('dblclick', e => { const r = e.target.closest('.item'); if (r && !e.target.closest('[data-qa]')) copy(r.dataset.id); });
   list.addEventListener('contextmenu', e => {
@@ -1593,7 +1583,7 @@ td:first-child { white-space: nowrap; }
   });
   list.addEventListener('scroll', () => closeMenu(false), { passive: true });
 
-  pinBtn.addEventListener('click', e => togglePin(S.sel, e.detail !== 0));
+  favBtn.addEventListener('click', e => toggleFavorite(S.sel, e.detail !== 0));
   copyBtn.addEventListener('click', () => copy(S.sel));
   delBtn.addEventListener('click', () => S.sel && remove(S.sel));
   moreBtn.addEventListener('click', e => {
@@ -1607,7 +1597,7 @@ td:first-child { white-space: nowrap; }
     const id = S.menuFor, mouse = e.detail !== 0;
     closeMenu(true);
     if (b.dataset.m === 'copy') copy(id);
-    if (b.dataset.m === 'pin') togglePin(id, mouse);
+    if (b.dataset.m === 'favorite') toggleFavorite(id, mouse);
     if (b.dataset.m === 'del') remove(id);
   });
   document.addEventListener('pointerdown', e => { if (menuOpen() && !menu.contains(e.target) && !moreBtn.contains(e.target)) closeMenu(false); }, true);
@@ -1705,7 +1695,7 @@ td:first-child { white-space: nowrap; }
       if (it) { e.preventDefault(); select(it.id); copy(it.id); }
       return;
     }
-    if (mod && k.toLowerCase() === 'p') { e.preventDefault(); if (S.sel) togglePin(S.sel, false); return; }
+    if (mod && !e.shiftKey && !e.altKey && k.toLowerCase() === 'p') { e.preventDefault(); if (!e.repeat && S.sel) toggleFavorite(S.sel, false); return; }
     if (mod && (k === 'ArrowLeft' || k === 'ArrowRight')) {
       e.preventDefault();
       const i = FILTERS.findIndex(([f]) => f === S.filter);

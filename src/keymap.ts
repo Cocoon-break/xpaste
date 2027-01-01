@@ -48,7 +48,7 @@ export type Action =
   | { t: 'copy' }
   | { t: 'copyPlain' }
   | { t: 'copyIndex'; i: number }
-  | { t: 'pin' }
+  | { t: 'favorite' }
   | { t: 'pinScreen' }
   | { t: 'filter'; d: 1 | -1 }
   | { t: 'undo' }
@@ -102,7 +102,7 @@ export const keyAction = (e: KeyEv, c: KeyCtx): Action => {
   // 片段（M25 规则 5、6）；翻译（M26 规则 2，多选时不可翻译）；表情包制作
   if (e.mod && !e.shift && !e.alt && !e.repeat) {
     if (lk === 't' && c.selTranslatable && c.multi < 2) return { t: c.compact ? 'peekTranslate' : 'translate' };
-    // 表情包上 Mod+E 是“接着改”（多选时看当前选中的那个）；表情包不能存为片段、不能置顶
+    // 表情包上 Mod+E 是“接着改”（多选时看当前选中的那个）；表情包不能存为片段、不能加入常用
     if (lk === 'e' && c.selIsMeme) return { t: 'editMeme' };
     if ((lk === 's' || lk === 'p') && c.selIsMeme) return null;
     if (lk === 'e' && c.inMeme) return null;
@@ -120,13 +120,13 @@ export const keyAction = (e: KeyEv, c: KeyCtx): Action => {
   // Shift + ↑↓ 连选在所有分类里都有效（合并粘贴，M09 规则 8）；表情包网格里不连选
   if (vert && e.shift && !e.mod && !c.inMeme) return { t: 'extend', d: vert };
   if (vert) return { t: 'move', d: vert, instant: e.repeat };
-  // 按住不连发：删除、复制（次数 +1）、置顶（来回翻转）都只认第一次按下
+  // 按住不连发：删除、复制（次数 +1）、切换常用都只认第一次按下
   if (k === 'Enter' && e.shift && c.selPlain && c.multi < 2 && !e.mod && !e.ctrl && !c.onControl && !e.repeat) return { t: 'copyPlain' };
   if (k === 'Enter' && !e.mod && !e.ctrl && !c.onControl && !e.repeat) return { t: 'copy' };
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (digit && e.mod) return e.repeat ? null : { t: 'copyIndex', i: Number(digit[1]) - 1 };
   if (e.mod && e.shift && lk === 'p') return e.repeat ? null : { t: 'pinScreen' };
-  if (e.mod && lk === 'p') return e.repeat ? null : { t: 'pin' };
+  if (e.mod && lk === 'p') return e.repeat || e.alt || !c.hasSel || c.selIsSnip || c.selIsMeme || c.multi >= 2 ? null : { t: 'favorite' };
   if (e.mod && (k === 'ArrowLeft' || k === 'ArrowRight')) return { t: 'filter', d: k === 'ArrowRight' ? 1 : -1 };
   if (e.mod && !e.shift && lk === 'z' && c.canUndo && !(c.inSearch && c.searchHasText)) return { t: 'undo' };
   // 单独 ⌫ 只作用于搜索框；删记录用 ⌦ 或 Mod+⌫

@@ -17,7 +17,7 @@ export const mk = (kind: Kind, title: string, app: string | null, ago: number, e
   app: app ? { name: app, icon: null } : null,
   copiedAt: now - ago * MIN,
   uses: 0,
-  pinned: false,
+  favoriteOverride: null,
   size: new TextEncoder().encode(extra.text ?? title).length,
   lang: null,
   thumb: null,
@@ -102,8 +102,8 @@ const HERO: Demo[] = [
     splitBands: [[76, 167], [189, 230], [403, 455], [541, 593], [720, 772], [945, 997], [1083, 1135], [1308, 1360], [1487, 1539], [1625, 1677], [1850, 1902], [2075, 2127], [2213, 2265], [2392, 2444], [2617, 2669], [2755, 2912]],
   }),
   mk('text', 'Wi-Fi：xpaste-studio-5G', '备忘录', 60 * 24 * 3, { uses: 7 }),
-  mk('text', '此致\n设计组 · xPaste 团队\n工作日 10:00–19:00', '邮件', 60 * 24 * 6, { pinned: true, uses: 15 }),
-  mk('text', '上海市徐汇区漕溪北路 88 号 12 楼', '备忘录', 60 * 24 * 12, { pinned: true, uses: 23 }),
+  mk('text', '此致\n设计组 · xPaste 团队\n工作日 10:00–19:00', '邮件', 60 * 24 * 6, { favoriteOverride: true, uses: 15 }),
+  mk('text', '上海市徐汇区漕溪北路 88 号 12 楼', '备忘录', 60 * 24 * 12, { favoriteOverride: true, uses: 23 }),
 ];
 
 // 频谱用的背景记录：24 小时里散布，15–55 分钟前有一簇
